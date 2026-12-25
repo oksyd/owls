@@ -1,0 +1,120 @@
+import { Theme, Words, Label, Caption, Button, Panel, Choice, Row } from "components.slint";
+
+// Selection comes from the provider. A stored Static color may be visible
+// even when the device is currently using another effect.
+export component ColorChoice inherits Button {
+    in property <Choice> item;
+    private property <bool> custom: item.label == "custom";
+    private property <color> paint: item.label == "#66C8BA" ? #66C8BA
+        : item.label == "#E5B567" ? #E5B567
+        : item.label == "#94B6FF" ? #94B6FF : #FFFFFF;
+    hint: Words.title(item.label);
+    label: custom ? "+  " + root.hint : "";
+    accessible-checkable: !custom;
+    accessible-checked: self.selected;
+    selected: item.selected;
+    segment: !custom;
+    height: 36px;
+    width: custom ? 92px : self.height;
+    border-radius: custom ? 9px : self.height / 2;
+    border-color: self.focused ? Theme.focus : custom ? Theme.border : transparent;
+    if !root.custom: Rectangle {
+        width: 32px;
+        height: 32px;
+        border-radius: 16px;
+        border-width: 2px;
+        border-color: root.selected ? Theme.text : transparent;
+        Rectangle {
+            width: 24px;
+            height: 24px;
+            border-radius: 12px;
+            background: root.paint;
+            border-width: 1px;
+            border-color: #0000002B;
+            if root.selected: Path {
+                width: 13px;
+                height: 10px;
+                viewbox-width: 16;
+                viewbox-height: 12;
+                commands: "M1 6 L6 11 L15 1";
+                stroke: #171719;
+                stroke-width: 2.2px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+                fit: fill;
+            }
+        }
+    }
+}
+
+export component LightingPanel inherits Panel {
+    in property <Row> data;
+    in property <bool> busy;
+    in property <color> tone;
+    in property <bool> known;
+    callback submit(string);
+    private property <color> status-ink: Theme.status-ink(data.status);
+    height: content.preferred-height;
+    content := VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            spacing: 7px;
+            Image { source: Words.icon("light"); width: 18px; colorize: Theme.control; }
+            Label { text: Words.title(root.data.name); font-size: 14px; font-weight: 600; horizontal-stretch: 1; }
+            if root.data.status != "": Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: root.status-ink;
+            }
+            if root.data.status != "": Caption {
+                text: Words.title(root.data.status);
+                color: root.status-ink;
+                width: min(self.preferred-width, root.width * 0.45);
+                horizontal-alignment: right;
+                wrap: word-wrap;
+            }
+        }
+        HorizontalLayout {
+            spacing: 14px;
+            cross-axis-alignment: center;
+            Label {
+                text: root.known ? root.data.value : Words.title("unknown");
+                font-size: 19px;
+                font-weight: 650;
+                width: self.preferred-width;
+            }
+            // This strip previews one color across all zones without
+            // implying that individual diodes can be addressed.
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 15px;
+                border-radius: 5px;
+                background: Theme.active-edge;
+                if root.known: HorizontalLayout {
+                    padding: 3px;
+                    spacing: 2px;
+                    for i in 18: Rectangle {
+                        border-radius: 1px;
+                        background: root.tone;
+                    }
+                }
+            }
+        }
+        if root.data.choices.length > 0: HorizontalLayout {
+            alignment: space-between;
+            cross-axis-alignment: center;
+            for action in root.data.choices: ColorChoice {
+                item: action;
+                enabled: !root.busy && action.token != "";
+                clicked => { root.submit(action.token); }
+            }
+        }
+        if root.data.detail != "": Caption {
+            text: Words.title(root.data.detail);
+            wrap: word-wrap;
+        }
+    }
+}

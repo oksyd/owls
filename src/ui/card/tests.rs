@@ -1,0 +1,200 @@
+use super::*;
+use crate::core::{Gpu, Memory, StorageDevice};
+
+fn system() -> Snapshot {
+    let sticks = ["DIMM_A2", "DIMM_B2"].map(|slot| MemoryModule {
+        slot: slot.into(),
+        size_bytes: Some(16 * GIB),
+        kind: "DDR5".into(),
+        manufacturer: "Module brand".into(),
+        part_number: "Model-ABC".into(),
+        dram_manufacturer: "SK hynix".into(),
+        configured_mts: Some(5600),
+        speed_mts: Some(6400),
+        ranks: Some(1),
+        device_width: Some(8),
+        profiles: vec![MemoryProfile {
+            name: "EXPO 1".into(),
+            speed_mts: 6000,
+            voltage_mv: Some(1350),
+            timings: vec![30, 38, 38, 96],
+        }],
+    });
+    let mut s = Snapshot {
+        memory: Memory {
+            total_bytes: Some(31 * GIB),
+            modules: sticks.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    s.motherboard.bios = "2613".into();
+    s.gpu = vec![
+        Gpu {
+            model: "iGPU".into(),
+            ..Default::default()
+        },
+        Gpu {
+            model: "Discrete".into(),
+            vram_bytes: Some(12 * GIB),
+            ..Default::default()
+        },
+    ];
+    s.storage.push(StorageDevice {
+        model: "Example".into(),
+        size_bytes: Some(2_000_000_000_000),
+    });
+    s
+}
+
+#[test]
+fn memory_card_separates_firmware_and_presets_and_user_notes() {
+    let s = system();
+    let mut options = ShareOptions {
+        memory: true,
+        ..Default::default()
+    };
+    let plain = Card::new(&s, &options, true, false);
+    assert_eq!(plain.stats[0].value, "32 GB");
+    assert_eq!(plain.stats[0].detail, "2 × 16 GB · 1Rx8");
+    assert_eq!(plain.stats[1].value, "5600 MT/s");
+    assert_eq!(plain.rows[0].value, "海力士 SK hynix");
+    assert_eq!(plain.rows[1].value, "A2 + B2");
+    assert_eq!(plain.rows[2].value, "6000 MT/s · 1.35 V");
+    assert_eq!(plain.rows[3].value, "CL30-38-38-96");
+    assert!(!plain.text().contains("-die"));
+    options.die = "A".into();
+    options.hide_bios = true;
+    for memory in [true, false] {
+        options.memory = memory;
+        let card = Card::new(&s, &options, true, false);
+        assert!(card.text().contains("SK hynix · A-die (用户标注)"));
+        assert!(!card.text().contains("2613"));
+        assert!(!card.text().contains("BIOS"));
+        if !memory {
+            assert!(card.text().contains("DDR5-5600"));
+            assert!(card.text().contains("Discrete · 12 GB"));
+            assert!(card.text().contains("Example · 2 TB"));
+        }
+    }
+}
+
+#[test]
+fn missing_or_mixed_data_never_promotes_a_component_to_a_kit() {
+    let mut s = system();
+    let options = ShareOptions {
+        memory: true,
+        ..Default::default()
+    };
+    let b = &mut s.memory.modules[1];
+    b.dram_manufacturer.clear();
+    b.configured_mts = None;
+    b.size_bytes = Some(8 * GIB);
+    b.profiles.clear();
+    s.memory.total_bytes = Some(23 * GIB);
+    let mixed = Card::new(&s, &options, false, true);
+    assert_eq!(mixed.stats[0].value, "24 GB");
+    assert!(!mixed.stats[0].detail.contains('×'));
+    assert_eq!(mixed.rows[0].value, MISSING);
+    assert_eq!(mixed.stats[1].value, MISSING);
+    assert!(mixed.text().contains("Firmware max  6400 MT/s"));
+    assert!(!mixed.text().contains("EXPO"));
+    s.memory.modules[1].size_bytes = None;
+    s.memory.total_bytes = Some(31 * GIB);
+    let unknown = Card::new(&s, &options, false, true);
+    assert!(unknown.slots.is_empty());
+    assert!(unknown.text().contains("31 GB · OS usable"));
+    s.memory.modules[1].size_bytes = Some(0);
+    let partial = Card::new(&s, &options, false, true);
+    assert!(partial.text().contains("31 GB · OS usable"));
+    assert!(!partial.text().contains("1 × 16 GB"));
+    assert!(partial.slots.is_empty());
+    s.memory.total_bytes = Some(15 * GIB);
+    let single = Card::new(&s, &options, false, true);
+    assert_eq!(
+        single.slots,
+        [("A2".to_owned(), true), ("B2".to_owned(), false)]
+    );
+    assert_eq!(single.stats[0].value, "16 GB");
+    let blank = Card::new(&Snapshot::default(), &options, false, true);
+    assert!(!blank.text().contains("MT/s"));
+    assert!(!blank.text().contains("DDR5"));
+}
+
+#[test]
+fn volatile_telemetry_and_private_fields_never_reach_the_card() {
+    let mut s = system();
+    let mut options = ShareOptions {
+        hide_bios: true,
+        ..Default::default()
+    };
+    let mut private = s.clone();
+    private.gpu[0].id = "private".into();
+    private.gpu[1].driver = "/home/private".into();
+    private.motherboard.bios = "private".into();
+    private.device.model = "private".into();
+    private.device.kernel = "private".into();
+    private.history.push("private".into());
+    private.alerts.push("private".into());
+    private.timestamp = 77;
+    private.cpu.temperature_celsius = Some(80.);
+    private.memory.available_bytes = Some(5 * GIB);
+    for memory in [false, true] {
+        options.memory = memory;
+        let card = Card::new(&private, &options, false, true);
+        assert_eq!(card, Card::new(&s, &options, false, true));
+        assert!(!card.text().contains("private"));
+    }
+    s.simulated = true;
+    assert!(
+        Card::new(&s, &options, false, true)
+            .text()
+            .contains("Simulated data")
+    );
+}
+
+#[test]
+fn legacy_snapshots_still_decode_without_inventory() {
+    let s: Snapshot =
+        serde_json::from_str(r#"{"gpu":[{"id":"1"}],"memory":{"total_bytes":1024}}"#).unwrap();
+    assert!(s.memory.modules.is_empty());
+    assert_eq!(s.gpu[0].vram_bytes, None);
+    assert!(s.storage.is_empty());
+}
+
+#[test]
+fn malformed_model_fields_do_not_expose_paths_or_identifiers() {
+    for input in [
+        "Firmware /home/test",
+        r"C:\Users\test\file",
+        "192.0.2.5",
+        "MAC 02:00:00:00:00:01",
+        "{10000000-0000-0000-0000-000000000000}",
+    ] {
+        assert_eq!(clean(input), "");
+    }
+    for input in ["Debian GNU/Linux 13", "AMD Radeon RX 7600", "Model 1.0.3"] {
+        assert_eq!(clean(input), input);
+    }
+}
+
+#[test]
+fn selected_graphics_survives_reordering_and_hides_identifiers() {
+    let mut state = system();
+    state.gpu[0].id = "secret-primary".into();
+    state.gpu[1].id = "secret-discrete".into();
+    let opts = ShareOptions {
+        gpu: "secret-primary".into(),
+        ..Default::default()
+    };
+    let card = Card::new(&state, &opts, false, false);
+    assert_eq!(card.stats[1].value, "iGPU");
+    assert!(!card.text().contains("secret"));
+    state.gpu.reverse();
+    assert_eq!(card, Card::new(&state, &opts, false, false));
+    state.gpu.pop();
+    assert_eq!(
+        Card::new(&state, &opts, false, false).stats[1].value,
+        "Discrete"
+    );
+}

@@ -1,0 +1,47 @@
+# Intended for owls daemon --mock low-battery.
+version = 1
+
+[automation]
+enabled = true
+debounce_ms = 3000
+
+[[rules]]
+name = "AC connected"
+event = "ac_connected"
+profile = "balanced"
+
+[[rules]]
+name = "Battery power"
+event = "ac_disconnected"
+profile = "battery-saver"
+
+[[rules]]
+name = "Low charge"
+event = "battery_below"
+threshold = 20
+restore_threshold = 30
+profile = "silent"
+
+[[curves]]
+name = "office"
+points = [[30, 30], [50, 45], [75, 80], [90, 100]]
+hysteresis = 2
+
+[[alerts]]
+sensor = "BAT0.capacity"
+unit = "%"
+threshold = 20
+restore_threshold = 30
+duration_ms = 1000
+
+[[profiles]]
+version = 1
+name = "desk"
+
+[profiles.performance]
+mode = "quiet"
+
+[[profiles.fans]]
+device = "cpu-fan"
+mode = "curve"
+curve = "office"

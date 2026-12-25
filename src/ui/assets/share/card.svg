@@ -1,0 +1,222 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="600" height="600" viewBox="0 0 600 600">
+  <defs>
+    <style>
+      text { font-family:"Inter","Segoe UI","Ubuntu","Noto Sans","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif; font-variant-numeric:tabular-nums }
+      .logotype { font-size:26px; font-weight:700; letter-spacing:-.8px }
+      .title { font-size:20px; font-weight:600 }
+      .meta { font-size:16px; font-weight:500 }
+      .caption { font-size:16px; font-weight:700; letter-spacing:1px }
+      .hero { font-size:28px; font-weight:700; letter-spacing:-.65px }
+      .number { font-size:40px; font-weight:700; letter-spacing:-1.3px }
+      .unit { font-size:23px; font-weight:600; letter-spacing:-.4px }
+      .key { font-size:18px; font-weight:500 }
+      .value { font-size:20px; font-weight:600; text-anchor:end; letter-spacing:-.25px }
+      .small { font-size:15px; font-weight:500 }
+      .tag { font-size:14px; font-weight:500; text-anchor:middle }
+      .end { text-anchor:end }
+      .dark { fill:#f5f5f6; color:#babac0 }
+      .light { fill:#1d1d20; color:#55555d }
+      .dark .brand { fill:#e6c58e }
+      .light .brand { fill:#805b22 }
+      .muted { fill:currentColor }
+      .dark .rule { stroke:#414144 }
+      .light .rule { stroke:#dedee2 }
+      .icon { fill:none; stroke:currentColor; stroke-width:1.65; stroke-linejoin:round; stroke-linecap:round }
+    </style>
+    <g id="owl" transform="scale(.28)">
+      <path fill-rule="evenodd" d="M28 4C52 14 86 18 117 4Q116 18 105 35Q119 44 112 63L100 52C69 72 28 57 28 4ZM49 21C52 55 86 64 99 32Q77 21 49 21Z"/>
+      <circle cx="76" cy="37" r="8.25"/>
+      <path d="M28 44C8 65 23 95 7 123C55 114 80 89 84 66Q74 68 65 66Q59 86 40 96Q54 79 52 62Q37 57 28 44Z"/>
+      <path d="M94 63Q88 95 56 114Q106 105 104 58Z"/>
+    </g>
+    <g id="ic-board" class="icon">
+      <rect x="3" y="3" width="18" height="18" rx="2"/>
+      <path d="M17 3V7Q17 9 15 9H11M7 21V17Q7 15 9 15H13"/>
+      <circle cx="9" cy="9" r="2"/><circle cx="15" cy="15" r="2"/>
+    </g>
+    <g id="ic-memory" class="icon">
+      <rect x="2" y="6" width="20" height="10" rx="2"/>
+      <path d="M6 10V12M10 10V12M14 10V12M18 10V12M5 16V19M9 16V19M15 16V19M19 16V19"/>
+    </g>
+    <g id="ic-die" class="icon">
+      <rect x="4" y="4" width="16" height="16" rx="3"/>
+      <rect x="8" y="8" width="8" height="8" rx="1"/>
+      <path d="M9 2V4M15 2V4M9 20V22M15 20V22M2 9H4M2 15H4M20 9H22M20 15H22"/>
+    </g>
+    <g id="ic-ssd" class="icon">
+      <path d="M2 14L5 5H19L22 14"/><rect x="2" y="13" width="20" height="7" rx="2.5"/>
+      <path d="M6 16.5H6.3M10 16.5H10.3"/>
+    </g>
+    <g id="ic-monitor" class="icon">
+      <rect x="2" y="3" width="20" height="14" rx="2.5"/><path d="M7 21H17M12 17V21"/>
+    </g>
+    <g id="ic-slots" class="icon">
+      <rect x="3" y="4" width="6" height="16" rx="1.5"/>
+      <rect x="15" y="4" width="6" height="16" rx="1.5"/>
+      <path d="M3 14H5M15 14H17"/>
+    </g>
+    <g id="ic-profile" class="icon">
+      <path d="M3 7H7M12 7H21M3 17H12M17 17H21"/>
+      <circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/>
+    </g>
+    <g id="ic-clock" class="icon">
+      <circle cx="12" cy="12" r="9"/><path d="M12 6.5V12L16 14.5"/>
+    </g>
+    <linearGradient id="hero-graphite" x2=".94" y2=".4">
+      <stop stop-color="#272729"/><stop offset=".78" stop-color="#2b2b2e"/><stop offset="1" stop-color="#303033"/>
+    </linearGradient>
+    <linearGradient id="hero-porcelain" x2=".94" y2=".4">
+      <stop stop-color="#fafafb"/><stop offset="1" stop-color="#f2f1ee"/>
+    </linearGradient>
+    <pattern id="graph" patternUnits="userSpaceOnUse" width="17" height="17">
+      <circle cx="1" cy="1" r="1.1" fill="#88878a"/>
+    </pattern>
+    <linearGradient id="dot-fade">
+      <stop stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#fff"/>
+    </linearGradient>
+    <mask id="fade" x="0" y="0" width="1" height="1">
+      <rect x="304" y="85" width="295" height="190" fill="url(#dot-fade)"/>
+    </mask>
+    <linearGradient id="pc-lid" x2=".95" y2=".4">
+      <stop stop-color="#62656b"/><stop offset=".34" stop-color="#474a4f"/><stop offset="1" stop-color="#303338"/>
+    </linearGradient>
+    <linearGradient id="pc-gr" x2=".35" y2="1">
+      <stop stop-color="#54575e"/><stop offset=".2" stop-color="#282b32"/><stop offset=".7" stop-color="#181a20"/><stop offset="1" stop-color="#34373e"/>
+    </linearGradient>
+    <linearGradient id="pc-glass" x2="1" y2=".6">
+      <stop stop-color="#b4cadb" stop-opacity=".15"/><stop offset=".38" stop-color="#d7e8fd" stop-opacity=".04"/><stop offset=".39" stop-color="#a8c1d5" stop-opacity=".01"/><stop offset=".83" stop-color="#979faa" stop-opacity=".08"/><stop offset="1" stop-color="#daedff" stop-opacity=".19"/>
+    </linearGradient>
+    <radialGradient id="pc-glow">
+      <stop stop-color="#ffe1a2" stop-opacity=".28"/><stop offset=".57" stop-color="#ffba65" stop-opacity=".06"/><stop offset=".79" stop-color="#ffce81" stop-opacity=".46"/><stop offset="1" stop-color="#d8ad62" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="pc-blade" x2=".6" y2=".8">
+      <stop stop-color="#b09e82"/><stop offset="1" stop-color="#39363a"/>
+    </linearGradient>
+    <linearGradient id="pc-ring" x2=".55" y2="1">
+      <stop stop-color="#ffefc9"/><stop offset=".28" stop-color="#ffd890"/><stop offset=".74" stop-color="#ce9d54"/><stop offset="1" stop-color="#ffedc2"/>
+    </linearGradient>
+    <pattern id="pc-grille" width="3" height="3" patternUnits="userSpaceOnUse">
+      <rect width="3" height="3" fill="#32353a"/><circle cx="1.5" cy="1.5" r="1.12" fill="#16171c"/>
+    </pattern>
+    <pattern id="pc-fin" width="2" height="8" patternUnits="userSpaceOnUse">
+      <rect width="1" height="8" fill="#595a5c"/>
+    </pattern>
+    <path id="pc-wing" fill="url(#pc-blade)" d="M-2-3C-7-9-6-14-4-15Q0-16 5-14C1-10 2-7 2-3Z"/>
+    <g id="pc-fan">
+      <circle r="18.5" fill="#111216" stroke="#494849" stroke-width=".6"/>
+      <use xlink:href="#pc-wing"/><use xlink:href="#pc-wing" transform="rotate(40)"/>
+      <use xlink:href="#pc-wing" transform="rotate(80)"/><use xlink:href="#pc-wing" transform="rotate(120)"/>
+      <use xlink:href="#pc-wing" transform="rotate(160)"/><use xlink:href="#pc-wing" transform="rotate(200)"/>
+      <use xlink:href="#pc-wing" transform="rotate(240)"/><use xlink:href="#pc-wing" transform="rotate(280)"/>
+      <use xlink:href="#pc-wing" transform="rotate(320)"/>
+      <circle r="21" fill="url(#pc-glow)"/>
+      <circle r="16.3" fill="none" stroke="url(#pc-ring)" stroke-width="1.8"/>
+      <circle r="4.7" fill="url(#pc-gr)" stroke="#d4b382" stroke-width=".7"/>
+      <circle r="2.7" fill="#2a292a"/>
+    </g>
+    <g id="pc">
+      <path d="M14 139L121 120L178 146L113 178L2 147Z" fill="#030407" opacity=".3"/>
+      <path fill="#0c0d11" d="M19 136l13 3v11l-13-4ZM99 155l23 3v12l-10 4-13-3ZM150 137h13v13l-13 5Z"/>
+      <g transform="matrix(1 .25743 0 1 13 24)">
+        <rect width="101" height="117" fill="url(#pc-gr)" stroke="#686971" stroke-width=".7"/>
+        <rect x="3" y="3" width="94" height="110" rx="1.5" fill="#0c0e12"/>
+        <path fill="#191c20" d="M6 6H94V83H6Z"/>
+        <rect x="6" y="6" width="88" height="7" fill="url(#pc-fin)" opacity=".75"/>
+        <path d="M6 14H92M6 5H93M14 50H75V16" fill="none" stroke="#51555b"/>
+        <path d="M77 15H93V79H77Z" fill="url(#pc-grille)"/>
+        <use xlink:href="#pc-fan" transform="translate(20 30) scale(.73)" opacity=".78"/>
+        <path fill="#36383e" stroke="#676b70" stroke-width=".65" d="M35 17H53V21H38V42H34Z"/>
+        <path d="M61 18V45M66 18V45M71 18V45" stroke="#50545a" stroke-width="3"/>
+        <path d="M61 19V42M71 19V42" stroke="#f1cd91" stroke-width="1.6"/>
+        <path d="M45 30C37 15 50 8 67 12S81 25 84 32M53 32C48 21 57 14 74 17S85 20 89 28" fill="none" stroke="#080a0c" stroke-width="3.5"/>
+        <circle cx="48" cy="32" r="11" fill="url(#pc-gr)" stroke="#07090c" stroke-width="2"/>
+        <circle cx="48" cy="32" r="8" fill="#202126" stroke="url(#pc-ring)" stroke-width="1.4"/>
+        <path d="M45 32l3-3 3 3-3 3Z" fill="#e8c992"/>
+        <path d="M7 52H81L90 55V71H10L7 69Z" fill="#09090c" stroke="#56575c" stroke-width=".6"/>
+        <path d="M9 54H82L88 56H15Z" fill="#777a81"/>
+        <path d="M11 58H85V64H11Z" fill="url(#pc-fin)"/>
+        <path d="M9 64H87L83 68H12Z" fill="#484c52"/>
+        <path d="M14 66H46L49 64H67" stroke="#edc98e" stroke-width="1.6" fill="none"/>
+        <path d="M72 54Q95 51 91 81" fill="none" stroke="#101013" stroke-width="5"/>
+        <path d="M72 54Q95 51 91 81" fill="none" stroke="#55555b" stroke-width="1"/>
+        <path fill="url(#pc-grille)" d="M6 76H94V84H6Z"/>
+        <path fill="url(#pc-gr)" d="M6 83H94V110H6Z"/>
+        <path d="M6 83H94" stroke="#73777d"/>
+        <path d="M14 89H67L54 104H14Z" fill="url(#pc-grille)"/>
+        <path d="M73 94L69 99M78 94L74 99M83 94L79 99" stroke="#707071" stroke-width="1.4"/>
+        <rect x="3" y="3" width="94" height="110" fill="url(#pc-glass)" stroke="#74777a" stroke-width=".6"/>
+        <path d="M4 4H72L4 86Z" fill="#c8d7ed" opacity=".045"/>
+        <path d="M99 0V116" stroke="#aaaeb6" stroke-width=".6"/>
+        <g fill="#111216" stroke="#85858a" stroke-width=".6"><circle cx="6" cy="6" r="1.35"/><circle cx="94" cy="6" r="1.35"/><circle cx="6" cy="110" r="1.35"/><circle cx="94" cy="110" r="1.35"/></g>
+      </g>
+      <g transform="matrix(1 -.38182 0 1 114 50)">
+        <rect width="55" height="117" fill="#151619" stroke="#707277" stroke-width=".7"/>
+        <rect x="7" y="3" width="45" height="110" rx="2" fill="#0b0d10"/>
+        <rect x="2" y="2" width="4" height="113" fill="url(#pc-grille)"/>
+        <use xlink:href="#pc-fan" transform="translate(29 21.7) scale(.95)"/>
+        <use xlink:href="#pc-fan" transform="translate(29 58.3) scale(.95)"/>
+        <use xlink:href="#pc-fan" transform="translate(29 94.9) scale(.95)"/>
+        <rect x="7" y="3" width="45" height="110" rx="2" fill="url(#pc-glass)" stroke="#424448" stroke-width=".6"/>
+        <path d="M1 1H54V116M2 115H54" stroke="#56585b" stroke-width=".7" fill="none"/>
+      </g>
+      <g transform="matrix(1 .25743 1 -.38182 13 24)">
+        <rect width="101" height="55" fill="url(#pc-lid)" stroke="#999ca1" stroke-width=".85"/>
+        <rect x="5" y="5" width="79" height="45" rx="3" fill="url(#pc-grille)" stroke="#777b80" stroke-width=".6"/>
+        <path d="M89 2V53" stroke="#25262b" stroke-width="1.5"/>
+        <circle cx="95" cy="9" r="2.6" fill="#1b1b1d" stroke="#e6c58e"/>
+        <path d="M95 18V24M95 27V33M95 36V39" stroke="#111318" stroke-width="2.5"/>
+      </g>
+    </g>
+    <!-- A pair of low-profile, bevelled aluminium DIMMs. -->
+    <linearGradient id="ram-metal" x1="0" x2="1" y1="0" y2=".24">
+      <stop stop-color="#44454a"/><stop offset=".16" stop-color="#323338"/>
+      <stop offset=".51" stop-color="#1c1d20"/><stop offset=".87" stop-color="#434447"/>
+      <stop offset="1" stop-color="#262729"/>
+    </linearGradient>
+    <linearGradient id="ram-top" x2="1" y2="0">
+      <stop stop-color="#a9abad"/><stop offset=".24" stop-color="#67676b"/>
+      <stop offset=".61" stop-color="#e6e6e5"/><stop offset="1" stop-color="#747577"/>
+    </linearGradient>
+    <linearGradient id="ram-inlay" x2="1" y2="0">
+      <stop stop-color="#b08549"/><stop offset=".38" stop-color="#ffedc5"/>
+      <stop offset=".74" stop-color="#b6935f"/><stop offset="1" stop-color="#f1d5a7"/>
+    </linearGradient>
+    <pattern id="ram-pins" patternUnits="userSpaceOnUse" width="2.05" height="8">
+      <rect width="1.46" height="8" fill="#e1b568"/>
+      <path d="M.25 0V8" stroke="#fff2ba" stroke-width=".38"/>
+    </pattern>
+    <pattern id="ram-fins" patternUnits="userSpaceOnUse" width="4" height="8" patternTransform="skewX(-24)">
+      <rect width="1.7" height="8" fill="#111214" opacity=".75"/>
+      <path d="M1.9 0V8" stroke="#76777a" stroke-width=".58"/>
+    </pattern>
+    <radialGradient id="ram-shadow">
+      <stop stop-color="#201e1b" stop-opacity=".27"/><stop offset="1" stop-color="#201e1b" stop-opacity="0"/>
+    </radialGradient>
+    <g id="ram-module" transform="skewY(-18)">
+      <path d="M-4 33H178V54H86V49H83V54H-4V51L-6 49V45L-4 43Z" fill="#151618"/>
+      <path d="M-1 47H81V54H-1ZM88 47H176V54H88Z" fill="url(#ram-pins)"/>
+      <path d="M-9 -8H172L181 0H0Z" fill="url(#ram-top)" stroke="#474747" stroke-width=".5"/>
+      <path d="M-9 -8L0 0V43L-9 35Z" fill="#17181c"/>
+      <path d="M-6 -6H172L177 -2H-2Z" fill="#37383b"/>
+      <path d="M-4 -5H172L174 -3H-2Z" fill="url(#ram-inlay)"/>
+      <path d="M0 0H181V42L178 45H129L126 42H51L48 45H3L0 42Z" fill="url(#ram-metal)" stroke="#101114" stroke-width=".7"/>
+      <path d="M0 .5H181M.5 1V41M180 1V41" stroke="#a4a5a7" stroke-width=".7" fill="none"/>
+      <path d="M2 8H54L40 39H2ZM128 8H179V39H114Z" fill="url(#ram-fins)"/>
+      <path d="M0 5H60L46 36H107L121 5H181" stroke="#101114" stroke-width="2.1" fill="none"/>
+      <path d="M1 4.3H61L47 35H106L120 4.3H180" stroke="url(#ram-inlay)" stroke-width="1.1" fill="none"/>
+      <path d="M56 31L66 9H114L104 31Z" fill="#26272b" stroke="#46474b" stroke-width=".6"/>
+      <text x="85" y="24" font-size="11.5" font-weight="700" letter-spacing="1" text-anchor="middle" fill="#efdebe"><!--memory-type--></text>
+      <path d="M-7 1L-3 4V30L-7 27Z" fill="#35363a"/>
+      <path d="M5 43H46M130 43H177" stroke="#737477" stroke-width=".65"/>
+    </g>
+    <g id="ram-kit">
+      <g transform="rotate(-18 123 130)">
+        <ellipse cx="122" cy="127" rx="133" ry="24" fill="url(#ram-shadow)"/>
+        <ellipse cx="131" cy="137" rx="113" ry="12" fill="url(#ram-shadow)"/>
+      </g>
+      <use xlink:href="#ram-module" x="17" y="72"/>
+      <use xlink:href="#ram-module" x="58" y="106"/>
+    </g>
+  </defs>
+  <!--card-->
+</svg>

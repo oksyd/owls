@@ -1,0 +1,33 @@
+# Local workspace and credentials
+/.docs/
+/.agents/
+/.codex/
+/.aws/
+/.idea/
+/.vscode/
+.env
+.env.*
+!.env.example
+
+# Developer-specific Rust settings
+/rust-toolchain
+/rust-toolchain.toml
+/.cargo/config
+/.cargo/config.toml
+/.cargo/credentials
+/.cargo/credentials.toml
+
+# Build, packaging and CI output
+/target/
+/dist/
+/dist-headless/
+/actual.txt
+/icons.LICENSE
+*.log
+*.zip
+
+# Editor and desktop files
+*.swp
+*~
+.DS_Store
+Thumbs.db

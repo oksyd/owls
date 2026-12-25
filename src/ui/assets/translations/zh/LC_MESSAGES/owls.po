@@ -1,0 +1,1292 @@
+msgid ""
+msgstr ""
+"Language: zh\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "Overview"
+msgstr "概览"
+
+msgid "Monitoring"
+msgstr "硬件监控"
+
+msgid "Motherboard"
+msgstr "主板"
+
+msgid "Performance"
+msgstr "性能"
+
+msgid "Graphics"
+msgstr "显卡"
+
+msgid "Cooling"
+msgstr "散热"
+
+msgid "Battery"
+msgstr "电池"
+
+msgid "Lighting"
+msgstr "灯光"
+
+msgid "Input"
+msgstr "输入设备"
+
+msgid "Display"
+msgstr "显示设备"
+
+msgid "Profiles"
+msgstr "配置方案"
+
+msgid "Automation"
+msgstr "自动化"
+
+msgid "Alerts"
+msgstr "告警"
+
+msgid "Firmware"
+msgstr "固件"
+
+msgid "Settings"
+msgstr "设置"
+
+msgid "Diagnostics"
+msgstr "诊断"
+
+msgid "Memory"
+msgstr "内存"
+
+msgid "Available"
+msgstr "可用"
+
+msgid "Read only"
+msgstr "只读"
+
+msgid "Unsupported"
+msgstr "不支持"
+
+msgid "Missing driver"
+msgstr "缺少驱动"
+
+msgid "Permission denied"
+msgstr "权限不足"
+
+msgid "Unavailable"
+msgstr "不可用"
+
+msgid "Conflict"
+msgstr "控制冲突"
+
+msgid "Unverified"
+msgstr "未经验证"
+
+msgid "Blocked"
+msgstr "已阻止"
+
+msgid "Error"
+msgstr "错误"
+
+msgid "Suspended"
+msgstr "休眠中"
+
+msgid "Offline"
+msgstr "离线"
+
+msgid "Unknown"
+msgstr "未知"
+
+msgid "Active"
+msgstr "使用中"
+
+msgid "Idle"
+msgstr "空闲"
+
+msgid "Enabled"
+msgstr "已启用"
+
+msgid "Disabled"
+msgstr "已禁用"
+
+msgid "Paused"
+msgstr "已暂停"
+
+msgid "Enable"
+msgstr "启用"
+
+msgid "Disable"
+msgstr "禁用"
+
+msgid "Pause"
+msgstr "暂停"
+
+msgid "Resume"
+msgstr "恢复"
+
+msgid "Quiet"
+msgstr "安静"
+
+msgid "Balanced"
+msgstr "均衡"
+
+msgid "Turbo"
+msgstr "增强"
+
+msgid "Custom"
+msgstr "自定义"
+
+msgid "Gaming"
+msgstr "游戏"
+
+msgid "Battery saver"
+msgstr "节能"
+
+msgid "Silent"
+msgstr "静音"
+
+msgid "Automatic"
+msgstr "自动"
+
+msgid "Hybrid"
+msgstr "混合"
+
+msgid "Discrete"
+msgstr "独显直连"
+
+msgid "Eco"
+msgstr "节能"
+
+msgid "Apply"
+msgstr "应用"
+
+msgid "View"
+msgstr "查看"
+
+msgid "Charge fully"
+msgstr "充至满电"
+
+msgid "Restore"
+msgstr "恢复"
+
+msgid "Current profile"
+msgstr "当前方案"
+
+msgid "Performance mode"
+msgstr "性能模式"
+
+msgid "CPU boost"
+msgstr "CPU 加速"
+
+msgid "Graphics mode"
+msgstr "显卡模式"
+
+msgid "Charge limit"
+msgstr "充电上限"
+
+msgid "Charge thresholds"
+msgstr "充电阈值"
+
+msgid "Temporary full charge"
+msgstr "临时充满"
+
+msgid "Fan curve"
+msgstr "风扇曲线"
+
+msgid "View fan presets"
+msgstr "查看预设曲线"
+
+msgid "Keyboard backlight"
+msgstr "键盘背光"
+
+msgid "Lighting effect"
+msgstr "灯效"
+
+msgid "Light color"
+msgstr "灯光颜色"
+
+msgid "Refresh rate"
+msgstr "刷新率"
+
+msgid "AC power"
+msgstr "交流电源"
+
+msgid "Power source"
+msgstr "供电状态"
+
+msgid "Health"
+msgstr "健康度"
+
+msgid "Cycles"
+msgstr "循环次数"
+
+msgid "Controller"
+msgstr "控制器"
+
+msgid "Operating system"
+msgstr "操作系统"
+
+msgid "Test alert"
+msgstr "测试告警"
+
+msgid "Rule"
+msgstr "规则"
+
+msgid "History"
+msgstr "历史记录"
+
+msgid "Manual override until"
+msgstr "手动覆盖截止时间"
+
+msgid "Degraded"
+msgstr "降级运行"
+
+msgid "Ready"
+msgstr "就绪"
+
+msgid "Background service"
+msgstr "后台服务"
+
+msgid "System"
+msgstr "跟随系统"
+
+msgid "Dark"
+msgstr "深色"
+
+msgid "Light"
+msgstr "浅色"
+
+msgid "Quit"
+msgstr "退出"
+
+msgid "en"
+msgstr "zh"
+
+msgid "Simulation"
+msgstr "模拟设备"
+
+msgid "Waiting for the Owls service…"
+msgstr "正在等待 Owls 服务…"
+
+msgid "Connecting to the Owls service…"
+msgstr "正在连接 Owls 服务…"
+
+msgid "Owls service unavailable"
+msgstr "Owls 服务不可用"
+
+msgid "Local · Read only"
+msgstr "本地只读"
+
+msgid "Monitoring locally. Start the Owls service to enable hardware controls."
+msgstr "正在本地监控。启动 Owls 服务后可使用硬件控制功能。"
+
+msgid "Retry"
+msgstr "重试"
+
+msgid "Select a sensor to plot it. Select another with the same unit to compare."
+msgstr "点选传感器查看趋势，选择同单位的读数可对比。"
+
+msgid "No readings available."
+msgstr "暂无读数。"
+
+msgid "{}m"
+msgstr "{}分"
+
+msgid "Waiting for samples…"
+msgstr "正在等待采样…"
+
+msgid "{} min ago"
+msgstr "{} 分钟前"
+
+msgid "Now"
+msgstr "现在"
+
+msgid "Min"
+msgstr "最低"
+
+msgid "Average"
+msgstr "平均"
+
+msgid "Max"
+msgstr "最高"
+
+msgid "Appearance"
+msgstr "外观"
+
+msgid "Language"
+msgstr "语言"
+
+msgid "Close to system tray"
+msgstr "关闭窗口时保留托盘"
+
+msgid "Local monitoring"
+msgstr "本地监控"
+
+msgid "Charts keep up to one hour of readings in memory. The Owls service runs independently."
+msgstr "读数最多保留一小时。Owls 服务独立运行。"
+
+msgid "Built with Slint. Icons by Lucide."
+msgstr "界面使用 Slint 构建，图标由 Lucide 提供。"
+
+msgid "Review changes"
+msgstr "检查变更"
+
+msgid "Details"
+msgstr "详情"
+
+msgid "This can interrupt the display or require a restart. Save your work first."
+msgstr "此操作可能中断显示或需要重启。请先保存工作。"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "Confirm changes"
+msgstr "确认变更"
+
+msgid "Pending restart"
+msgstr "等待重启"
+
+msgid "Verified"
+msgstr "已验证"
+
+msgid "Failed"
+msgstr "失败"
+
+msgid "Restored"
+msgstr "已恢复"
+
+msgid "Restore failed"
+msgstr "恢复失败"
+
+msgid "Skipped"
+msgstr "已跳过"
+
+msgid "Unchanged"
+msgstr "未更改"
+
+msgid "Delete"
+msgstr "删除"
+
+msgid "Import TOML"
+msgstr "导入 TOML"
+
+msgid "Airflow"
+msgstr "强风"
+
+msgid "Touchpad"
+msgstr "触摸板"
+
+msgid "Charging"
+msgstr "充电中"
+
+msgid "Discharging"
+msgstr "放电中"
+
+msgid "Fully charged"
+msgstr "已充满"
+
+msgid "Not charging"
+msgstr "未充电"
+
+msgid "Static"
+msgstr "常亮"
+
+msgid "Breathing"
+msgstr "呼吸"
+
+msgid "Wave"
+msgstr "波浪"
+
+msgid "Rainbow"
+msgstr "彩虹"
+
+msgid "Off"
+msgstr "关闭"
+
+msgid "Done"
+msgstr "已完成"
+
+msgid "Paste the TOML of a new profile."
+msgstr "请粘贴新配置方案的 TOML 内容。"
+
+msgid "Enter a pair of thresholds, e.g. [40, 80]."
+msgstr "请输入一对阈值，例如 [40, 80]。"
+
+msgid "Enter a color such as #66C8BA."
+msgstr "请输入颜色，例如 #66C8BA。"
+
+msgid "Enter a whole number."
+msgstr "请输入整数。"
+
+msgid "Preview"
+msgstr "预览"
+
+msgid "TrackPoint"
+msgstr "指点杆"
+
+msgid "TrackPoint sensitivity"
+msgstr "指点杆灵敏度"
+
+msgid "TrackPoint speed"
+msgstr "指点杆速度"
+
+msgid "TrackPoint press-to-select"
+msgstr "按压指点杆进行选择"
+
+msgid "ThinkLight"
+msgstr "ThinkLight 键盘灯"
+
+msgid "Panel overdrive"
+msgstr "面板响应加速"
+
+msgid "Automatic brightness"
+msgstr "自动亮度"
+
+msgid "Mini LED mode"
+msgstr "Mini LED 模式"
+
+msgid "Panel HD mode"
+msgstr "面板高清模式"
+
+msgid "Light bar"
+msgstr "机身灯带"
+
+msgid "Keyboard RGB"
+msgstr "键盘 RGB 灯效"
+
+msgid "GPU multiplexer"
+msgstr "显卡 MUX 模式"
+
+msgid "Graphics driver"
+msgstr "显卡驱动"
+
+msgid "System driver"
+msgstr "系统驱动"
+
+msgid "Discrete GPU switch"
+msgstr "独显开关"
+
+msgid "External GPU mode"
+msgstr "外接显卡模式"
+
+msgid "External GPU connected"
+msgstr "外接显卡已连接"
+
+msgid "GPU temperature target"
+msgstr "显卡温度目标"
+
+msgid "GPU power limit"
+msgstr "显卡功耗限制"
+
+msgid "CPU power limit"
+msgstr "处理器功耗限制"
+
+msgid "Fan boost mode"
+msgstr "风扇加速模式"
+
+msgid "Curve points (°C/PWM)"
+msgstr "曲线节点（°C/PWM）"
+
+msgid "Firmware restart required"
+msgstr "固件需要重启"
+
+msgid "Swap Fn and Ctrl"
+msgstr "交换 Fn 和 Ctrl"
+
+msgid "Sticky Fn key"
+msgstr "Fn 粘滞键"
+
+msgid "Use F1–F12 as primary keys"
+msgstr "优先使用 F1–F12 功能键"
+
+msgid "Driver cache matched"
+msgstr "驱动缓存已匹配"
+
+msgid "Fn key lock"
+msgstr "Fn 键锁定"
+
+msgid "Always On USB"
+msgstr "USB 持续供电"
+
+msgid "Wake on LAN"
+msgstr "网络唤醒"
+
+msgid "Eco · Integrated"
+msgstr "Eco · 集显节能"
+
+msgid "Standard · Hybrid"
+msgstr "Standard · 混合"
+
+msgid "Ultimate · Discrete"
+msgstr "Ultimate · 独显直连"
+
+msgid "Optimized · Auto"
+msgstr "Optimized · 自动"
+
+msgid "Manual"
+msgstr "手动"
+
+msgid "Active mode"
+msgstr "当前生效模式"
+
+msgid "Switching policy"
+msgstr "切换策略"
+
+msgid "After restart"
+msgstr "重启后生效"
+
+msgid "Check the laptop screen and run owls probe to verify the display route."
+msgstr "请检查笔记本内置屏幕，并运行 owls probe 确认显卡输出方式。"
+
+msgid "Cannot verify the pending GPU change. Check the service state directory and boot identity."
+msgstr "无法验证待生效的显卡变更。请检查服务状态目录和本次启动标识。"
+
+msgid "Target mode"
+msgstr "目标模式"
+
+msgid "Requested mode"
+msgstr "请求模式"
+
+msgid "Optimized uses Standard on AC power and Eco on battery. Select a manual mode to stop automatic switching."
+msgstr "自动策略在接通电源时使用混合模式，在电池供电时使用集显节能模式。选择任一手动模式即可退出自动切换。"
+
+msgid "Keep AC power connected and restart to apply the new display route."
+msgstr "请保持电源连接，重启后新的显卡输出方式才会生效。"
+
+msgid "Switch to Standard before moving between Ultimate and Eco."
+msgstr "在独显直连和集显节能之间切换时，请先切到 Standard 混合模式。"
+
+msgid "Switching to or from Ultimate requires AC power and a restart."
+msgstr "启用或退出独显直连模式需要连接电源并重启。"
+
+msgid "Cannot verify the current power source"
+msgstr "无法确认当前供电方式。"
+
+msgid "Save your work and close GPU applications. The screen may go blank. If Windows uses BitLocker, keep your recovery key available."
+msgstr "请先保存工作并关闭占用显卡的应用。切换时可能黑屏。若 Windows 启用了 BitLocker，请备好恢复密钥。"
+
+msgid "The preview could not verify this GPU request. Detect hardware and try again."
+msgstr "预览无法确认显卡切换请求。请重新检测硬件后再试。"
+
+msgid "Close apps using the discrete GPU and try again. Run owls gpu processes to check for active apps."
+msgstr "请关闭占用独显的应用后重试，可运行 owls gpu processes 查看相关进程。"
+
+msgid "Disconnect external displays and check that the laptop screen is active."
+msgstr "请断开外接显示器，并确认笔记本内置屏幕已启用。"
+
+msgid "Wait for the discrete GPU to enter runtime suspend."
+msgstr "请等待独显进入运行时挂起状态。"
+
+msgid "Check for a pending firmware restart or an external GPU."
+msgstr "请检查是否有等待重启的固件变更，或是否接入了外接显卡。"
+
+msgid "ROG notebook, graphics driver or firmware identity could not be verified."
+msgstr "无法验证 ROG 笔记本型号、显卡驱动或固件信息。"
+
+msgid "Run the authorized Owls daemon in the active local desktop session."
+msgstr "请在当前本机桌面会话中运行已授权的 Owls 服务。"
+
+msgid "Settings changed after preview. Review the current values."
+msgstr "设置在预览后已发生变化，请重新确认当前值。"
+
+msgid "Connect AC power, use the laptop LCD as the boot display and disconnect external displays. Restart after switching."
+msgstr "请接通电源，在 BIOS 中将启动显示器设为内屏，断开外接显示器。切换后需要重启。"
+
+msgid "Pause charging"
+msgstr "暂停充电"
+
+msgid "PrivacyGuard"
+msgstr "PrivacyGuard 防窥屏"
+
+msgid "TrackPoint middle-button scrolling"
+msgstr "指点杆中键滚动"
+
+msgid "Saved in your KDE user settings"
+msgstr "保存在当前用户的 KDE 设置中"
+
+msgid "Fan control"
+msgstr "风扇控制"
+
+msgid "Fan PWM setting"
+msgstr "风扇 PWM 设定值"
+
+msgid "Fan watchdog"
+msgstr "风扇看门狗"
+
+msgid "Full speed"
+msgstr "全速"
+
+msgid "Power saver"
+msgstr "节能"
+
+msgid "USB charging on battery"
+msgstr "电池供电时为 USB 设备充电"
+
+msgid "Wake on LAN from dock"
+msgstr "扩展坞网络唤醒"
+
+msgid "Power on when AC is connected"
+msgstr "接通电源时开机"
+
+msgid "Thermal policy on AC"
+msgstr "接通电源时的散热策略"
+
+msgid "Thermal policy on battery"
+msgstr "电池供电时的散热策略"
+
+msgid "Maximum performance"
+msgstr "最高性能"
+
+msgid "AC only"
+msgstr "仅接通电源时"
+
+msgid "AC and battery"
+msgstr "电源和电池"
+
+msgid "Graphics device"
+msgstr "显卡配置"
+
+msgid "Boot display"
+msgstr "启动显示器"
+
+msgid "Switchable graphics"
+msgstr "混合显卡"
+
+msgid "Discrete graphics"
+msgstr "独立显卡"
+
+msgid "Privacy screen lock"
+msgstr "防窥屏锁定"
+
+msgid "Keyboard illumination"
+msgstr "键盘照明"
+
+msgid "Hotkey mode"
+msgstr "热键模式"
+
+msgid "Intelligent cooling"
+msgstr "智能散热"
+
+msgid "Restore the original thresholds at full charge or after four hours"
+msgstr "充满或四小时后恢复原阈值"
+
+msgid "Pausing on AC leaves charge thresholds unchanged"
+msgstr "接通电源后可暂停充电，原阈值不变"
+
+msgid "Close other BIOS tools and restart before making changes. Lenovo saves all staged BIOS changes together."
+msgstr "请先关闭其他 BIOS 工具并重启电脑。联想固件会一并保存所有已暂存的 BIOS 改动。"
+
+msgid "Verify the pending firmware change before another BIOS write"
+msgstr "等待重启并验证上次固件更改"
+
+msgid "Connect AC power before changing ThinkPad BIOS settings"
+msgstr "请接通电源再修改 ThinkPad BIOS 设置"
+
+msgid "Connect AC power before changing charge behavior"
+msgstr "请接通电源再调整充电方式"
+
+msgid "PrivacyGuard is locked by firmware"
+msgstr "固件已锁定防窥屏"
+
+msgid "The display and firmware must agree"
+msgstr "显示驱动与固件须报告相同状态"
+
+msgid "Requires manual mode, an active watchdog and a safe fan level"
+msgstr "仅在手动模式、看门狗启用且风扇处于安全档位时可恢复"
+
+msgid "A zero timeout disables the watchdog"
+msgstr "超时为零时看门狗关闭"
+
+msgid "Cached while firmware controls the fan"
+msgstr "固件控制时显示缓存值"
+
+msgid "Waiting for the original battery. No thresholds were changed"
+msgstr "等待原电池，未修改阈值"
+
+msgid "Already configured for full charging"
+msgstr "已设置为充满"
+
+msgid "Check the middle button, scroll lock and other scrolling methods in KDE settings"
+msgstr "请在 KDE 设置中检查中键、滚动锁定和其他滚动方式"
+
+msgid "Custom power plan"
+msgstr "自定义电源计划"
+
+msgid "Restore the original charge thresholds first"
+msgstr "请先恢复原充电阈值"
+
+msgid "Panel brightness"
+msgstr "内屏亮度"
+
+msgid "Startup sound"
+msgstr "开机音效"
+
+msgid "Resume on lid open"
+msgstr "开盖唤醒"
+
+msgid "Controller power saving"
+msgstr "微控制器节能"
+
+msgid "Discrete GPU power"
+msgstr "独显电源状态"
+
+msgid "Charger mode code"
+msgstr "充电模式代码"
+
+msgid "Up to 4 hours. Check the limit after a reboot."
+msgstr "最长 4 小时，重启后请核对充电上限"
+
+msgid "Confirm during countdown"
+msgstr "切换后请在倒计时内确认"
+
+msgid "Display changed. Preview the refresh rate again."
+msgstr "显示配置已变更，请重新预览刷新率。"
+
+msgid "Only the driver cache can be checked."
+msgstr "仅能核对驱动缓存。"
+
+msgid "Restore automatic control for all fans"
+msgstr "所有风扇恢复自动控制，保留曲线"
+
+msgid "Play a sound during startup"
+msgstr "启动自检时播放提示音"
+
+msgid "Wake from sleep when the lid opens"
+msgstr "打开屏幕时从睡眠中唤醒"
+
+msgid "Reduce power use by the embedded controller"
+msgstr "降低嵌入式控制器功耗"
+
+msgid "Reported by firmware"
+msgstr "固件报告的充电模式"
+
+msgid "Power state reported by firmware"
+msgstr "固件报告的电源状态"
+
+msgid "Confirm within 15 seconds to keep the new rate for this session."
+msgstr "请在 15 秒内确认，否则恢复原刷新率。仅本次会话生效。"
+
+msgid "Confirm the new rate in the GNOME countdown or it will revert."
+msgstr "请在 GNOME 倒计时内确认，否则恢复原刷新率。"
+
+msgid "The original refresh rate was restored"
+msgstr "已恢复原刷新率"
+
+msgid "The active display mode could not be verified"
+msgstr "无法核验当前显示模式"
+
+msgid "The display configuration changed. Preview again"
+msgstr "显示配置已更改，请重新预览"
+
+msgid "No verified internal panel with automatic display recovery is available"
+msgstr "未检测到支持自动恢复的内屏"
+
+msgid "Keyboard warning beep"
+msgstr "键盘错误提示音"
+
+msgid "CPU idle power saving"
+msgstr "CPU 空闲节能"
+
+msgid "Startup key hints"
+msgstr "开机按键提示"
+
+msgid "Keep another built-in pointer enabled at startup"
+msgstr "开机时需保留另一内置指针设备"
+
+msgid "Single battery, driver cache only"
+msgstr "单电池，仅核对驱动缓存"
+
+msgid "Use the internal display only"
+msgstr "仅保留内屏后再调整"
+
+msgid "Turn off Advanced Color and HDR first"
+msgstr "请先关闭高级颜色和 HDR"
+
+msgid "Use the local desktop"
+msgstr "请在本机活动桌面操作"
+
+msgid "Check the GNOME display configuration"
+msgstr "请核对 GNOME 显示配置"
+
+msgid "Cannot verify the new brightness"
+msgstr "无法核验调整后的亮度"
+
+msgid "Monitor or brightness changed. Preview again"
+msgstr "显示器或亮度已变更，请重新预览"
+
+msgid "Choose a supported value"
+msgstr "请选择设备支持的值"
+
+msgid "CPU package"
+msgstr "CPU 封装"
+
+msgid "CPU core"
+msgstr "CPU 核心"
+
+msgid "CPU clock"
+msgstr "CPU 频率"
+
+msgid "CPU current"
+msgstr "CPU 电流"
+
+msgid "CPU temperature"
+msgstr "CPU 温度"
+
+msgid "CPU fan"
+msgstr "CPU 风扇"
+
+msgid "GPU fan"
+msgstr "GPU 风扇"
+
+msgid "Center fan"
+msgstr "中置风扇"
+
+msgid "AIO pump"
+msgstr "一体式水泵"
+
+msgid "Pump mode"
+msgstr "水泵模式"
+
+msgid "Pump PWM"
+msgstr "水泵 PWM"
+
+msgid "Pump curve (°C/PWM)"
+msgstr "水泵曲线（°C/PWM）"
+
+msgid "Full duty"
+msgstr "目标 100%"
+
+msgid "Cached"
+msgstr "缓存读数"
+
+msgid "Thermal Cruise"
+msgstr "温度巡航"
+
+msgid "Speed Cruise"
+msgstr "转速巡航"
+
+msgid "Smart Fan IV"
+msgstr "Smart Fan IV"
+
+msgid "OpenRGB reports software state. This affects all configured zones."
+msgstr "OpenRGB 仅回读软件状态，更改会影响所有已配置的灯区。"
+
+msgid "Selects Static on all configured zones"
+msgstr "选色会将所有已配置灯区切换为静态"
+
+msgid "Applies to all configured zones"
+msgstr "应用到所有已配置灯区"
+
+msgid "Stored color is inactive. Select a color to use Static."
+msgstr "当前未使用此颜色，选色将切换为静态"
+
+msgid "Start a trusted local SDK server and set OWLS_OPENRGB=1"
+msgstr "请先启动可信的本机 SDK 服务并设置 OWLS_OPENRGB=1"
+
+msgid "Requires one ASUS Aura USB motherboard with an Aura Mainboard zone"
+msgstr "需要唯一的 ASUS Aura USB 主板及其 Aura Mainboard 灯区"
+
+msgid "OpenRGB query timed out"
+msgstr "OpenRGB 查询超时"
+
+msgid "OpenRGB state changed. Preview again."
+msgstr "灯光或控制器已变化，请重新预览"
+
+msgid "Check the OpenRGB state before retrying."
+msgstr "更改可能已生效，请检查 OpenRGB 状态后再重试"
+
+msgid "Requires Smart Fan IV, PWM and valid feedback"
+msgstr "需要 Smart Fan IV、PWM 模式及有效反馈"
+
+msgid "Curve mismatch. Verify in UEFI."
+msgstr "曲线不匹配，请在 UEFI 核对"
+
+msgid "Confirm pump compatibility and minimum RPM in the configuration"
+msgstr "请在配置中确认水泵兼容性和最低转速"
+
+msgid "Monitoring only"
+msgstr "仅监控"
+
+msgid "No curve would increase duty"
+msgstr "没有可提高占空比的曲线"
+
+msgid "Restore the saved curve"
+msgstr "恢复原始曲线"
+
+msgid "Set pump curve targets to 100%"
+msgstr "将水泵曲线目标设为 100%"
+
+msgid "Raise duty at existing curve points"
+msgstr "保留温度点，仅提高占空比"
+
+msgid "Check the header, RPM, temperature source and original curve"
+msgstr "请检查接口、转速、温度来源和原始曲线"
+
+msgid "Change stopped. Check the header and saved curve."
+msgstr "更改已中止，请核对接口和已保存的曲线"
+
+msgid "Cannot save the original curve"
+msgstr "无法保存原始曲线"
+
+msgid "Curve restored. Recovery record remains."
+msgstr "曲线已恢复，恢复记录未能删除"
+
+msgid "Chassis fan group"
+msgstr "机箱风扇组"
+
+msgid "Chassis fan 1"
+msgstr "机箱风扇 1"
+
+msgid "Chassis fan 2"
+msgstr "机箱风扇 2"
+
+msgid "Chassis fan 3"
+msgstr "机箱风扇 3"
+
+msgid "Chassis fan 4"
+msgstr "机箱风扇 4"
+
+msgid "Chassis fan 5"
+msgstr "机箱风扇 5"
+
+msgid "Invalid OpenRGB response"
+msgstr "OpenRGB 响应无效或过大"
+
+msgid "Cannot reach the local OpenRGB SDK server"
+msgstr "无法连接本机 OpenRGB SDK 服务"
+
+msgid "OpenRGB SDK protocol 3 or later is required"
+msgstr "需要 OpenRGB SDK 协议 3 或更高版本"
+
+msgid "Multiple motherboard controllers detected"
+msgstr "检测到多个主板灯光控制器"
+
+msgid "Unsupported Aura lighting setting"
+msgstr "不支持此 Aura 灯光设置"
+
+msgid "Direct"
+msgstr "直控"
+
+msgid "Flashing"
+msgstr "闪烁"
+
+msgid "Spectrum cycle"
+msgstr "光谱循环"
+
+msgid "Chase"
+msgstr "追逐"
+
+msgid "Chase fade"
+msgstr "追逐渐变"
+
+msgid "Live trends"
+msgstr "实时趋势"
+
+msgid "Utilization"
+msgstr "利用率"
+
+msgid "Capacity"
+msgstr "容量"
+
+msgid "Revision"
+msgstr "修订版本"
+
+msgid "Quick controls"
+msgstr "快捷面板"
+
+msgid "Fan"
+msgstr "风扇"
+
+msgid "GPU processes"
+msgstr "查看独显占用"
+
+msgid "No GPU processes found"
+msgstr "没有检测到占用显卡的进程"
+
+msgid "Integrated"
+msgstr "集显节能"
+
+msgid "Hybrid output"
+msgstr "混合输出"
+
+msgid "Automatic switching"
+msgstr "自动切换"
+
+msgid "Turn off the discrete GPU to save power"
+msgstr "关闭独显，降低电池消耗"
+
+msgid "Use the discrete GPU when needed"
+msgstr "内屏由集显驱动，按需启用独显"
+
+msgid "Drive the laptop screen with the discrete GPU"
+msgstr "直接由独显驱动内屏"
+
+msgid "Hybrid on AC, integrated on battery"
+msgstr "接电时使用混合模式，用电池时关闭独显"
+
+msgid "Back"
+msgstr "返回"
+
+msgid "Low"
+msgstr "低"
+
+msgid "High"
+msgstr "高"
+
+msgid "Restart"
+msgstr "需重启"
+
+msgid "Backlight"
+msgstr "键盘背光"
+
+msgid "Mid"
+msgstr "中"
+
+msgid "Local mode"
+msgstr "本地模式"
+
+msgid "All tools"
+msgstr "全部功能"
+
+msgid "Collapse"
+msgstr "收起"
+
+msgid "Expand"
+msgstr "展开"
+
+msgid "Pin panel"
+msgstr "固定面板"
+
+msgid "Refresh"
+msgstr "重新检测"
+
+msgid "Start minimized"
+msgstr "启动时最小化"
+
+msgid "Unpin panel"
+msgstr "取消固定"
+
+msgid "Device controls"
+msgstr "设备控制"
+
+msgid "Personalization"
+msgstr "个性化"
+
+msgid "Smart rules"
+msgstr "智能策略"
+
+msgid "System tools"
+msgstr "系统"
+
+msgid "Cool"
+msgstr "凉爽"
+
+msgid "Balanced+"
+msgstr "均衡增强"
+
+msgid "No active alerts"
+msgstr "当前没有告警"
+
+msgid "New alerts and recent events appear here."
+msgstr "新告警和最近的记录会显示在这里。"
+
+msgid "No automation rules"
+msgstr "尚未配置自动化规则"
+
+msgid "Add a trigger and a profile to the service configuration."
+msgstr "在服务配置中添加触发条件和要应用的方案。"
+
+msgid "Settings · Update available"
+msgstr "设置 · 有新版本"
+
+msgid "Check for updates"
+msgstr "检查更新"
+
+msgid "Checking…"
+msgstr "正在检查…"
+
+msgid "Downloading {}%"
+msgstr "正在下载 {}%"
+
+msgid "Installing…"
+msgstr "正在安装…"
+
+msgid "Owls is up to date."
+msgstr "Owls 已是最新版本。"
+
+msgid "No stable release is available yet."
+msgstr "尚未发布稳定版。"
+
+msgid "Version {} available"
+msgstr "发现新版本 {}"
+
+msgid "Update Owls with your installer or package manager."
+msgstr "请使用安装程序或系统包管理器更新 Owls。"
+
+msgid "Update and restart"
+msgstr "更新并重启 Owls"
+
+msgid "GitHub Releases"
+msgstr "GitHub 发布页"
+
+msgid "This CPU does not support in-app updates. Download updates from GitHub Releases."
+msgstr "此处理器不支持应用内更新。请从 GitHub 下载新版。"
+
+msgid "Check for updates daily"
+msgstr "每天自动检查更新"
+
+msgid "HTTP proxy"
+msgstr "HTTP 代理"
+
+msgid "Leave blank for direct access"
+msgstr "留空则直连"
+
+msgid "Checks and downloads only"
+msgstr "仅用于检查和下载更新"
+
+msgid "Save to apply"
+msgstr "保存后生效"
+
+msgid "Save"
+msgstr "保存"
+
+msgid "Clear"
+msgstr "清除"
+
+msgid "Cannot reach GitHub. Check your connection or proxy."
+msgstr "无法连接 GitHub，请检查网络或代理设置。"
+
+msgid "http://host:port"
+msgstr "http://主机:端口"
+
+msgid "Use http://host:port without a username or password."
+msgstr "请填写 http://主机:端口，不含用户名和密码。"
+
+msgid "GitHub request limit reached. Try again later."
+msgstr "已达到 GitHub 请求上限，请稍后重试。"
+
+msgid "Cannot read the release information."
+msgstr "无法读取版本信息。"
+
+msgid "No compatible build for this system."
+msgstr "当前系统没有可用的安装包。"
+
+msgid "The download failed the SHA-256 check."
+msgstr "下载文件未通过 SHA-256 校验。"
+
+msgid "The update signature could not be verified."
+msgstr "无法验证更新包签名。"
+
+msgid "Could not install the update. Check file permissions."
+msgstr "安装更新失败，请检查文件权限。"
+
+msgid "Could not open the release page."
+msgstr "无法打开发布页。"
+
+msgid "Owls is busy. Try again after other changes finish."
+msgstr "请等其他操作完成后重试。"
+
+msgid "Could not save update settings."
+msgstr "无法保存更新设置。"
+
+msgid "Update failed. Please try again."
+msgstr "更新失败，请重试。"
+
+msgid "iGPU"
+msgstr "集显"
+
+msgid "dGPU"
+msgstr "独显"
+
+msgid "Auto"
+msgstr "自动"
+
+msgid "Brightness"
+msgstr "内屏亮度"
+
+msgid "Thresholds"
+msgstr "充电阈值"
+
+msgid "Restart to switch"
+msgstr "切换需重启"
+
+msgid "dGPU requires restart"
+msgstr "独显直连需重启"
+
+msgid "Middle scroll"
+msgstr "中键滚动"
+
+msgid "Static color"
+msgstr "常亮颜色"
+
+msgid "Privacy filter"
+msgstr "防窥屏"
+
+msgid "Share specs"
+msgstr "分享配置"
+
+msgid "System specs"
+msgstr "整机配置"
+
+msgid "Memory specs"
+msgstr "内存配置"
+
+msgid "Switch card theme"
+msgstr "切换卡片深浅色"
+
+msgid "Card options"
+msgstr "分享选项"
+
+msgid "Include BIOS version"
+msgstr "显示 BIOS 版本"
+
+msgid "DRAM manufacturer"
+msgstr "颗粒厂商"
+
+msgid "Die revision"
+msgstr "颗粒版本（Die）"
+
+msgid "Manual entries are marked on the card and cleared when you leave. Presets do not show live timings."
+msgstr "手动选择的颗粒会注明「用户标注」，退出分享页后清除。预设时序与实际运行时序可能不同。"
+
+msgid "Could not render card"
+msgstr "无法生成图片"
+
+msgid "Preparing preview…"
+msgstr "正在生成预览…"
+
+msgid "Generated locally. No serial numbers or device IDs."
+msgstr "本地生成，不含序列号和设备标识"
+
+msgid "Saved to {}"
+msgstr "已保存到 {}"
+
+msgid "Image copied"
+msgstr "已复制图片"
+
+msgid "Text copied"
+msgstr "已复制文字"
+
+msgid "Cannot save PNG. Check folder permissions."
+msgstr "保存失败，请检查文件夹权限"
+
+msgid "Clipboard unavailable. Try saving a PNG."
+msgstr "剪贴板不可用，请尝试保存 PNG"
+
+msgid "You can still copy the text."
+msgstr "仍可复制配置文字"
+
+msgid "Generated locally"
+msgstr "本地生成"
+
+msgid "Copy text"
+msgstr "复制文字"
+
+msgid "Save PNG"
+msgstr "保存 PNG"
+
+msgid "Copy image"
+msgstr "复制图片"
+
+msgid "Switch graphics card"
+msgstr "切换展示的显卡"

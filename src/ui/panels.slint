@@ -1,0 +1,769 @@
+import { TextEdit, ScrollView } from "std-widgets.slint";
+import { ModeBar } from "flyout.slint";
+import { Theme, SwatchColors, Words, Button, Panel, Label, NumberLabel, Caption, Row, Reading, Graph, CurvePoint } from "components.slint";
+
+component Legend inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <color> ink;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    preferred-width: 0px;
+    HorizontalLayout {
+        height: 16px;
+        spacing: 6px;
+        cross-axis-alignment: center;
+        Rectangle { width: 7px; height: 7px; border-radius: 4px; background: root.ink; }
+        Caption {
+            text: root.label;
+            Tooltip { text: @markdown("\{root.label} · \{root.value}"); }
+        }
+    }
+    NumberLabel { text: root.value; color: root.ink; font-weight: 650; font-size: 18px; }
+}
+
+export component Trends inherits Panel {
+    in property <Graph> data;
+    in property <int> minutes;
+    callback range(int);
+    height: root.width < 410px ? 232px : 268px;
+    VerticalLayout {
+        padding: 13px;
+        padding-top: 10px;
+        padding-bottom: 8px;
+        spacing: 9px;
+        HorizontalLayout {
+            height: 30px;
+            spacing: 6px;
+            cross-axis-alignment: center;
+            Label {
+                text: @tr("Live trends");
+                font-size: 14px;
+                font-weight: 650;
+            }
+            Rectangle {
+                width: periods.preferred-width;
+                height: 30px;
+                background: Theme.surface;
+                border-radius: 9px;
+                periods := HorizontalLayout {
+                    padding: 2px;
+                    spacing: 1px;
+                    for t in [1, 5, 15, 60]: Button {
+                        segment: true;
+                        width: root.width < 410px ? 44px : 54px;
+                        height: 26px;
+                        label: @tr("{}m", t);
+                        selected: root.minutes == t;
+                        accessible-role: radio-button;
+                        accessible-checkable: true;
+                        accessible-checked: self.selected;
+                        clicked => { root.range(t); }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            height: 40px;
+            spacing: 12px;
+            Legend { ink: Theme.series; label: Words.title(root.data.primary); value: root.data.primary-value; }
+            if root.data.secondary != "": Legend {
+                ink: Theme.comparison;
+                label: Words.title(root.data.secondary);
+                value: root.data.secondary-value;
+            }
+        }
+        graph := Rectangle {
+            vertical-stretch: 1;
+            private property <length> gutter: 38px;
+            for tick[i] in root.data.ticks: Rectangle {
+                y: i * (graph.height / 4);
+                height: 1px;
+                Caption {
+                    text: tick;
+                    x: 0px;
+                    y: -8px;
+                    width: graph.gutter - 5px;
+                    height: 16px;
+                    font-size: 11px;
+                }
+                Rectangle {
+                    x: graph.gutter;
+                    height: 1px;
+                    width: parent.width - graph.gutter - 5px;
+                    background: Theme.border.with-alpha(Theme.dark ? 0.54 : 0.68);
+                }
+            }
+            plot := Rectangle {
+                x: graph.gutter;
+                width: graph.width - graph.gutter - 5px;
+                for i in [1, 2, 3]: Rectangle {
+                    x: plot.width * i / 4;
+                    width: 1px;
+                    background: Theme.border.with-alpha(0.3);
+                }
+                for region[i] in [root.data.area, root.data.comparison-area]: Path {
+                    private property <color> ink: i == 0 ? Theme.series : Theme.comparison;
+                    commands: region;
+                    viewbox-width: 1000;
+                    viewbox-height: 100;
+                    fit: fill;
+                    fill: @linear-gradient(180deg, self.ink.with-alpha(0.24) 0%, self.ink.with-alpha(0.015) 100%);
+                }
+                for path[i] in [root.data.line, root.data.comparison]: Path {
+                    commands: path;
+                    viewbox-width: 1000;
+                    viewbox-height: 100;
+                    stroke-width: 2px;
+                    stroke: i == 0 ? Theme.series : Theme.comparison;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    fit: fill;
+                }
+                for end[i] in [root.data.primary-x, root.data.secondary-x]: Rectangle {
+                    visible: end >= 0 && (i == 0 ? root.data.line : root.data.comparison) != "";
+                    x: plot.width * end - self.width / 2;
+                    y: plot.height * (i == 0 ? root.data.primary-y : root.data.secondary-y) - self.height / 2;
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 5px;
+                    background: i == 0 ? Theme.series : Theme.comparison;
+                    border-width: 2px;
+                    border-color: root.background;
+                }
+                if root.data.line == "" && root.data.comparison == "": Caption {
+                    horizontal-alignment: center;
+                    text: @tr("Waiting for samples…");
+                }
+            }
+        }
+        HorizontalLayout {
+            height: 16px;
+            padding-left: graph.gutter;
+            padding-right: 5px;
+            Caption { text: @tr("{} min ago", root.minutes); font-size: 11px; }
+            Caption { text: @tr("Now"); font-size: 11px; horizontal-alignment: right; }
+        }
+    }
+}
+
+component Statistic inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    min-width: 0px;
+    spacing: 4px;
+    Caption { text: root.label; font-size: 11px; width: self.preferred-width; }
+    Caption {
+        text: root.value;
+        font-size: 11px;
+        font-weight: 600;
+        Tooltip { text: @markdown("\{root.label} · \{root.value}"); }
+    }
+}
+
+export component Table inherits VerticalLayout {
+    in property <[Reading]> readings;
+    in property <bool> show-hint;
+    callback select(string);
+    spacing: 4px;
+    if root.show-hint: Caption {
+        text: @tr("Select a sensor to plot it. Select another with the same unit to compare.");
+        wrap: word-wrap;
+    }
+    for row in root.readings: sensor := Rectangle {
+        private property <string> label: Words.title(row.name);
+        private property <color> ink: row.selected == 1 ? Theme.series : row.selected == 2 ? Theme.comparison : Theme.text;
+        height: 72px;
+        border-radius: 10px;
+        background: row.selected > 0 ? ink.with-alpha(hover.has-hover ? 0.15 : 0.08) : hover.has-hover ? Theme.raised : transparent;
+        border-width: 1px;
+        border-color: focus.has-focus ? self.ink : transparent;
+        accessible-role: button;
+        accessible-label: label + " " + Words.title(row.value);
+        accessible-action-default => { root.select(row.id); }
+        Tooltip { text: @markdown("\{sensor.label} · \{row.detail} · \{Words.title(row.value)}"); }
+        VerticalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: 3px;
+            HorizontalLayout {
+                cross-axis-alignment: center;
+                spacing: 8px;
+                if row.selected > 0: Rectangle {
+                    width: 7px;
+                    height: 7px;
+                    border-radius: 4px;
+                    background: sensor.ink;
+                }
+                VerticalLayout {
+                    Label { text: sensor.label; font-weight: 600; }
+                    Caption { text: row.detail; font-size: 11px; }
+                }
+                NumberLabel {
+                    width: min(self.preferred-width, sensor.width * 0.42);
+                    text: Words.title(row.value);
+                    color: sensor.ink;
+                    font-weight: 650;
+                    font-size: 16px;
+                }
+            }
+            HorizontalLayout {
+                height: 17px;
+                spacing: 5px;
+                Statistic { label: @tr("Min"); value: row.low; }
+                Statistic { label: @tr("Average"); value: row.average; }
+                Statistic { label: @tr("Max"); value: row.high; }
+            }
+        }
+        hover := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.select(row.id); }
+        }
+        focus := FocusScope {
+            width: 0px;
+            key-pressed(e) => {
+                if (e.text == Key.Space || e.text == Key.Return) {
+                    root.select(row.id);
+                    return accept;
+                }
+                return reject;
+            }
+        }
+    }
+}
+
+// Keep every preset reachable without a horizontal scroll bar. Numeric
+// presets stay grouped, device-specific labels have room for longer names.
+component Actions inherits Rectangle {
+    in property <Row> entry;
+    in property <bool> busy;
+    callback submit(string);
+    private property <bool> numeric: entry.name == "battery_charge_limit" || entry.name == "keyboard_backlight"
+        || entry.name == "trackpoint_speed" || entry.name == "trackpoint_sensitivity"
+        || entry.name == "display_brightness" || entry.name == "display_refresh_rate";
+    private property <int> capacity: entry.name.starts-with("AdaptiveThermalManagement") ? 1
+        : entry.selector == "firmware" || entry.name == "battery_charge_threshold" ? 2
+        : numeric ? (self.width >= 445px ? 6 : 4)
+        : entry.selector == "light" && self.width < 410px ? 2 : 3;
+    private property <int> count: entry.choices.length;
+    private property <int> columns: max(1, ceil(count / max(1, ceil(count / capacity))));
+    height: 4px + ceil(count / columns) * 34px;
+    border-radius: 11px;
+    background: entry.selector == "" ? transparent : Theme.background;
+    for action[i] in root.entry.choices: Button {
+        private property <int> line: floor(i / root.columns);
+        private property <int> items: min(root.columns, root.count - line * root.columns);
+        private property <length> step: (root.width - 2px) / max(1, items);
+        x: 3px + mod(i, root.columns) * self.step;
+        y: 3px + self.line * 34px;
+        width: self.step - 4px;
+        height: 32px;
+        label: action.literal ? action.label : Words.title(action.label);
+        segment: root.entry.selector != "";
+        selected: action.selected;
+        accessible-checkable: root.entry.selector != "";
+        accessible-checked: self.selected;
+        enabled: !root.busy && action.token != "";
+        clicked => { root.submit(action.token); }
+    }
+}
+
+export component Rows inherits VerticalLayout {
+    in property <[Row]> rows;
+    in property <bool> busy;
+    callback submit(string);
+    spacing: 9px;
+    for row[i] in root.rows: VerticalLayout {
+        spacing: 6px;
+        if i > 0: Rectangle { height: 1px; background: Theme.border; }
+        HorizontalLayout {
+            spacing: 10px;
+            Label {
+                text: row.literal-name ? row.name : Words.title(row.name);
+                font-weight: 600;
+                wrap: word-wrap;
+                overflow: clip;
+            }
+            if row.value != "": Label {
+                text: row.literal-value ? row.value : Words.title(row.value);
+                width: min(self.preferred-width, root.width * 0.46);
+                horizontal-alignment: right;
+                wrap: word-wrap;
+                overflow: clip;
+                color: !row.literal-value && row.value == "active" ? Theme.success : Theme.text;
+            }
+        }
+        if row.detail != "" || row.status != "": HorizontalLayout {
+            spacing: 8px;
+            Caption {
+                text: row.detail;
+                wrap: word-wrap;
+                overflow: clip;
+                font-size: 11px;
+            }
+            if row.status != "": Caption {
+                text: Words.title(row.status);
+                width: min(self.preferred-width, root.width * 0.4);
+                font-size: 11px;
+                wrap: word-wrap;
+                vertical-alignment: top;
+                horizontal-alignment: right;
+                color: Theme.status-ink(row.status);
+            }
+        }
+        if row.choices.length > 0 && !row.literal-name && row.name == "performance_profile": ModeBar {
+            channel: row;
+            busy: root.busy;
+            submit(token) => { root.submit(token); }
+        }
+        if row.choices.length > 0 && (row.literal-name || row.name != "performance_profile"): Actions {
+            entry: row;
+            busy: root.busy;
+            submit(token) => { root.submit(token); }
+        }
+    }
+}
+
+export component EmptyActivity inherits VerticalLayout {
+    in property <bool> alerts;
+    spacing: 9px;
+    padding-top: 58px;
+    padding-left: 14px;
+    padding-right: 14px;
+    Rectangle {
+        height: 56px;
+        Rectangle {
+            width: 56px;
+            height: 56px;
+            border-radius: 28px;
+            background: (root.alerts ? Theme.success : Theme.control).with-alpha(0.09);
+            Image {
+                width: 25px;
+                height: 25px;
+                source: Words.icon(root.alerts ? "alerts" : "automation");
+                colorize: root.alerts ? Theme.success : Theme.control;
+            }
+        }
+    }
+    Label {
+        text: root.alerts ? @tr("No active alerts") : @tr("No automation rules");
+        horizontal-alignment: center;
+        font-size: 15px;
+        font-weight: 600;
+    }
+    Caption {
+        text: root.alerts ? @tr("New alerts and recent events appear here.")
+            : @tr("Add a trigger and a profile to the service configuration.");
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+}
+
+// Keep the miniature in sync with the panel's neutral track and selected mode.
+component Swatch inherits Rectangle {
+    in property <bool> dark;
+    private property <SwatchColors> colors: Theme.swatch(dark);
+    background: colors.surface;
+    VerticalLayout {
+        padding: 6px;
+        spacing: 4px;
+        HorizontalLayout {
+            height: 10px;
+            spacing: 4px;
+            cross-axis-alignment: center;
+            Image { width: 10px; source: @image-url("assets/branding/owls-compact.svg"); colorize: root.colors.brand; }
+            Rectangle { width: 16px; height: 3px; border-radius: 2px; background: root.colors.subtle; }
+            Rectangle { horizontal-stretch: 1; }
+            Rectangle { width: 4px; height: 4px; border-radius: 2px; background: root.colors.subtle; }
+        }
+        Rectangle {
+            border-radius: 4px;
+            background: root.colors.background;
+            HorizontalLayout {
+                padding: 2px;
+                spacing: 2px;
+                for i in 3: Rectangle {
+                    border-radius: 3px;
+                    background: i == 1 ? root.colors.active : transparent;
+                    Rectangle {
+                        width: 6px;
+                        height: 6px;
+                        border-radius: 3px;
+                        background: i == 1 ? root.colors.brand : root.colors.subtle;
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            height: 6px;
+            spacing: 10px;
+            for i in 2: Rectangle {
+                border-radius: 3px;
+                background: root.colors.background;
+            }
+        }
+    }
+}
+
+component ThemeOption inherits Button {
+    in property <string> mode;
+    hint: mode == "light" ? @tr("Light") : Words.title(mode);
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    segment: true;
+    marked: true;
+    height: 92px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    border-radius: 11px;
+    background: root.selected ? Theme.active : Theme.background;
+    border-color: self.focused ? Theme.focus : self.selected ? Theme.control : transparent;
+    sample := Rectangle {
+        y: 6px;
+        width: root.width - 12px;
+        height: 57px;
+        border-radius: 6px;
+        clip: true;
+        Swatch { dark: root.mode == "dark"; }
+        if root.mode == "system": Rectangle {
+            x: round(sample.width / 2px) * 1px;
+            width: sample.width - self.x;
+            clip: true;
+            Swatch { x: -parent.x; width: sample.width; dark: true; }
+        }
+    }
+    Label {
+        y: sample.y + sample.height;
+        height: root.height - self.y;
+        text: root.hint;
+        font-weight: root.selected ? 650 : 500;
+        horizontal-alignment: center;
+    }
+}
+
+export component Preference inherits Button {
+    segment: true;
+    height: 34px;
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    background: transparent;
+    border-color: self.focused ? Theme.focus : transparent;
+    HorizontalLayout {
+        padding-left: 2px;
+        padding-right: 2px;
+        spacing: 10px;
+        cross-axis-alignment: center;
+        Label { text: root.hint; font-weight: 550; }
+        Rectangle {
+            width: 39px;
+            height: 22px;
+            border-radius: 11px;
+            background: root.selected ? Theme.control : Theme.border;
+            Rectangle {
+                x: root.selected ? 20px : 3px;
+                width: 16px;
+                height: 16px;
+                border-radius: 8px;
+                background: root.selected ? Theme.surface : Theme.subtle;
+                animate x { duration: 120ms; easing: ease-in-out; }
+            }
+        }
+    }
+}
+
+export component Settings inherits VerticalLayout {
+    in property <string> theme;
+    in property <string> language;
+    in property <bool> tray;
+    in property <bool> close-to-tray;
+    in property <bool> start-minimized;
+    callback save(string, string);
+    spacing: 12px;
+    Label { text: @tr("Appearance"); font-size: 14px; font-weight: 600; }
+    HorizontalLayout {
+        spacing: 8px;
+        for name in ["system", "light", "dark"]: ThemeOption {
+            mode: name;
+            selected: root.theme == name;
+            clicked => { root.save("theme", name); }
+        }
+    }
+    Label { text: @tr("Language"); font-size: 14px; font-weight: 600; }
+    Rectangle {
+        height: 38px;
+        border-radius: 10px;
+        background: Theme.background;
+        HorizontalLayout {
+            padding: 3px;
+            spacing: 2px;
+            for name in ["system", "en", "zh"]: Button {
+                accessible-id: "language-" + name;
+                segment: true;
+                preferred-width: 0px;
+                horizontal-stretch: 1;
+                height: 32px;
+                label: name == "system" ? @tr("System") : name == "zh" ? "简体中文" : "English";
+                accessible-role: radio-button;
+                accessible-checkable: true;
+                accessible-checked: self.selected;
+                selected: root.language == name;
+                clicked => { root.save("language", name); }
+            }
+        }
+    }
+    if root.tray: VerticalLayout {
+        spacing: 4px;
+        Preference {
+            hint: @tr("Start minimized");
+            selected: root.start-minimized;
+            clicked => { root.save("start_minimized", root.start-minimized ? "false" : "true"); }
+        }
+        Preference {
+            hint: @tr("Close to system tray");
+            selected: root.close-to-tray;
+            clicked => { root.save("close_to_tray", root.close-to-tray ? "false" : "true"); }
+        }
+    }
+    Rectangle { height: 1px; background: Theme.border; }
+    HorizontalLayout {
+        spacing: 12px;
+        Image {
+            width: 28px;
+            height: 28px;
+            source: @image-url("assets/branding/owls-compact.svg");
+            colorize: Theme.brand;
+        }
+        VerticalLayout {
+            spacing: 4px;
+            Label { text: @tr("Local monitoring"); font-weight: 600; }
+            Caption { text: @tr("Charts keep up to one hour of readings in memory. The Owls service runs independently."); wrap: word-wrap; }
+            Caption { text: @tr("Built with Slint. Icons by Lucide."); wrap: word-wrap; }
+        }
+    }
+}
+
+component CurvePlot inherits Rectangle {
+    in property <string> curve;
+    in property <[CurvePoint]> points;
+    height: 160px;
+    background: Theme.background;
+    border-radius: 11px;
+    for level in [0, 25, 50, 75, 100]: Caption {
+        x: 7px;
+        width: 36px;
+        height: 16px;
+        y: graph.y + graph.height * (1 - level / 100) - self.height / 2;
+        font-size: 11px;
+        text: level + "%";
+    }
+    graph := Rectangle {
+        x: 45px;
+        y: 16px;
+        height: parent.height - 48px;
+        width: parent.width - 70px;
+        for level in [0, 25, 50, 75, 100]: Rectangle {
+            y: (1 - level / 100) * graph.height;
+            height: 1px;
+            background: Theme.border;
+        }
+        for tick in [0, 25, 50, 75, 100]: Caption {
+            y: graph.height + 8px;
+            x: tick / 100 * graph.width - self.width / 2;
+            width: self.preferred-width;
+            height: 16px;
+            font-size: 11px;
+            text: tick + "°C";
+        }
+        Path {
+            viewbox-width: 100;
+            viewbox-height: 100;
+            fit: fill;
+            stroke-width: 2px;
+            stroke: Theme.series;
+            commands: root.curve;
+        }
+        for point in root.points: Rectangle {
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            x: graph.width * point.temperature / 100 - 4px;
+            y: graph.height * (1 - point.demand / 100) - 4px;
+            background: Theme.series;
+        }
+    }
+}
+
+// Only the body scrolls. Both actions stay available on short displays.
+component StepButton inherits Button {
+    height: 37px;
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+}
+
+export component Preview inherits Rectangle {
+    in property <string> details;
+    in property <string> curve;
+    in property <[CurvePoint]> points;
+    in property <bool> confirmable;
+    in property <bool> risky;
+    in property <bool> gpu-warning;
+    in property <bool> busy;
+    in property <string> note;
+    in property <color> note-ink;
+    in property <string> error;
+    callback accept();
+    callback cancel();
+    public function cycle-focus() {
+        if cancel-button.focused && accept-button.enabled { accept-button.focus(); }
+        else { cancel-button.focus(); }
+    }
+    changed details => { review.content-y = 0px; }
+    VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 6px;
+            cross-axis-alignment: center;
+            Label {
+                text: root.confirmable ? @tr("Review changes") : root.curve != "" ? @tr("Fan curve") : @tr("Details");
+                font-weight: 650;
+                font-size: 16px;
+                horizontal-stretch: 1;
+                min-height: 26px;
+                wrap: word-wrap;
+            }
+            if root.note != "": Caption {
+                text: root.note;
+                color: root.note-ink;
+                width: self.preferred-width;
+            }
+        }
+        Rectangle { height: 1px; background: Theme.border; }
+        review := ScrollView {
+            horizontal-scrollbar-policy: always-off;
+            preferred-height: body.preferred-height;
+            content-width: self.visible-width;
+            content-height: body.preferred-height;
+            body := VerticalLayout {
+                width: review.visible-width;
+                padding-right: 7px;
+                spacing: 10px;
+                if root.risky || root.gpu-warning: Label {
+                    text: root.gpu-warning ? Words.title("gpu_warning")
+                        : @tr("This can interrupt the display or require a restart. Save your work first.");
+                    color: Theme.warning;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                    overflow: clip;
+                }
+                if root.curve != "": CurvePlot {
+                    curve: root.curve;
+                    points: root.points;
+                }
+                TextInput {
+                    read-only: true;
+                    single-line: false;
+                    color: Theme.text;
+                    font-size: root.confirmable ? 14px : 13px;
+                    wrap: word-wrap;
+                    text: root.details == root.error ? Words.title(root.error) : root.details;
+                }
+                if root.error != "" && root.error != root.details: Label {
+                    text: Words.title(root.error);
+                    color: Theme.error;
+                    wrap: word-wrap;
+                    overflow: clip;
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: root.confirmable ? 8px : 0px;
+            cancel-button := StepButton {
+                label: root.confirmable ? @tr("Cancel") : @tr("Close");
+                clicked => { root.cancel(); }
+            }
+            accept-button := StepButton {
+                label: @tr("Confirm changes");
+                visible: root.confirmable;
+                max-width: root.confirmable ? root.width : 0px;
+                enabled: root.confirmable && !root.busy;
+                solid: true;
+                clicked => { root.accept(); }
+            }
+        }
+    }
+}
+
+export component Editor inherits FocusScope {
+    in property <string> name;
+    in property <string> value;
+    in property <string> error;
+    in property <string> prompt;
+    callback next(string);
+    callback cancel();
+    forward-focus: input;
+    init => { input.focus(); }
+    capture-key-pressed(event) => {
+        if event.text == Key.Tab || event.text == Key.Backtab {
+            if event.modifiers.shift || event.text == Key.Backtab {
+                if next-button.focused { cancel-button.focus(); }
+                else if cancel-button.focused { input.focus(); }
+                else { next-button.focus(); }
+            } else {
+                if cancel-button.focused { next-button.focus(); }
+                else if next-button.focused { input.focus(); }
+                else { cancel-button.focus(); }
+            }
+            return accept;
+        }
+        return reject;
+    }
+    VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+        Label { text: Words.title(root.name); font-weight: 650; font-size: 17px; height: 26px; }
+        Rectangle { height: 1px; background: Theme.border; }
+        editor := ScrollView {
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            content-height: fields.preferred-height;
+            fields := VerticalLayout {
+                width: editor.visible-width;
+                padding-right: 7px;
+                spacing: 10px;
+                Caption {
+                    text: root.prompt != "" ? root.prompt
+                        : root.name == "import" ? @tr("Paste the TOML of a new profile.")
+                        : root.name == "battery_charge_threshold" ? @tr("Enter a pair of thresholds, e.g. [40, 80].")
+                        : root.name == "rgb_color" ? @tr("Enter a color such as #66C8BA.")
+                        : @tr("Enter a whole number.");
+                    wrap: word-wrap;
+                }
+                input := TextEdit {
+                    height: root.name == "import" ? max(110px, editor.visible-height - 80px) : 52px;
+                    text: root.value;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+                if root.error != "": Label {
+                    text: Words.title(root.error);
+                    color: Theme.error;
+                    wrap: word-wrap;
+                    overflow: clip;
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            cancel-button := StepButton { label: @tr("Cancel"); clicked => { root.cancel(); } }
+            next-button := StepButton { label: @tr("Preview"); solid: true; clicked => { root.next(input.text); } }
+        }
+    }
+}

@@ -1,0 +1,436 @@
+//! Exercise the software renderer without a display, a bus or a graphics driver.
+use std::rc::Rc;
+
+use serde_json::json;
+use slint::platform::{
+    Platform, PlatformError, WindowAdapter,
+    software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+};
+use slint::{Model, Rgb8Pixel};
+
+use super::*;
+
+struct Headless(Cell<Option<Rc<MinimalSoftwareWindow>>>);
+impl Platform for Headless {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        Ok(self.0.take().expect("The tray must use only one window"))
+    }
+}
+
+fn draw_panel(ui: &Flyout, window: &MinimalSoftwareWindow) -> Vec<Rgb8Pixel> {
+    let width = ui.get_panel_width().round() as u32;
+    let height = ui.get_panel_height().round() as u32;
+    assert_eq!(width, if ui.get_expanded() { 520 } else { 360 });
+    assert!(height > 0);
+    window.set_size(slint::PhysicalSize::new(width, height));
+    let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
+    assert!(window.draw_if_needed(|renderer| {
+        renderer.render(&mut pixels, width as usize);
+    }));
+    assert!(pixels.iter().any(|p| *p != pixels[0]));
+    pixels
+}
+
+fn check_overview_mode(ui: &Flyout, app: &App, mut state: Snapshot, history: &History) {
+    view::render(ui, &state, "overview", history, 1);
+    let mode = ui.get_data().mode;
+    assert!(
+        mode.choices
+            .iter()
+            .any(|c| c.label == "balanced" && c.selected)
+    );
+    let quiet = mode.choices.iter().find(|c| c.label == "quiet").unwrap();
+
+    // Queue the preview behind a poll to inspect it without connecting to a service.
+    app.snapshot.replace(Some(state.clone()));
+    app.active.set(true);
+    ui.invoke_submit(quiet.token.clone());
+    let request = app.queued.take().unwrap();
+    assert!(request.dry_run && !request.confirmed);
+    assert!(matches!(request.action, Action::Set { change }
+        if change.kind == "performance_profile" && change.value == "quiet"));
+    assert_eq!(ui.get_data().mode.value, "balanced");
+    ui.set_busy(false);
+
+    state.service = "local".into();
+    app.snapshot.replace(Some(state.clone()));
+    view::render(ui, &state, "overview", history, 1);
+    assert_eq!(ui.get_data().mode.status, "read_only");
+    assert_eq!(ui.get_data().mode.choices.row_count(), 0);
+    ui.invoke_submit(quiet.token);
+    assert!(app.queued.borrow().is_none());
+    app.active.set(false);
+    app.snapshot.take();
+
+    state
+        .capabilities
+        .retain(|c| c.kind != "performance_profile");
+    view::render(ui, &state, "overview", history, 1);
+    assert!(ui.get_data().mode.name.is_empty());
+    assert_eq!(ui.get_data().mode.choices.row_count(), 0);
+}
+
+fn check_graphics(ui: &Flyout, app: &App, mut state: Snapshot, history: &History) {
+    use crate::core::{Capability, Status};
+
+    state.simulated = false;
+    fixture::add_graphics(&mut state);
+    view::render(ui, &state, "gpu", history, 1);
+    assert_eq!(ui.get_data().graphics.policy, "manual");
+    assert!(
+        ui.get_rows()
+            .iter()
+            .any(|r| r.name == "gpu_dgpu_disable" && r.value == "enabled")
+    );
+
+    let blocked = "Wait for the discrete GPU to enter runtime suspend";
+    state.capabilities.push(Capability {
+        kind: "gpu_policy".into(),
+        current: json!("auto"),
+        condition: blocked.into(),
+        status: Status::ReadOnly,
+        ..Default::default()
+    });
+    view::render(ui, &state, "gpu", history, 1);
+    let panel = ui.get_data().graphics;
+    assert_eq!(panel.current, "hybrid");
+    assert_eq!(panel.policy, "auto");
+    assert_eq!(panel.condition, blocked);
+    let manual = panel.choices.iter().find(|c| c.label == "hybrid").unwrap();
+    assert!(!manual.selected);
+    assert!(
+        panel
+            .choices
+            .iter()
+            .any(|c| c.label == "auto" && c.selected)
+    );
+    let mut request = Request::new(serde_json::from_str(&manual.token).unwrap());
+    request.dry_run = true;
+    let mut reply = Response::new(0, "Preview");
+    reply.snapshot = Some(state.clone());
+    reply.data = json!([{
+        "kind":"gpu_switch","device":"system","previous":"hybrid","desired":"hybrid",
+        "target":"hybrid","policy":"auto","status":"preview","reboot":false
+    }]);
+    app.receive(request.clone(), reply.clone());
+    assert!(ui.get_risky() && ui.get_gpu_warning() && ui.get_confirmable());
+    assert!(ui.get_preview().contains("手动"));
+    assert_eq!(
+        app.pending.borrow().as_ref().unwrap().expected_revision,
+        Some(state.revision)
+    );
+    ui.invoke_answer(false);
+    reply.data[0]["target"] = json!("discrete");
+    app.receive(request.clone(), reply);
+    assert!(!ui.get_confirmable() && app.pending.borrow().is_none());
+    ui.invoke_answer(false);
+    app.receive(request, Response::new(6, blocked));
+    assert!(!ui.get_confirmable() && ui.get_preview().contains("挂起"));
+    ui.invoke_answer(false);
+
+    state.capabilities.push(Capability {
+        kind: "gpu_pending".into(),
+        current: json!("discrete"),
+        status: Status::Blocked,
+        reboot: true,
+        ..Default::default()
+    });
+    view::render(ui, &state, "gpu", history, 1);
+    assert_eq!(ui.get_data().graphics.current, "hybrid");
+    assert_eq!(ui.get_data().graphics.pending, "discrete");
+    assert_eq!(ui.get_data().graphics.status, "pending_reboot");
+    assert_eq!(ui.get_data().graphics.choices.row_count(), 0);
+    state.capabilities.last_mut().unwrap().reboot = false;
+    view::render(ui, &state, "gpu", history, 1);
+    assert_eq!(ui.get_data().graphics.status, "unverified");
+    assert_eq!(ui.get_data().graphics.hint, "gpu_verify");
+    assert_eq!(ui.get_data().graphics.choices.row_count(), 0);
+}
+
+#[test]
+fn renders_and_navigates_one_localized_tray_panel() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(Cell::new(Some(window.clone()))))).unwrap();
+    let ui = view::new_flyout().unwrap();
+    ui.show().unwrap();
+    let (mut snap, history) = fixture::sample().unwrap();
+    let english = ("overview", "en", "dark");
+    for (name, language, theme) in std::iter::once(english).chain(fixture::PREVIEWS) {
+        slint::select_bundled_translation(language).unwrap();
+        assert_eq!(ui.get_system_language(), language);
+        ui.set_theme(theme.into());
+        ui.set_language(language.into());
+        view::render(&ui, &snap, name, &history, 1);
+        let pixels = draw_panel(&ui, &window);
+        assert_eq!(ui.get_page(), name);
+        if name == "overview" {
+            let mode = ui.get_data().mode;
+            assert!(mode.has_preset);
+            assert_eq!(mode.value, "balanced");
+            let brand = if theme == "dark" {
+                Rgb8Pixel::new(0xE6, 0xC5, 0x8E)
+            } else {
+                Rgb8Pixel::new(0x80, 0x5B, 0x22)
+            };
+            assert!(pixels.contains(&brand));
+        }
+        if name == "monitoring" {
+            let graph = ui.get_graph();
+            assert_eq!(graph.primary_value, "46.5°C");
+            assert_eq!(graph.secondary_value, "42°C");
+            let readings = ui.get_readings();
+            assert_eq!(readings.row_data(0).unwrap().selected, 1);
+            assert_eq!(readings.row_data(1).unwrap().selected, 2);
+            ui.set_expanded(true);
+            draw_panel(&ui, &window);
+            ui.set_expanded(false);
+        }
+    }
+    slint::select_bundled_translation("zh").unwrap();
+    let runtime = Builder::new_current_thread().build().unwrap();
+    let app = App::new(&ui, None, runtime.handle().clone(), Settings::default());
+    for (selection, locale) in [
+        ("zh", "zh"),
+        ("en", "en"),
+        ("system", crate::i18n::system_language()),
+        ("zh", "zh"),
+    ] {
+        app.config.borrow_mut().ui.language = selection.into();
+        app.preferences().unwrap();
+        assert_eq!(ui.get_language(), selection);
+        assert_eq!(ui.get_system_language(), locale);
+        let title = |key: &str| ui.global::<Words>().invoke_title(key.into());
+        let (settings, sensor) = if locale == "zh" {
+            ("设置", "BAT0 温度")
+        } else {
+            ("Settings", "BAT0 temperature")
+        };
+        assert_eq!(title("settings"), settings);
+        assert_eq!(title("BAT0 temperature"), sensor);
+        assert_eq!(title("ROG STRIX B650E-F"), "ROG STRIX B650E-F");
+    }
+    bind(&ui, None, &app).unwrap();
+    // Custom names that coincide with translation keys must stay recognizable.
+    let mut named = snap.clone();
+    named.profiles = vec!["quiet".into(), "balanced".into()];
+    named.profile = Some("quiet".into());
+    named.automation.rules = vec!["active".into()];
+    view::render(&ui, &named, "profiles", &history, 1);
+    let rows = ui.get_rows();
+    assert!(rows.iter().any(|r| r.name == "quiet" && r.literal_name));
+    assert!(rows.iter().any(|r| r.name == "balanced" && !r.literal_name));
+    for (page, key, value) in [
+        ("diagnostics", "profile", "quiet"),
+        ("automation", "rules", "active"),
+    ] {
+        view::render(&ui, &named, page, &history, 1);
+        assert!(
+            ui.get_rows()
+                .iter()
+                .any(|r| r.name == key && r.value == value && r.literal_value)
+        );
+    }
+    if graviola::util::is_cpu_supported() {
+        assert_eq!(ui.get_update_state(), "idle");
+    } else {
+        assert_eq!(ui.get_update_state(), "manual");
+        ui.invoke_update_action("check".into());
+        assert_eq!(ui.get_update_state(), "manual");
+    }
+    check_overview_mode(&ui, &app, snap.clone(), &history);
+    check_graphics(&ui, &app, snap.clone(), &history);
+    let mut desktop = snap.clone();
+    fixture::strix(&mut desktop);
+    desktop.simulated = false;
+    view::render(&ui, &desktop, "cooling", &history, 1);
+    draw_panel(&ui, &window);
+    for name in ["cpu-fan", "aio-pump", "chassis-fan-1"] {
+        let row = ui.get_rows().iter().find(|r| r.name == name).unwrap();
+        let caption = ui.global::<Words>().invoke_title(name.into());
+        assert!(
+            ui.get_instruments()
+                .iter()
+                .any(|v| v.title == caption && v.unit == "RPM" && v.hint.contains("PWM"))
+        );
+        assert_eq!(row.choices.row_count(), 1);
+    }
+    desktop.service = "local".into();
+    view::render(&ui, &desktop, "light", &history, 1);
+    draw_panel(&ui, &window);
+    assert!(
+        ui.get_rows()
+            .iter()
+            .any(|r| r.name == "rgb_effect" && r.choices.row_count() > 1)
+    );
+    let lighting = ui.get_lights().row_data(0).unwrap();
+    assert!(lighting.known && lighting.data.choices.row_count() == 5);
+    assert_eq!(lighting.tone, slint::Color::from_rgb_u8(0x66, 0xc8, 0xba));
+    let mut thinkpad = snap.clone();
+    fixture::thinkpad(&mut thinkpad);
+    view::render(&ui, &thinkpad, "battery", &history, 1);
+    draw_panel(&ui, &window);
+    let pack = ui.get_packs().row_data(0).unwrap();
+    assert!(pack.percent == 72. && pack.health == "95%" && pack.cycles == "124");
+    assert_eq!(ui.get_lights().row_count(), 0);
+    view::render(&ui, &thinkpad, "gpu", &history, 1);
+    let panel = ui.get_data().graphics;
+    assert!(panel.thinkpad);
+    assert_eq!(panel.hint, "thinkpad_gpu");
+    assert_eq!(panel.choices.row_count(), 2);
+    for (page, kind) in [
+        ("battery", "battery_pause"),
+        ("battery", "battery_full"),
+        ("display", "display_privacy_guard"),
+        ("firmware", "FnLock"),
+        ("firmware", "CPUPowerManagement"),
+        ("firmware", "StartupOptionKeys"),
+        ("firmware", "KeyboardBeep"),
+    ] {
+        view::render(&ui, &thinkpad, page, &history, 1);
+        assert!(
+            ui.get_rows().iter().any(|r| r.name == kind
+                && r.choices.row_count() == if page == "battery" { 1 } else { 2 }),
+            "{kind}"
+        );
+    }
+    for mut laptop in [snap.clone(), thinkpad.clone()] {
+        fixture::laptop_controls(&mut laptop);
+        view::render(&ui, &laptop, "display", &history, 1);
+        let brightness = ui
+            .get_rows()
+            .iter()
+            .find(|r| r.name == "display_brightness")
+            .unwrap();
+        assert_eq!(brightness.value, "75%");
+        assert_eq!(brightness.choices.row_count(), 5);
+        if laptop.device.vendor == "ASUS" {
+            view::render(&ui, &laptop, "board", &history, 1);
+            assert!(
+                ui.get_rows()
+                    .iter()
+                    .any(|r| r.name == "boot_sound" && r.choices.row_count() == 2)
+            );
+        }
+        laptop.service = "local".into();
+        view::render(&ui, &laptop, "display", &history, 1);
+        assert!(
+            ui.get_rows()
+                .iter()
+                .any(|r| r.name == "display_refresh_rate" && r.choices.row_count() == 3)
+        );
+        assert!(
+            ui.get_rows()
+                .iter()
+                .any(|r| r.name == "display_brightness" && r.choices.row_count() == 0)
+        );
+    }
+    let scheme = "scheme-0123456789abcdef0123456789abcdef";
+    let mut windows = snap.clone();
+    let plan = windows
+        .capabilities
+        .iter_mut()
+        .find(|c| c.kind == "performance_profile")
+        .unwrap();
+    plan.controller = "Windows Power API".into();
+    plan.choices = vec!["balanced".into(), scheme.into()];
+    view::render(&ui, &windows, "performance", &history, 1);
+    let plan = ui
+        .get_rows()
+        .iter()
+        .find(|r| r.name == "custom_plan")
+        .unwrap();
+    assert_eq!(plan.detail, scheme);
+    assert!(plan.choices.row_data(0).unwrap().token.contains(scheme));
+
+    thinkpad.simulated = false;
+    thinkpad.service = "local".into();
+    thinkpad.capabilities.push(crate::core::Capability {
+        id: "kwin.trackpoint_scroll".into(),
+        kind: "trackpoint_scroll".into(),
+        device: "trackpoint".into(),
+        source: "org.kde.KWin.InputDevice".into(),
+        controller: "KWin".into(),
+        current: json!(true),
+        readable: true,
+        verified: true,
+        writable: true,
+        status: crate::core::Status::Available,
+        ..Default::default()
+    });
+    view::render(&ui, &thinkpad, "input", &history, 1);
+    let interactive: Vec<_> = ui
+        .get_rows()
+        .iter()
+        .filter(|r| r.choices.row_count() > 0)
+        .collect();
+    assert_eq!(interactive.len(), 1);
+    assert_eq!(interactive[0].name, "trackpoint_scroll");
+
+    view::render(&ui, &snap, "overview", &history, 1);
+    let mut curve = Response::new(0, "OK");
+    curve.snapshot = Some(snap.clone());
+    let preset = crate::core::cooling::Curve::preset("airflow").unwrap();
+    curve.data = toml::to_string(&preset).unwrap().into();
+    app.receive(
+        Request::new(Action::CurveShow {
+            name: "airflow".into(),
+        }),
+        curve,
+    );
+    assert!(!ui.get_confirmable());
+    assert_eq!(ui.get_points().row_count(), preset.points.len());
+    draw_panel(&ui, &window);
+    ui.invoke_answer(false);
+    assert!(app.pending.borrow().is_none());
+    ui.invoke_navigate("cooling".into());
+    assert!(ui.get_rows().iter().all(|r| r.choices.row_count() == 0));
+    ui.invoke_navigate("performance".into());
+    assert!(ui.get_rows().iter().any(|r| r.choices.row_count() == 5));
+    let mut request = Request::new(Action::ProfileApply {
+        name: "gaming".into(),
+    });
+    request.dry_run = true;
+    let mut response = Response::new(0, "Preview");
+    response.snapshot = Some(snap.clone());
+    response.data =
+        json!([{"kind":"gpu_switch","device":"system","previous":"hybrid","desired":"eco"}]);
+    app.receive(request, response);
+    assert!(app.pending.borrow().is_some());
+    assert!(ui.get_risky());
+    assert!(ui.get_confirmable());
+    app.active.set(true);
+    ui.invoke_answer(true);
+    let queued = app.queued.borrow();
+    let confirm = queued.as_ref().unwrap();
+    assert!(confirm.confirmed && !confirm.dry_run);
+    assert_eq!(confirm.expected_revision, Some(42));
+    drop(queued);
+
+    // Losing the service must discard the queued write even for an identical
+    // machine identity. Local telemetry remains available without any controls.
+    snap.service = "local".into();
+    let mut local = Response::new(0, "OK");
+    local.snapshot = Some(snap);
+    app.receive(Request::new(Action::Status), local);
+    assert!(app.queued.borrow().is_none());
+    assert!(ui.get_online() && ui.get_local());
+    assert_eq!(
+        ui.global::<Words>().invoke_title("local".into()),
+        "本地只读"
+    );
+    assert!(ui.get_rows().iter().all(|r| r.choices.row_count() == 0));
+    assert!(
+        !ui.get_pages()
+            .iter()
+            .any(|p| p == "automation" || p == "profiles")
+    );
+    draw_panel(&ui, &window);
+
+    app.receive(Request::new(Action::Status), Response::new(5, "Offline"));
+    assert!(app.snapshot.borrow().is_none());
+    assert!(app.queued.borrow().is_none());
+    assert!(!ui.get_online());
+    assert_eq!(ui.get_rows().row_count(), 0);
+    assert_eq!(ui.get_data().metrics.row_count(), 0);
+    quick_tests::check(&ui, &app);
+}

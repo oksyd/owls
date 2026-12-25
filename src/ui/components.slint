@@ -1,0 +1,527 @@
+import { Palette } from "std-widgets.slint";
+
+// Settings renders both appearances side by side, even in system mode.
+export struct SwatchColors {
+    surface: color, background: color, active: color, subtle: color, brand: color,
+}
+
+export global Theme {
+    in-out property <string> mode: "system";
+    in-out property <string> numerals: "DejaVu Sans Mono";
+    out property <bool> dark: mode == "dark" || (mode == "system" && Palette.background.red < 128);
+    public pure function swatch(night: bool) -> SwatchColors {
+        return {
+            surface: night ? #272729 : #FAFAFB,
+            background: night ? #1B1B1D : #E9E9EC,
+            active: night ? #46464A : #FFFFFF,
+            subtle: night ? #BABAC0 : #55555D,
+            brand: night ? #E6C58E : #805B22,
+        };
+    }
+    private property <SwatchColors> colors: swatch(dark);
+    out property <color> surface: colors.surface;
+    out property <color> background: colors.background;
+    out property <color> active: colors.active;
+    out property <color> subtle: colors.subtle;
+    out property <color> brand: colors.brand;
+    out property <color> raised: dark ? #363638 : #F1F1F3;
+    out property <color> border: dark ? #414144 : #DEDEE2;
+    out property <color> active-edge: dark ? #616166 : #C9C9CE;
+    out property <color> text: dark ? #F5F5F6 : #1D1D20;
+    out property <color> control: dark ? #D7D7DC : #414148;
+    out property <color> highlight: dark ? #EBEBEE : #303034;
+    out property <color> on-highlight: dark ? #202023 : #FFFFFF;
+    out property <color> focus: dark ? #9BCBFF : #0061A8;
+    out property <color> info: dark ? #AAC8EF : #305E92;
+    out property <color> success: dark ? #82D9A9 : #126A42;
+    out property <color> warning: dark ? #FFAE70 : #984308;
+    out property <color> error: dark ? #FF8F96 : #B41C35;
+    out property <color> series: dark ? #81D2D2 : #066D73;
+    out property <color> comparison: dark ? #C0ADFF : #6548B2;
+
+    public pure function status-ink(status: string) -> color {
+        if status == "available" { return success; }
+        if status == "read_only" { return subtle; }
+        if status == "error" { return error; }
+        return warning;
+    }
+}
+
+export struct Choice { label: string, token: string, selected: bool, literal: bool }
+export struct GraphicsState {
+    current: string, policy: string, pending: string, status: string,
+    condition: string, hint: string, choices: [Choice], thinkpad: bool, offers-discrete: bool,
+}
+export struct Group { title: string, detail: string, actions: [Choice] }
+export struct Section { title: string, items: [string] }
+export struct Row {
+    name: string, detail: string, value: string, status: string,
+    literal-name: bool, literal-value: bool,
+    choices: [Choice], has-preset: bool, selector: string, reading: string, level: int,
+}
+export struct Metric {
+    icon: string, title: string, value: string, unit: string, hint: string, percent: float,
+    warmth: float,
+}
+export struct Reading { id: string, name: string, detail: string, low: string, high: string, average: string, value: string, selected: int }
+export struct Graph {
+    primary: string, primary-value: string, line: string,
+    secondary: string, secondary-value: string, comparison: string,
+    area: string, comparison-area: string,
+    primary-x: float, primary-y: float, secondary-x: float, secondary-y: float,
+    ticks: [string],
+}
+export struct CurvePoint { temperature: float, demand: float }
+
+export global Words {
+    pure callback localize(string, bool) -> string;
+    localize(key, chinese) => { return key; }
+
+    public pure function graphics(key: string) -> string {
+        if (key == "eco") { return @tr("Eco · Integrated"); }
+        if (key == "hybrid") { return @tr("Standard · Hybrid"); }
+        if (key == "discrete") { return @tr("Ultimate · Discrete"); }
+        if (key == "auto") { return @tr("Optimized · Auto"); }
+        return Words.title(key);
+    }
+
+    public pure function icon(key: string) -> image {
+        if (key == "all" || key == "overview") { return @image-url("assets/icons/layout-dashboard.svg"); }
+        if (key == "monitoring") { return @image-url("assets/icons/activity.svg"); }
+        if (key == "board") { return @image-url("assets/icons/circuit-board.svg"); }
+        if (key == "performance") { return @image-url("assets/icons/gauge.svg"); }
+        if (key == "gpu") { return @image-url("assets/icons/gpu.svg"); }
+        if (key == "cooling") { return @image-url("assets/icons/fan.svg"); }
+        if (key == "battery" || key == "power") { return @image-url("assets/icons/battery-charging.svg"); }
+        if (key == "light") { return @image-url("assets/icons/lightbulb.svg"); }
+        if (key == "input") { return @image-url("assets/icons/keyboard.svg"); }
+        if (key == "display") { return @image-url("assets/icons/monitor.svg"); }
+        if (key == "profiles" || key == "profile") { return @image-url("assets/icons/layers.svg"); }
+        if (key == "automation") { return @image-url("assets/icons/workflow.svg"); }
+        if (key == "alerts") { return @image-url("assets/icons/bell.svg"); }
+        if (key == "firmware") { return @image-url("assets/icons/shield-check.svg"); }
+        if (key == "share") { return @image-url("assets/icons/share.svg"); }
+        if (key == "settings") { return @image-url("assets/icons/settings.svg"); }
+        if (key == "cpu" || key == "CPU") { return @image-url("assets/icons/cpu.svg"); }
+        if (key == "memory") { return @image-url("assets/icons/memory-stick.svg"); }
+        return @image-url("assets/icons/stethoscope.svg");
+    }
+
+    public pure function title(key: string) -> string {
+        if (key == "gpu_free") { return @tr("No GPU processes found"); }
+        if (key == "gpu_processes") { return @tr("GPU processes"); }
+        if (key == "fan") { return @tr("Fan"); }
+        if (key == "all") { return @tr("All tools"); }
+        if (key == "overview") { return @tr("Overview"); }
+        if (key == "monitoring") { return @tr("Monitoring"); }
+        if (key == "board" || key == "Mainboard") { return @tr("Motherboard"); }
+        if (key == "performance") { return @tr("Performance"); }
+        if (key == "gpu") { return @tr("Graphics"); }
+        if (key == "cooling") { return @tr("Cooling"); }
+        if (key == "battery") { return @tr("Battery"); }
+        if (key == "light") { return @tr("Lighting"); }
+        if (key == "input") { return @tr("Input"); }
+        if (key == "display") { return @tr("Display"); }
+        if (key == "profiles") { return @tr("Profiles"); }
+        if (key == "automation") { return @tr("Automation"); }
+        if (key == "alerts") { return @tr("Alerts"); }
+        if (key == "firmware") { return @tr("Firmware"); }
+        if (key == "share") { return @tr("Share specs"); }
+        if (key == "settings") { return @tr("Settings"); }
+        if (key == "diagnostics") { return @tr("Diagnostics"); }
+        if (key == "memory" || key == "Memory") { return @tr("Memory"); }
+        if (key == "available") { return @tr("Available"); }
+        if (key == "read_only") { return @tr("Read only"); }
+        if (key == "unsupported") { return @tr("Unsupported"); }
+        if (key == "driver_missing") { return @tr("Missing driver"); }
+        if (key == "permission_denied") { return @tr("Permission denied"); }
+        if (key == "unavailable") { return @tr("Unavailable"); }
+        if (key == "conflict") { return @tr("Conflict"); }
+        if (key == "unverified") { return @tr("Unverified"); }
+        if (key == "blocked") { return @tr("Blocked"); }
+        if (key == "error") { return @tr("Error"); }
+        if (key == "suspended") { return @tr("Suspended"); }
+        if (key == "offline") { return @tr("Offline"); }
+        if (key == "pending_reboot") { return @tr("Pending restart"); }
+        if (key == "verified" || key == "Verified") { return @tr("Verified"); }
+        if (key == "Driver cache matched" || key == "driver_readback") { return @tr("Driver cache matched"); }
+        if (key == "failed") { return @tr("Failed"); }
+        if (key == "restored") { return @tr("Restored"); }
+        if (key == "restore_failed") { return @tr("Restore failed"); }
+        if (key == "skipped") { return @tr("Skipped"); }
+        if (key == "unchanged") { return @tr("Unchanged"); }
+        if (key == "unknown") { return @tr("Unknown"); }
+        if (key == "active") { return @tr("Active"); }
+        if (key == "idle") { return @tr("Idle"); }
+        if (key == "enabled") { return @tr("Enabled"); }
+        if (key == "disabled") { return @tr("Disabled"); }
+        if (key == "paused") { return @tr("Paused"); }
+        if (key == "enable") { return @tr("Enable"); }
+        if (key == "disable") { return @tr("Disable"); }
+        if (key == "pause") { return @tr("Pause"); }
+        if (key == "resume") { return @tr("Resume"); }
+        if (key == "quiet") { return @tr("Quiet"); }
+        if (key == "balanced" || key == "Balanced") { return @tr("Balanced"); }
+        if (key == "cool") { return @tr("Cool"); }
+        if (key == "balanced-performance") { return @tr("Balanced+"); }
+        if (key == "turbo") { return @tr("Turbo"); }
+        if (key == "custom") { return @tr("Custom"); }
+        if (key == "gaming") { return @tr("Gaming"); }
+        if (key == "battery-saver") { return @tr("Battery saver"); }
+        if (key == "silent") { return @tr("Silent"); }
+        if (key == "auto" || key == "Automatic") { return @tr("Automatic"); }
+        if (key == "manual") { return @tr("Manual"); }
+        if (key == "hybrid") { return @tr("Hybrid"); }
+        if (key == "discrete") { return @tr("Discrete"); }
+        if (key == "eco") { return @tr("Eco"); }
+        if (key == "apply") { return @tr("Apply"); }
+        if (key == "delete") { return @tr("Delete"); }
+        if (key == "import") { return @tr("Import TOML"); }
+        if (key == "view") { return @tr("View"); }
+        if (key == "full") { return @tr("Charge fully"); }
+        if (key == "restore") { return @tr("Restore"); }
+        if (key == "profile") { return @tr("Current profile"); }
+        if (key == "performance_profile") { return @tr("Performance mode"); }
+        if (key == "cpu_boost") { return @tr("CPU boost"); }
+        if (key == "gpu_switch") { return @tr("Graphics mode"); }
+        if (key == "gpu_active") { return @tr("Active mode"); }
+        if (key == "gpu_policy") { return @tr("Switching policy"); }
+        if (key == "gpu_pending") { return @tr("After restart"); }
+        if (key == "gpu_verify") { return @tr("Check the laptop screen and run owls probe to verify the display route."); }
+        if (key == "Cannot verify the pending GPU change. Check the service state directory and boot identity") { return @tr("Cannot verify the pending GPU change. Check the service state directory and boot identity."); }
+        if (key == "gpu_target") { return @tr("Target mode"); }
+        if (key == "gpu_preview_failed") { return @tr("The preview could not verify this GPU request. Detect hardware and try again."); }
+        if (key == "gpu_request") { return @tr("Requested mode"); }
+        if (key == "gpu_auto") { return @tr("Optimized uses Standard on AC power and Eco on battery. Select a manual mode to stop automatic switching."); }
+        if (key == "gpu_restart" || key == "Restart to verify the requested graphics mode") { return @tr("Keep AC power connected and restart to apply the new display route."); }
+        if (key == "gpu_via_standard" || key == "Switch to Hybrid before changing graphics mode") { return @tr("Switch to Standard before moving between Ultimate and Eco."); }
+        if (key == "gpu_ac" || key == "Connect AC power before switching the GPU MUX" || key == "Connect external power before changing the MUX") { return @tr("Switching to or from Ultimate requires AC power and a restart."); }
+        if (key == "gpu_power" || key == "Cannot verify the current power source" || key == "Cannot verify the power source") { return @tr("Cannot verify the current power source"); }
+        if (key == "gpu_warning") { return @tr("Save your work and close GPU applications. The screen may go blank. If Windows uses BitLocker, keep your recovery key available."); }
+        if (key == "A process is using the discrete GPU. Close GPU applications and try again" || key == "The discrete GPU is in use. Check GPU processes and close the applications first") { return @tr("Close apps using the discrete GPU and try again. Run owls gpu processes to check for active apps."); }
+        if (key == "An external display is attached or the active internal panel is unverified" || key == "Cannot verify one internal display. Disconnect external displays and check the active console") { return @tr("Disconnect external displays and check that the laptop screen is active."); }
+        if (key == "Wait for the discrete GPU to enter runtime suspend") { return @tr("Wait for the discrete GPU to enter runtime suspend."); }
+        if (key == "Check for a pending firmware restart or an external GPU.") { return @tr("Check for a pending firmware restart or an external GPU."); }
+        if (key == "ROG notebook, graphics driver or firmware identity could not be verified.") { return @tr("ROG notebook, graphics driver or firmware identity could not be verified."); }
+        if (key == "GPU switching needs the local console. Run the authorized Owls daemon in the active desktop session") { return @tr("Run the authorized Owls daemon in the active local desktop session."); }
+        if (key == "Settings changed after preview. Review the current values.") { return @tr("Settings changed after preview. Review the current values."); }
+        if (key == "battery_charge_limit") { return @tr("Charge limit"); }
+        if (key == "battery_charge_threshold") { return @tr("Charge thresholds"); }
+        if (key == "battery_full") { return @tr("Temporary full charge"); }
+        if (key == "fan_curve") { return @tr("Fan curve"); }
+        if (key == "presets") { return @tr("View fan presets"); }
+        if (key == "airflow") { return @tr("Airflow"); }
+        if (key == "touchpad" || key == "TouchPad") { return @tr("Touchpad"); }
+        if (key == "trackpoint" || key == "TrackPoint") { return @tr("TrackPoint"); }
+        if (key == "Charging") { return @tr("Charging"); }
+        if (key == "Discharging") { return @tr("Discharging"); }
+        if (key == "Full") { return @tr("Fully charged"); }
+        if (key == "Not charging") { return @tr("Not charging"); }
+        if (key == "static") { return @tr("Static"); }
+        if (key == "breathing") { return @tr("Breathing"); }
+        if (key == "wave") { return @tr("Wave"); }
+        if (key == "rainbow") { return @tr("Rainbow"); }
+        if (key == "off") { return @tr("Off"); }
+        if (key == "keyboard_backlight") { return @tr("Keyboard backlight"); }
+        if (key == "rgb_effect") { return @tr("Lighting effect"); }
+        if (key == "rgb_color") { return @tr("Light color"); }
+        if (key == "display_refresh_rate") { return @tr("Refresh rate"); }
+        if (key == "ac") { return @tr("AC power"); }
+        if (key == "power") { return @tr("Power source"); }
+        if (key == "health") { return @tr("Health"); }
+        if (key == "cycles") { return @tr("Cycles"); }
+        if (key == "controller") { return @tr("Controller"); }
+        if (key == "operating_system") { return @tr("Operating system"); }
+        if (key == "test") { return @tr("Test alert"); }
+        if (key == "rules") { return @tr("Rule"); }
+        if (key == "history") { return @tr("History"); }
+        if (key == "manual_override_until") { return @tr("Manual override until"); }
+        if (key == "degraded") { return @tr("Degraded"); }
+        if (key == "local") { return @tr("Local · Read only"); }
+        if (key == "ready") { return @tr("Ready"); }
+        if (key == "service") { return @tr("Background service"); }
+        if (key == "system") { return @tr("System"); }
+        if (key == "dark") { return @tr("Dark"); }
+        if (key == "OK") { return @tr("Done"); }
+        if (key == "trackpoint_sensitivity") { return @tr("TrackPoint sensitivity"); }
+        if (key == "trackpoint_speed") { return @tr("TrackPoint speed"); }
+        if (key == "trackpoint_press_to_select") { return @tr("TrackPoint press-to-select"); }
+        if (key == "keyboard_thinklight") { return @tr("ThinkLight"); }
+        if (key == "display_panel_overdrive") { return @tr("Panel overdrive"); }
+        if (key == "display_auto_brightness") { return @tr("Automatic brightness"); }
+        if (key == "display_mini_led") { return @tr("Mini LED mode"); }
+        if (key == "display_hd_mode") { return @tr("Panel HD mode"); }
+        if (key == "rgb_lightbar") { return @tr("Light bar"); }
+        if (key == "rgb_lighting") { return @tr("Keyboard RGB"); }
+        if (key == "gpu_mux") { return @tr("GPU multiplexer"); }
+        if (key == "gpu_driver") { return @tr("Graphics driver"); }
+        if (key == "system_driver") { return @tr("System driver"); }
+        if (key == "gpu_dgpu_disable") { return @tr("Discrete GPU switch"); }
+        if (key == "gpu_egpu_enable") { return @tr("External GPU mode"); }
+        if (key == "gpu_egpu_connected") { return @tr("External GPU connected"); }
+        if (key == "gpu_temperature_target") { return @tr("GPU temperature target"); }
+        if (key == "gpu_power_limit") { return @tr("GPU power limit"); }
+        if (key == "cpu_power_limit") { return @tr("CPU power limit"); }
+        if (key == "fan_boost_mode") { return @tr("Fan boost mode"); }
+        if (key == "fan_curve_points") { return @tr("Curve points (°C/PWM)"); }
+        if (key == "firmware_pending_reboot") { return @tr("Firmware restart required"); }
+        if (key == "FnCtrlKeySwap") { return @tr("Swap Fn and Ctrl"); }
+        if (key == "FnSticky") { return @tr("Sticky Fn key"); }
+        if (key == "FnKeyAsPrimary") { return @tr("Use F1–F12 as primary keys"); }
+        if (key == "Enable") { return @tr("Enable"); }
+        if (key == "Disable") { return @tr("Disable"); }
+        if (key == "FnKeyLock" || key == "FnLock") { return @tr("Fn key lock"); }
+        if (key == "AlwaysOnUSB") { return @tr("Always On USB"); }
+        if (key == "WakeOnLAN") { return @tr("Wake on LAN"); }
+        if (key == "thinkpad_gpu") { return @tr("Connect AC power, use the laptop LCD as the boot display and disconnect external displays. Restart after switching."); }
+        if (key == "battery_pause") { return @tr("Pause charging"); }
+        if (key == "display_privacy_guard") { return @tr("PrivacyGuard"); }
+        if (key == "trackpoint_scroll") { return @tr("TrackPoint middle-button scrolling"); }
+        if (key == "kwin_persistence") { return @tr("Saved in your KDE user settings"); }
+        if (key == "Check the middle button, scroll lock and other scrolling methods in KDE settings") { return @tr("Check the middle button, scroll lock and other scrolling methods in KDE settings"); }
+        if (key == "fan_mode") { return @tr("Fan control"); }
+        if (key == "fan_pwm") { return @tr("Fan PWM setting"); }
+        if (key == "fan_watchdog") { return @tr("Fan watchdog"); }
+        if (key == "full-speed") { return @tr("Full speed"); }
+        if (key == "low-power") { return @tr("Power saver"); }
+        if (key == "ChargeInBatteryMode") { return @tr("USB charging on battery"); }
+        if (key == "WakeOnLANDock") { return @tr("Wake on LAN from dock"); }
+        if (key == "OnByAcAttach") { return @tr("Power on when AC is connected"); }
+        if (key == "AdaptiveThermalManagementAC") { return @tr("Thermal policy on AC"); }
+        if (key == "AdaptiveThermalManagementBattery") { return @tr("Thermal policy on battery"); }
+        if (key == "MaximizePerformance") { return @tr("Maximum performance"); }
+        if (key == "ACOnly") { return @tr("AC only"); }
+        if (key == "ACandBattery") { return @tr("AC and battery"); }
+        if (key == "GraphicsDevice") { return @tr("Graphics device"); }
+        if (key == "BootDisplayDevice") { return @tr("Boot display"); }
+        if (key == "SwitchableGfx") { return @tr("Switchable graphics"); }
+        if (key == "DiscreteGfx") { return @tr("Discrete graphics"); }
+        if (key == "ePrivacyLock") { return @tr("Privacy screen lock"); }
+        if (key == "KeyboardIllumination") { return @tr("Keyboard illumination"); }
+        if (key == "HotKeyMode") { return @tr("Hotkey mode"); }
+        if (key == "IntelligentCooling") { return @tr("Intelligent cooling"); }
+        if (key == "charge_ttl") { return @tr("Restore the original thresholds at full charge or after four hours"); }
+        if (key == "pause_tip") { return @tr("Pausing on AC leaves charge thresholds unchanged"); }
+        if (key == "bios_warning") { return @tr("Close other BIOS tools and restart before making changes. Lenovo saves all staged BIOS changes together."); }
+        if (key == "Verify the pending firmware change before another BIOS write") { return @tr("Verify the pending firmware change before another BIOS write"); }
+        if (key == "Connect AC power before changing ThinkPad BIOS settings") { return @tr("Connect AC power before changing ThinkPad BIOS settings"); }
+        if (key == "Connect AC power before changing charge behavior") { return @tr("Connect AC power before changing charge behavior"); }
+        if (key == "Firmware has locked PrivacyGuard.") { return @tr("PrivacyGuard is locked by firmware"); }
+        if (key == "Requires matching DRM and ThinkPad LCD shadow states.") { return @tr("The display and firmware must agree"); }
+        if (key == "Restoring automatic cooling requires manual mode, an active watchdog and a non-emergency level.") { return @tr("Requires manual mode, an active watchdog and a safe fan level"); }
+        if (key == "Configured timeout. Zero disables the watchdog.") { return @tr("A zero timeout disables the watchdog"); }
+        if (key == "Driver setting. Cached while firmware manages the fan.") { return @tr("Cached while firmware controls the fan"); }
+        if (key == "Waiting for the original battery. No thresholds were changed") { return @tr("Waiting for the original battery. No thresholds were changed"); }
+        if (key == "Already configured for full charging") { return @tr("Already configured for full charging"); }
+        if (key == "custom_plan") { return @tr("Custom power plan"); }
+        if (key == "Restore temporary full charge first") { return @tr("Restore the original charge thresholds first"); }
+        if (key == "display_brightness") { return @tr("Panel brightness"); }
+        if (key == "boot_sound") { return @tr("Startup sound"); }
+        if (key == "lid_resume") { return @tr("Resume on lid open"); }
+        if (key == "mcu_powersave") { return @tr("Controller power saving"); }
+        if (key == "gpu_dgpu_power_state") { return @tr("Discrete GPU power"); }
+        if (key == "charge_mode") { return @tr("Charger mode code"); }
+        if (key == "rog_full_tip") { return @tr("Up to 4 hours. Check the limit after a reboot."); }
+        if (key == "refresh_confirm") { return @tr("Confirm during countdown"); }
+        if (key == "refresh_preview_failed") { return @tr("Display changed. Preview the refresh rate again."); }
+        if (key == "cache_tip") { return @tr("Only the driver cache can be checked."); }
+        if (key == "Restore firmware control of all ASUS fans. Preserve stored curves. Readback reports driver mode.") { return @tr("Restore automatic control for all fans"); }
+        if (key == "Play the firmware POST sound at startup.") { return @tr("Play a sound during startup"); }
+        if (key == "Resume the notebook when the lid opens.") { return @tr("Wake from sleep when the lid opens"); }
+        if (key == "Enable power saving on the embedded microcontroller.") { return @tr("Reduce power use by the embedded controller"); }
+        if (key == "Charger mode reported by firmware. This is not a battery charge limit.") { return @tr("Reported by firmware"); }
+        if (key == "Firmware dGPU power state. True means D0 active, false means D3 cold.") { return @tr("Power state reported by firmware"); }
+        if (key == "Keep the new mode within 15 seconds or Owls will restore the original refresh rate") { return @tr("Confirm within 15 seconds to keep the new rate for this session."); }
+        if (key == "GNOME will restore the previous mode unless you confirm in the desktop countdown") { return @tr("Confirm the new rate in the GNOME countdown or it will revert."); }
+        if (key == "The original refresh rate was restored") { return @tr("The original refresh rate was restored"); }
+        if (key == "The active display mode could not be verified") { return @tr("The active display mode could not be verified"); }
+        if (key == "The display configuration changed. Preview again") { return @tr("The display configuration changed. Preview again"); }
+        if (key == "No verified internal panel with automatic display recovery is available") { return @tr("No verified internal panel with automatic display recovery is available"); }
+        if (key == "KeyboardBeep") { return @tr("Keyboard warning beep"); }
+        if (key == "CPUPowerManagement") { return @tr("CPU idle power saving"); }
+        if (key == "StartupOptionKeys") { return @tr("Startup key hints"); }
+        if (key == "Keep another built-in pointer enabled at startup") { return @tr("Keep another built-in pointer enabled at startup"); }
+        if (key == "Single battery. Readback uses the driver cache. Firmware telemetry unavailable.") { return @tr("Single battery, driver cache only"); }
+        if (key == "Use the internal display only before changing its settings") { return @tr("Use the internal display only"); }
+        if (key == "Disable Windows Advanced Color and HDR before changing Mini LED") { return @tr("Turn off Advanced Color and HDR first"); }
+        if (key == "Run Owls in the active local console") { return @tr("Use the local desktop"); }
+        if (key == "GNOME rejected the refresh rate or the display configuration changed") { return @tr("Check the GNOME display configuration"); }
+        if (key == "Cannot verify the new brightness") { return @tr("Cannot verify the new brightness"); }
+        if (key == "Monitor or brightness changed. Preview again") { return @tr("Monitor or brightness changed. Preview again"); }
+        if (key == "Value outside supported range or choices") { return @tr("Choose a supported value"); }
+        if (key == "CPU Package") { return @tr("CPU package"); }
+        if (key == "CPU Core") { return @tr("CPU core"); }
+        if (key == "CPU clock") { return @tr("CPU clock"); }
+        if (key == "CPU current") { return @tr("CPU current"); }
+        if (key == "CPU temperature") { return @tr("CPU temperature"); }
+        if (key == "cpu-fan" || key == "CPU fan" || key == "CPU Fan") { return @tr("CPU fan"); }
+        if (key == "gpu-fan" || key == "GPU fan") { return @tr("GPU fan"); }
+        if (key == "aux-fan" || key == "Center fan") { return @tr("Center fan"); }
+        if (key == "aio-pump" || key == "AIO Pump") { return @tr("AIO pump"); }
+        if (key == "pump_mode") { return @tr("Pump mode"); }
+        if (key == "pump_pwm") { return @tr("Pump PWM"); }
+        if (key == "pump_curve_points") { return @tr("Pump curve (°C/PWM)"); }
+        if (key == "boost") { return @tr("Full duty"); }
+        if (key == "cached") { return @tr("Cached"); }
+        if (key == "full_speed") { return @tr("Full speed"); }
+        if (key == "thermal_cruise") { return @tr("Thermal Cruise"); }
+        if (key == "speed_cruise") { return @tr("Speed Cruise"); }
+        if (key == "smart_fan") { return @tr("Smart Fan IV"); }
+        if (key == "aura_confirmation" || key == "OpenRGB software state only. Changes affect all populated zones on this controller") { return @tr("OpenRGB reports software state. This affects all configured zones."); }
+        if (key == "aura_color") { return @tr("Selects Static on all configured zones"); }
+        if (key == "aura_effect") { return @tr("Applies to all configured zones"); }
+        if (key == "aura_inactive") { return @tr("Stored color is inactive. Select a color to use Static."); }
+        if (key == "Start a trusted local OpenRGB SDK server and set OWLS_OPENRGB=1 in your user session") { return @tr("Start a trusted local SDK server and set OWLS_OPENRGB=1"); }
+        if (key == "Requires one ASUS Aura USB motherboard with a fixed Aura Mainboard zone on a ROG STRIX desktop") { return @tr("Requires one ASUS Aura USB motherboard with an Aura Mainboard zone"); }
+        if (key == "Local OpenRGB SDK query timed out") { return @tr("OpenRGB query timed out"); }
+        if (key == "OpenRGB controller or lighting changed. Preview again") { return @tr("OpenRGB state changed. Preview again."); }
+        if (key == "OpenRGB may have applied the change. Check its state before retrying") { return @tr("Check the OpenRGB state before retrying."); }
+        if (key == "Requires an active Smart Fan IV PWM curve and healthy feedback") { return @tr("Requires Smart Fan IV, PWM and valid feedback"); }
+        if (key == "Saved curve differs from the active controller. Verify in UEFI") { return @tr("Curve mismatch. Verify in UEFI."); }
+        if (key == "Confirm AIO pump compatibility and minimum RPM in the service configuration") { return @tr("Confirm pump compatibility and minimum RPM in the configuration"); }
+        if (key == "STRIX header monitoring only") { return @tr("Monitoring only"); }
+        if (key == "No supported curve raises this header's duty") { return @tr("No curve would increase duty"); }
+        if (key == "Restore the recorded Smart Fan IV curve") { return @tr("Restore the saved curve"); }
+        if (key == "Set all AIO pump curve targets to 100%. Check actual PWM and RPM separately") { return @tr("Set pump curve targets to 100%"); }
+        if (key == "Raise duty only at existing Smart Fan IV points") { return @tr("Raise duty at existing curve points"); }
+        if (key == "Check the STRIX header, speed, temperature source and original fan curve") { return @tr("Check the header, RPM, temperature source and original curve"); }
+        if (key == "STRIX curve change stopped. Verify the header and saved curve before further changes") { return @tr("Change stopped. Check the header and saved curve."); }
+        if (key == "Cannot save the original STRIX curve") { return @tr("Cannot save the original curve"); }
+        if (key == "Original curve applied. Could not remove the recovery record") { return @tr("Curve restored. Recovery record remains."); }
+        if (key == "chassis-group") { return @tr("Chassis fan group"); }
+        if (key == "chassis-fan-1" || key == "Chassis Fan 1") { return @tr("Chassis fan 1"); }
+        if (key == "chassis-fan-2" || key == "Chassis Fan 2") { return @tr("Chassis fan 2"); }
+        if (key == "chassis-fan-3" || key == "Chassis Fan 3") { return @tr("Chassis fan 3"); }
+        if (key == "chassis-fan-4" || key == "Chassis Fan 4") { return @tr("Chassis fan 4"); }
+        if (key == "chassis-fan-5" || key == "Chassis Fan 5") { return @tr("Chassis fan 5"); }
+        if (key == "Invalid or oversized OpenRGB SDK response") { return @tr("Invalid OpenRGB response"); }
+        if (key == "Cannot reach the local OpenRGB SDK server on 127.0.0.1:6742") { return @tr("Cannot reach the local OpenRGB SDK server"); }
+        if (key == "OpenRGB SDK protocol 3 or later is required") { return @tr("OpenRGB SDK protocol 3 or later is required"); }
+        if (key == "Multiple OpenRGB motherboard controllers") { return @tr("Multiple motherboard controllers detected"); }
+        if (key == "Unsupported Aura lighting setting") { return @tr("Unsupported Aura lighting setting"); }
+        if (key == "direct") { return @tr("Direct"); }
+        if (key == "flashing") { return @tr("Flashing"); }
+        if (key == "spectrum_cycle") { return @tr("Spectrum cycle"); }
+        if (key == "chase") { return @tr("Chase"); }
+        if (key == "chase_fade") { return @tr("Chase fade"); }
+        return Words.localize(key, @tr("en") == "zh");
+    }
+}
+
+export component Label inherits Text {
+    font-size: 13px;
+    color: Theme.text;
+    vertical-alignment: center;
+    overflow: elide;
+    min-width: 0px;
+}
+
+export component Caption inherits Label {
+    font-size: 12px;
+    color: Theme.subtle;
+}
+
+export component NumberLabel inherits Label {
+    font-family: Theme.numerals;
+}
+
+export component Panel inherits Rectangle {
+    background: Theme.background;
+    border-radius: 12px;
+    border-color: Theme.border;
+}
+
+export component Action inherits Rectangle {
+    out property <bool> focused: focus.has-focus;
+    in property <string> hint;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    in property <bool> framed;
+    in property <bool> marked;
+    in property <bool> prominent;
+    in property <bool> solid;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: hint;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: focused ? Theme.focus : selected && prominent ? Theme.brand.mix(Theme.active-edge, 0.50)
+        : selected ? Theme.active-edge
+        : framed && !solid ? Theme.border : transparent;
+    private property <float> feedback: !enabled ? 0 : touch.pressed ? 0.20 : touch.has-hover ? 0.12 : 0;
+    background: solid ? Theme.on-highlight.mix(Theme.highlight, feedback)
+        : selected && prominent ? Theme.brand.mix(Theme.active, 0.10)
+        : selected ? Theme.active
+        : framed ? Theme.subtle.mix(Theme.raised, feedback)
+        : Theme.subtle.with-alpha(feedback);
+    animate background { duration: 105ms; easing: ease-out; }
+    forward-focus: focus;
+    @children
+    // The inset line marks a committed value independently of keyboard focus.
+    if root.selected && root.marked: Rectangle {
+        y: parent.height - (root.prominent ? 6px : 5px);
+        width: root.prominent ? 20px : 13px;
+        height: 2px;
+        border-radius: 1px;
+        background: root.prominent ? Theme.brand : Theme.control;
+    }
+    if root.solid && focus.has-focus: Rectangle {
+        width: parent.width - 5px;
+        height: parent.height - 5px;
+        border-radius: 7px;
+        border-width: 1.5px;
+        border-color: Theme.on-highlight;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    focus := FocusScope {
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == Key.Space || e.text == Key.Return) {
+                if !e.repeat { root.clicked(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+export component Button inherits Action {
+    in property <string> label;
+    in property <image> symbol;
+    in property <bool> segment;
+    hint: label;
+    framed: !segment;
+    marked: segment && label != "";
+    Tooltip { text: @markdown("\{root.hint}"); }
+    border-radius: segment ? 8px : 9px;
+    opacity: self.enabled ? 1 : 0.55;
+    preferred-width: max(32px, content.preferred-width);
+    min-width: 24px;
+    height: 30px;
+    horizontal-stretch: 0;
+    private property <color> ink: self.solid ? Theme.on-highlight : segment && !self.selected ? Theme.subtle : Theme.text;
+    content := HorizontalLayout {
+        alignment: center;
+        padding-left: root.label == "" ? 0px : root.segment ? 7px : 11px;
+        padding-right: root.label == "" ? 0px : root.segment ? 7px : 11px;
+        spacing: 10px;
+        if root.symbol.width > 0: Image {
+            source: root.symbol;
+            colorize: root.ink;
+            width: 17px;
+        }
+        if root.label != "": Label {
+            text: root.label;
+            color: root.ink;
+            font-weight: root.selected || root.solid ? 650 : 450;
+            horizontal-alignment: center;
+        }
+    }
+}

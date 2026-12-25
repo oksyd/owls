@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    systemctl stop owlsd.service
+    if systemctl is-enabled --quiet owlsd.service; then
+        systemctl disable owlsd.service
+    fi
+fi

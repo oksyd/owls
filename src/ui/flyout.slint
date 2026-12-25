@@ -1,0 +1,264 @@
+import { Theme, Action, Words, Label, Caption, Metric, Row, Choice, GraphicsState } from "components.slint";
+
+export struct QuickState {
+    device: string, battery: string, ac: bool, metrics: [Metric],
+    mode: Row, graphics: GraphicsState, shortcuts: [Row], alerts: int, usage: [Metric],
+}
+
+export global Quick {
+    public pure function gpu(key: string) -> string {
+        if key == "eco" { return @tr("Integrated"); }
+        if key == "hybrid" { return @tr("Hybrid output"); }
+        if key == "auto" { return @tr("Automatic switching"); }
+        return Words.title(key);
+    }
+    public pure function subtitle(key: string) -> string {
+        if key == "eco" { return @tr("Turn off the discrete GPU to save power"); }
+        if key == "hybrid" { return @tr("Use the discrete GPU when needed"); }
+        if key == "discrete" { return @tr("Drive the laptop screen with the discrete GPU"); }
+        if key == "auto" { return @tr("Hybrid on AC, integrated on battery"); }
+        return "";
+    }
+    public pure function icon(key: string) -> image {
+        if key == "display_refresh_rate" || key == "display_brightness" { return Words.icon("display"); }
+        if key == "battery_charge_limit" || key == "battery_charge_threshold" { return Words.icon("battery"); }
+        if key == "keyboard_backlight" { return Words.icon("input"); }
+        if key == "trackpoint_scroll" { return Words.icon("input"); }
+        if key == "display_privacy_guard" { return Words.icon("firmware"); }
+        if key == "fan_curve" || key == "pump_mode" || key == "fan" { return Words.icon("cooling"); }
+        if key == "rgb_effect" || key == "rgb_color" || key == "keyboard_thinklight" { return Words.icon("light"); }
+        if key == "performance_profile" { return Words.icon("performance"); }
+        return Words.icon(key);
+    }
+}
+
+export component Arrow inherits Path {
+    width: 12px;
+    height: 16px;
+    viewbox-width: 12;
+    viewbox-height: 16;
+    commands: "M4 4L8 8L4 12";
+    stroke: Theme.subtle;
+    stroke-width: 1.7px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+}
+
+export component Mark inherits Rectangle {
+    in property <string> kind;
+    in property <color> ink;
+    private property <string> path: {
+        if kind == "display_brightness" {
+            return "M12 2V4M12 20V22M2 12H4M20 12H22M5 5L6.4 6.4M17.6 17.6L19 19M5 19L6.4 17.6M17.6 6.4L19 5M17 12A5 5 0 1 1 7 12A5 5 0 1 1 17 12";
+        }
+        if kind == "quiet" || kind == "low-power" {
+            return "M3 21L15 9M6 18L6.7 11.8Q6.8 10 8.2 8.6L13 3.8C18-1.2 25.2 6 20.2 11L18.2 13H14.5L16 15L14.9 16.1Q13.6 17.4 12 17.5L6 18Z";
+        }
+        if kind == "balanced" { return "M3.6 18.5A10 10 0 1 1 20.4 18.5M12 14L16 10M5.5 14H6.5M12 7.5V8.5M17.5 14H18.5"; }
+        if kind == "performance" || kind == "balanced-performance" || kind == "airflow" { return "M4 12L12 5L20 12M4 20L12 13L20 20"; }
+        if kind == "turbo" || kind == "auto" { return "M14 1L3 14H11L10 23L21 9H13Z"; }
+        if kind == "custom" { return "M3 7H6M11 7H21M3 17H13M18 17H21M6 7a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M13 17a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0"; }
+        if kind == "cool" { return "M12 2V22M3.34 7L20.66 17M3.34 17L20.66 7M9 4L12 7L15 4M9 20L12 17L15 20"; }
+        if kind == "eco" || kind == "silent" { return "M4 20L14 10M6 18C0 7 12 3 21 3C21 13 16 22 6 18Z"; }
+        if kind == "hybrid" { return "M2 7H20L15 2M20 7L15 12M22 17H4L9 12M4 17L9 22"; }
+        if kind == "back" { return "M5 12H20M12 5L5 12L12 19"; }
+        if kind == "check" { return "M5 12L10 17L19 7"; }
+        return "";
+    }
+    width: 21px;
+    height: 21px;
+    if root.path != "": Path {
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke-width: 1.7px;
+        stroke: root.ink;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: root.path;
+    }
+    if root.path == "": Image {
+        source: root.kind == "discrete" ? Words.icon("gpu") : Quick.icon(root.kind);
+        colorize: root.ink;
+    }
+}
+
+export component ModeBar inherits Rectangle {
+    in property <Row> channel;
+    in property <bool> busy;
+    callback submit(string);
+    private property <int> count: channel.choices.length;
+    in property <bool> prominent;
+    private property <bool> stacked: prominent && count <= 4;
+    private property <int> lines: stacked ? 1 : max(1, ceil(count / 3));
+    private property <int> columns: max(1, ceil(count / lines));
+    height: stacked ? 72px : lines == 1 ? 46px : lines * 35px + 6px;
+    border-radius: 12px;
+    background: Theme.background;
+    for choice[i] in root.channel.choices: option := Action {
+        private property <int> line: floor(i / root.columns);
+        private property <int> items: min(root.columns, root.count - line * root.columns);
+        private property <length> step: (root.width - 6px) / max(1, self.items);
+        private property <bool> compact: self.width < 120px && self.hint.character-count > 8;
+        selected: choice.selected;
+        marked: true;
+        prominent: true;
+        x: 4px + mod(i, root.columns) * self.step;
+        y: self.line * 35px + 4px;
+        width: self.step - 2px;
+        height: root.stacked ? 64px : root.count > 3 ? 33px : 38px;
+        accessible-id: "quick-mode-" + choice.label;
+        hint: Words.title(choice.label);
+        Tooltip { text: @markdown("\{option.hint}"); }
+        enabled: !root.busy && choice.token != "";
+        accessible-role: radio-button;
+        accessible-checkable: true;
+        accessible-checked: choice.selected;
+        clicked => { if !choice.selected { root.submit(choice.token); } }
+        if root.stacked: Rectangle {
+            VerticalLayout {
+                alignment: center;
+                padding-bottom: 3px;
+                spacing: 4px;
+                HorizontalLayout {
+                    alignment: center;
+                    Mark {
+                        kind: choice.label;
+                        width: 24px;
+                        height: 24px;
+                        ink: choice.selected ? Theme.brand : Theme.subtle;
+                    }
+                }
+                Label {
+                    text: option.hint;
+                    font-size: option.compact ? 11.5px : 13px;
+                    color: choice.selected ? Theme.text : Theme.subtle;
+                    horizontal-alignment: center;
+                    font-weight: choice.selected ? 700 : 500;
+                }
+            }
+        }
+        if !root.stacked: HorizontalLayout {
+            padding-left: option.compact ? 2px : 4px;
+            padding-right: option.compact ? 2px : 4px;
+            spacing: option.compact ? 3px : 5px;
+            alignment: center;
+            cross-axis-alignment: center;
+            if measure.preferred-width <= option.width - (option.compact ? 23px : 32px): Mark {
+                kind: choice.label;
+                width: option.compact ? 16px : 19px;
+                height: self.width;
+                ink: choice.selected ? Theme.brand : Theme.subtle;
+            }
+            measure := Label {
+                text: option.hint;
+                color: choice.selected ? Theme.text : Theme.subtle;
+                font-size: option.compact ? 11.5px : 13px;
+                font-weight: choice.selected ? 650 : 500;
+                horizontal-alignment: center;
+            }
+        }
+    }
+}
+
+component GpuOption inherits Action {
+    in property <Choice> choice;
+    in property <bool> thinkpad;
+    in property <bool> restart;
+    private property <string> brand: thinkpad ? "" : choice.label == "eco" ? "Eco"
+        : choice.label == "hybrid" ? "Standard" : choice.label == "discrete" ? "Ultimate"
+        : choice.label == "auto" ? "Optimized" : "";
+    height: max(64px, description.preferred-height + 14px);
+    border-radius: 13px;
+    selected: choice.selected;
+    hint: Quick.gpu(choice.label) + " " + brand + " " + Quick.subtitle(choice.label);
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: choice.selected;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 15px;
+        spacing: 12px;
+        cross-axis-alignment: center;
+        Mark { kind: root.choice.label; ink: root.selected ? Theme.text : Theme.subtle; }
+        description := VerticalLayout {
+            height: self.preferred-height;
+            spacing: 5px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 9px;
+                alignment: start;
+                Label { text: Quick.gpu(root.choice.label); font-size: 14px; font-weight: root.selected ? 650 : 500; }
+                if root.brand != "": Caption {
+                    text: root.brand;
+                    color: Theme.subtle;
+                    font-weight: 550;
+                }
+            }
+            Caption {
+                text: Quick.subtitle(root.choice.label);
+                color: root.selected ? Theme.text : Theme.subtle;
+                wrap: word-wrap;
+            }
+        }
+        if root.selected: Mark { kind: "check"; ink: Theme.text; }
+        if root.restart && !root.selected: Rectangle {
+            width: warning.preferred-width + 16px;
+            height: 24px;
+            border-radius: 7px;
+            background: Theme.warning.with-alpha(0.10);
+            warning := Caption {
+                text: @tr("Restart");
+                color: Theme.warning;
+                horizontal-alignment: center;
+                font-weight: 550;
+            }
+        }
+    }
+}
+
+export component GraphicsModes inherits VerticalLayout {
+    in property <GraphicsState> data;
+    in property <bool> busy;
+    callback submit(string);
+    spacing: 5px;
+    if root.data.choices.length == 0: HorizontalLayout {
+        height: 48px;
+        spacing: 8px;
+        padding-left: 8px;
+        padding-right: 8px;
+        Caption { text: Words.title("gpu_active"); }
+        Label {
+            text: Quick.gpu(root.data.current);
+            font-weight: 600;
+            horizontal-alignment: right;
+        }
+    }
+    if root.data.pending != "": Label {
+        text: Words.title(root.data.status == "pending_reboot" ? "gpu_pending" : "gpu_target")
+            + "   ·   " + Quick.gpu(root.data.pending);
+        color: Theme.warning;
+        wrap: word-wrap;
+    }
+    if root.data.status != "available": Caption {
+        text: Words.title(root.data.status);
+        color: Theme.status-ink(root.data.status);
+    }
+    for mode in root.data.choices: GpuOption {
+        choice: mode;
+        thinkpad: root.data.thinkpad;
+        restart: root.data.thinkpad || mode.label == "discrete"
+            || (root.data.current == "discrete" && mode.label != "discrete");
+        enabled: !root.busy && mode.token != "";
+        clicked => { if !mode.selected { root.submit(mode.token); } }
+    }
+    if root.data.hint != "": Caption {
+        text: Words.title(root.data.hint);
+        wrap: word-wrap;
+        color: root.data.pending != "" ? Theme.warning : Theme.subtle;
+    }
+    if root.data.condition != "": Caption {
+        text: Words.title(root.data.condition);
+        color: Theme.warning;
+        wrap: word-wrap;
+    }
+}

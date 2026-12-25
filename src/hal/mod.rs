@@ -1,0 +1,102 @@
+//! Narrow native interfaces used by Owls providers. Neither user commands
+//! nor protocol paths are forwarded to the OS.
+
+pub(crate) mod journal;
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(any(target_os = "linux", windows, test))]
+mod smbios;
+#[cfg(any(target_os = "linux", windows))]
+mod storage;
+#[cfg(windows)]
+pub mod win32;
+
+#[derive(Clone, Debug, Default)]
+pub struct Identity {
+    pub vendor: Option<String>,
+    pub model: Option<String>,
+    pub chassis: Option<u8>,
+    pub board_vendor: Option<String>,
+    pub board_model: Option<String>,
+    pub board_revision: Option<String>,
+    pub bios: Option<String>,
+    pub cpu: Option<String>,
+    pub cores: Option<usize>,
+    pub threads: Option<usize>,
+    pub modules: Vec<crate::core::MemoryModule>,
+    pub kernel: Option<String>,
+}
+
+impl Identity {
+    /// Lenovo's Type 1 product name is often the machine type and model
+    /// number. Its version contains the family and generation.
+    fn thinkpad_version(&mut self, version: Option<String>) {
+        let Some(name) = version.filter(|value| {
+            value
+                .split_whitespace()
+                .next()
+                .is_some_and(|v| v.eq_ignore_ascii_case("thinkpad"))
+        }) else {
+            return;
+        };
+        if self
+            .vendor
+            .as_deref()
+            .is_some_and(|v| v.eq_ignore_ascii_case("lenovo"))
+        {
+            self.model = Some(match self.model.take() {
+                Some(code) if !code.to_ascii_lowercase().starts_with("thinkpad") => {
+                    format!("{name} ({code})")
+                }
+                Some(model) => model,
+                None => name,
+            });
+        }
+    }
+}
+
+/// Cumulative system time. The unit can be ticks or FILETIME intervals.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CpuTime {
+    pub total: u64,
+    pub idle: u64,
+}
+
+impl CpuTime {
+    /// No reading is available on the first poll, a counter reset, or if
+    /// there has been no scheduler tick since the last observation.
+    pub fn utilization(self, previous: Option<Self>) -> Option<f64> {
+        let previous = previous?;
+        let total = self.total.checked_sub(previous.total)?;
+        let idle = self.idle.checked_sub(previous.idle)?;
+        let busy = total.checked_sub(idle)?;
+        (total != 0).then(|| busy as f64 * 100.0 / total as f64)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Memory {
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cpu_samples_use_deltas_and_handle_reset() {
+        let last = CpuTime {
+            total: 15,
+            idle: 12,
+        };
+        let next = CpuTime {
+            total: 25,
+            idle: 18,
+        };
+        assert_eq!(last.utilization(None), None);
+        assert_eq!(last.utilization(Some(last)), None);
+        assert_eq!(last.utilization(Some(next)), None);
+        assert_eq!(next.utilization(Some(last)), Some(40.0));
+    }
+}

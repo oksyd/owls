@@ -1,0 +1,167 @@
+name: Owls
+"on":
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - &checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust from Cargo.toml with check tools
+        id: rust
+        shell: bash
+        run: bash .github/setup-rust.sh --component ${{ runner.os == 'Linux' && 'clippy,rustfmt' || 'clippy' }}
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --all -- --check
+      - name: Cache Cargo downloads
+        uses: actions/cache@v6.1.0
+        with: &registry
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-
+      - &debug-deps
+        name: Cache test dependencies
+        id: deps
+        uses: actions/cache@v6.1.0
+        with:
+          path: target/debug
+          key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+          restore-keys: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-
+      - name: Linux test prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends dbus-daemon fonts-dejavu-core dpkg-dev desktop-file-utils libxml2-utils \
+            xvfb xauth xdotool xclip x11-utils jq
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --no-default-features
+      # Integration tests build the desktop binary used by the smoke tests below.
+      - run: cargo test --locked
+      - name: Test native tray activation on a private X11 display and D-Bus session
+        if: runner.os == 'Linux'
+        run: bash tests/integration/tray.sh
+      - name: Mock D-Bus integration, dependency and packaging checks
+        if: runner.os == 'Linux'
+        run: |
+          sh tests/integration/mock.sh
+          sh tests/licenses.sh > actual.txt
+          diff -u tests/dependency-licenses.txt actual.txt
+          xmllint --noout --nonet .github/packaging/linux/org.owls.policy .github/packaging/linux/org.owls.Daemon1.conf
+          desktop-file-validate .github/packaging/linux/owls.desktop
+          FORMAT=both sh .github/packaging/linux/package.sh target/debug target/dist
+          (cd target/dist && sha256sum -c SHA256SUMS)
+      - name: Windows mock pipe and portable package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:OWLS_SESSION = '1'
+          $daemon = Start-Process target/debug/owls.exe -ArgumentList 'daemon','--mock','rog' -PassThru
+          try {
+            for ($attempt = 0; $attempt -lt 30; $attempt++) {
+              Start-Sleep -Milliseconds 200
+              if ($daemon.HasExited) { throw 'Daemon did not start' }
+              $status = target/debug/owls.exe status --json | ConvertFrom-Json
+              if ($status.simulated) { break }
+            }
+            if (-not $status.simulated) { throw 'No simulation' }
+            $result = target/debug/owls.exe mode quiet --json | ConvertFrom-Json
+            if ($result.data[0].actual -ne 'quiet') { throw 'Readback failed' }
+          } finally {
+            if (-not $daemon.HasExited) { Stop-Process -Id $daemon.Id }
+          }
+          Copy-Item src/ui/assets/icons/LICENSE icons.LICENSE
+          $files = 'target/debug/owls.exe', '.github/packaging/windows/*', 'LICENSE', 'icons.LICENSE'
+          Compress-Archive -Path $files -DestinationPath owls-windows-test.zip
+      - &clean-debug
+        name: Exclude project outputs from the dependency cache
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: cargo clean --locked --profile dev -p owls
+
+  snapshots:
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - &rust
+        name: Install Rust from Cargo.toml
+        id: rust
+        run: bash .github/setup-rust.sh
+      - &restore-downloads
+        name: Restore Cargo downloads
+        uses: actions/cache/restore@v6.1.0
+        with: *registry
+      - *debug-deps
+      - name: Install CJK fonts
+        run: |
+          if ! dpkg-query -W -f='${db:Status-Status}' fonts-noto-cjk 2>/dev/null | grep -qx installed; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          fi
+      - name: Compare headless snapshots with and without desktop features
+        run: sh tests/integration/snapshot.sh
+      - *clean-debug
+
+  benchmark:
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *rust
+      - *restore-downloads
+      - name: Cache benchmark dependencies
+        id: deps
+        uses: actions/cache@v6.1.0
+        with:
+          path: target/release
+          key: benchmark-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+          restore-keys: benchmark-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-
+      - name: Mock service and CLI regression benchmark
+        run: |
+          if ! command -v dbus-run-session >/dev/null || ! command -v jq >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends dbus-daemon jq
+          fi
+          cargo build --locked --release --bin owls
+          bash tests/benchmarks/status.sh
+      - name: Exclude project outputs from the dependency cache
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: cargo clean --locked --release -p owls
+
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *rust
+      - name: Install verified cargo-audit binary
+        working-directory: ${{ runner.temp }}
+        env:
+          VERSION: 0.23.0
+          SHA256: b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59
+        run: |
+          tool="cargo-audit-x86_64-unknown-linux-gnu-v$VERSION"
+          curl -fsSL --retry 3 -o "$tool.tgz" "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v$VERSION/$tool.tgz"
+          echo "$SHA256  $tool.tgz" | sha256sum --check -
+          tar -xzf "$tool.tgz" "$tool/cargo-audit"
+          echo "$PWD/$tool" >> "$GITHUB_PATH"
+      - run: cargo audit

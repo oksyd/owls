@@ -1,0 +1,281 @@
+import { Theme, Action, Words, Label, Caption, Section } from "components.slint";
+import { Mark, QuickState } from "flyout.slint";
+
+component WindowTool inherits Action {
+    in property <string> kind;
+    width: 29px;
+    height: 29px;
+    border-radius: 8px;
+    Tooltip { text: @markdown("\{root.hint}"); }
+    Path {
+        width: 18px;
+        height: 18px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.selected ? Theme.text : Theme.subtle;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        stroke-width: 1.75px;
+        commands: root.kind == "pin" ? "M7 3H17M9 3L8 11L5 14V15H19V14L16 11L15 3M12 15V22"
+            : root.kind == "expand" ? "M14 4H20V10M20 4L14 10M10 20H4V14M4 20L10 14"
+            : root.kind == "collapse" ? "M20 10H14V4M14 10L20 4M4 14H10V20M10 14L4 20"
+            : "M6 6L18 18M18 6L6 18";
+    }
+}
+
+export component Header inherits HorizontalLayout {
+    in property <string> page;
+    in property <QuickState> data;
+    in property <string> note;
+    in property <color> note-ink;
+    in property <string> message;
+    in property <bool> online;
+    in property <bool> busy;
+    in-out property <bool> pinned;
+    in-out property <bool> expanded;
+    callback back();
+    callback navigate(string);
+    callback dismiss();
+    callback rescan();
+    private property <bool> home: page == "overview";
+    private property <bool> completed: !busy && message != "";
+
+    spacing: 3px;
+    padding-left: 7px;
+    padding-right: 6px;
+    cross-axis-alignment: center;
+    if root.home: HorizontalLayout {
+        padding-left: 5px;
+        spacing: 8px;
+        cross-axis-alignment: center;
+        Image {
+            source: @image-url("assets/branding/owls-compact.svg");
+            width: 27px;
+            height: 27px;
+            colorize: Theme.brand;
+        }
+        Label { text: "Owls"; font-size: 16px; font-weight: 700; width: self.preferred-width; }
+        if root.online: Rectangle { width: 1px; height: 15px; background: Theme.subtle.with-alpha(0.44); }
+        Rectangle { width: 1px; }
+    }
+    if !root.home: Action {
+        hint: @tr("Back");
+        width: 32px;
+        height: 32px;
+        clicked => { root.back(); }
+        Mark { kind: "back"; ink: Theme.text; }
+    }
+    Rectangle {
+        horizontal-stretch: 1;
+        height: 38px;
+        VerticalLayout {
+            x: 0px;
+            width: parent.width;
+            height: self.preferred-height;
+            HorizontalLayout {
+                spacing: 4px;
+                cross-axis-alignment: center;
+                alignment: start;
+                Label {
+                    max-width: max(0px, parent.width - (root.home && root.online ? 17px : 0px));
+                    text: root.home ? (root.online ? root.data.device : "") : Words.title(root.page);
+                    color: root.home ? Theme.subtle : Theme.text;
+                    font-size: root.home ? 13px : 16px;
+                    font-weight: root.home ? 450 : 650;
+                }
+                if root.home && root.online: Image {
+                    source: Words.icon("share");
+                    width: 13px;
+                    height: 13px;
+                    colorize: Theme.subtle;
+                }
+            }
+            if root.busy || root.note != "" || root.completed: HorizontalLayout {
+                alignment: start;
+                cross-axis-alignment: center;
+                spacing: 3px;
+                if root.completed: Mark {
+                    kind: "check";
+                    width: 14px;
+                    height: 14px;
+                    ink: Theme.success;
+                }
+                status-text := Caption {
+                    text: root.busy ? @tr("Waiting for the Owls service…")
+                        : root.completed ? Words.title(root.message) : root.note;
+                    font-size: 11px;
+                    color: root.completed ? Theme.success : root.busy ? Theme.subtle : root.note-ink;
+                    Tooltip { text: @markdown("\{status-text.text}"); }
+                }
+            }
+        }
+        if root.home && root.online: Action {
+            accessible-id: "share-device";
+            hint: root.data.device + " · " + Words.title("share");
+            enabled: !root.busy;
+            Tooltip { text: @markdown("\{parent.hint}"); }
+            clicked => { root.navigate("share"); }
+        }
+    }
+    if root.home && root.online && root.data.alerts > 0: Action {
+        width: 26px;
+        height: 30px;
+        hint: Words.title("alerts") + " " + root.data.alerts;
+        enabled: !root.busy;
+        clicked => { root.navigate("alerts"); }
+        Image { source: Words.icon("alerts"); width: 16px; height: 16px; colorize: Theme.warning; }
+        Rectangle { x: 17px; y: 5px; width: 5px; height: 5px; background: Theme.error; border-radius: 3px; }
+    }
+    if root.home && root.online && root.data.battery != "": HorizontalLayout {
+        spacing: 3px;
+        padding-right: 4px;
+        cross-axis-alignment: center;
+        if root.data.ac: Path {
+            width: 11px;
+            height: 16px;
+            viewbox-width: 11;
+            viewbox-height: 16;
+            commands: "M7 0L0 9H5L4 16L11 6H6Z";
+            fill: Theme.control;
+        }
+        Label { text: root.data.battery; width: self.preferred-width; font-weight: 550; }
+    }
+    if root.page == "all": Action {
+        hint: @tr("Refresh");
+        enabled: !root.busy;
+        width: 29px;
+        height: 29px;
+        Tooltip { text: @markdown("\{parent.hint}"); }
+        Image { source: @image-url("assets/icons/refresh-cw.svg"); width: 16px; height: 16px; colorize: Theme.subtle; }
+        clicked => { root.rescan(); }
+    }
+    if !root.home: WindowTool {
+        kind: root.expanded ? "collapse" : "expand";
+        hint: root.expanded ? @tr("Collapse") : @tr("Expand");
+        clicked => { root.expanded = !root.expanded; }
+    }
+    WindowTool {
+        kind: "pin";
+        hint: root.pinned ? @tr("Unpin panel") : @tr("Pin panel");
+        selected: root.pinned;
+        accessible-checkable: true;
+        accessible-checked: root.pinned;
+        clicked => { root.pinned = !root.pinned; }
+    }
+    WindowTool { kind: "close"; hint: @tr("Close"); clicked => { root.dismiss(); } }
+}
+
+export component Footer inherits Rectangle {
+    in property <bool> online;
+    in property <bool> busy;
+    in property <bool> update-available;
+    in property <bool> profiles;
+    callback navigate(string);
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 8px;
+        padding-bottom: 10px;
+        spacing: 3px;
+        for name in [root.profiles ? "profiles" : "monitoring", "all", "settings"]: item := Action {
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+            hint: name == "settings" && root.update-available ? @tr("Settings · Update available") : Words.title(name);
+            Tooltip { text: @markdown("\{item.hint}"); }
+            enabled: !root.busy && (root.online || name == "settings");
+            opacity: self.enabled ? 1 : 0.45;
+            clicked => { root.navigate(name); }
+            HorizontalLayout {
+                alignment: center;
+                cross-axis-alignment: center;
+                spacing: 6px;
+                Image { source: Words.icon(name); width: 16px; height: 16px; colorize: Theme.subtle; }
+                Label { text: Words.title(name); font-size: 12px; font-weight: 550; color: Theme.text; }
+                if name == "settings" && root.update-available: Rectangle {
+                    width: 7px;
+                    height: 7px;
+                    border-radius: 4px;
+                    background: Theme.info;
+                }
+            }
+        }
+    }
+}
+
+component ToolGroup inherits Rectangle {
+    in property <Section> data;
+    callback navigate(string);
+    private property <bool> has-monitor: data.items.length > 0 && data.items[0] == "monitoring";
+    private property <bool> wide: self.width >= 400px;
+    private property <length> heading: wide ? 31px : 27px;
+    private property <length> row-height: wide ? 43px : 36px;
+    private property <int> count: data.items.length - (has-monitor ? 1 : 0);
+    height: heading + ceil(count / 2) * row-height;
+    HorizontalLayout {
+        x: 6px;
+        y: 0px;
+        width: root.width - (root.has-monitor ? 6px : 12px);
+        height: root.heading;
+        spacing: 10px;
+        cross-axis-alignment: center;
+        Caption {
+            text: root.data.title == "device" ? @tr("Device controls")
+                : root.data.title == "personal" ? @tr("Personalization")
+                : root.data.title == "rules" ? @tr("Smart rules") : @tr("System tools");
+            font-weight: 600;
+            font-size: root.wide ? 13px : 12px;
+            width: self.preferred-width;
+        }
+        Rectangle { height: 1px; horizontal-stretch: 1; background: Theme.border; }
+        if root.has-monitor: link := Action {
+            hint: Words.title("monitoring");
+            width: self.preferred-width;
+            height: root.heading;
+            border-radius: 8px;
+            clicked => { root.navigate("monitoring"); }
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                spacing: 6px;
+                cross-axis-alignment: center;
+                Image { source: Words.icon("monitoring"); width: 16px; height: 16px; colorize: Theme.control; }
+                Label { text: link.hint; color: Theme.text; font-size: root.wide ? 13px : 12px; font-weight: 500; }
+            }
+        }
+    }
+    for i in root.count: item := Action {
+        private property <string> page: root.data.items[i + (root.has-monitor ? 1 : 0)];
+        x: mod(i, 2) * (root.width + 6px) / 2;
+        y: root.heading + floor(i / 2) * root.row-height;
+        width: (root.width - 6px) / 2;
+        height: root.row-height;
+        border-radius: 8px;
+        hint: Words.title(page);
+        clicked => { root.navigate(self.page); }
+        HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 6px;
+            spacing: root.wide ? 12px : 10px;
+            alignment: start;
+            cross-axis-alignment: center;
+            Image {
+                source: Words.icon(item.page);
+                width: root.wide ? 20px : 18px;
+                height: self.width;
+                colorize: Theme.control;
+            }
+            Label { text: item.hint; font-size: root.wide ? 14px : 13px; font-weight: 500; }
+        }
+    }
+}
+
+export component Directory inherits VerticalLayout {
+    in property <[Section]> sections;
+    callback navigate(string);
+    spacing: self.width >= 400px ? 10px : 7px;
+    for section in root.sections: ToolGroup {
+        data: section;
+        navigate(name) => { root.navigate(name); }
+    }
+}

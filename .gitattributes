@@ -1,0 +1,6 @@
+* text=auto
+*.sh text eol=lf
+*.rs text eol=lf
+*.slint text eol=lf
+*.png binary
+.github/packaging/linux/debian/* text eol=lf

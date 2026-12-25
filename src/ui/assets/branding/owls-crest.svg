@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 256 256" role="img" aria-label="Owls">
+  <rect x="4" y="4" width="248" height="248" rx="55" fill="#162632"/>
+  <g fill="#D5C19A" transform="translate(35 34) scale(1.5)">
+    <path fill-rule="evenodd" d="M28 4C52 14 86 18 117 4Q116 18 105 35Q119 44 112 63L100 52C69 72 28 57 28 4ZM49 21C52 55 86 64 99 32Q77 21 49 21Z"/>
+    <circle cx="76" cy="37" r="8.25"/>
+    <path d="M28 44C8 65 23 95 7 123C55 114 80 89 84 66Q74 68 65 66Q59 86 40 96Q54 79 52 62Q37 57 28 44Z"/>
+    <path d="M94 63Q88 95 56 114Q106 105 104 58Z"/>
+  </g>
+</svg>

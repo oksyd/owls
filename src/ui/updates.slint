@@ -1,0 +1,191 @@
+import { LineEdit } from "std-widgets.slint";
+import { Theme, Button, Label, Caption } from "components.slint";
+import { Preference } from "panels.slint";
+
+export component Updates inherits VerticalLayout {
+    in property <string> app-version;
+    in property <bool> check-updates;
+    in property <string> http-proxy;
+    in property <string> state;
+    in property <string> version;
+    in property <string> notes;
+    in property <string> sha;
+    in property <string> error;
+    in property <int> progress;
+    callback action(string);
+    callback save(string, string);
+
+    private property <bool> running: state == "checking" || state == "downloading" || state == "installing";
+    private property <bool> available: state == "available" || state == "managed";
+    private property <bool> manual: state == "manual";
+    private property <string> proxy-text;
+    private property <bool> changed-proxy: proxy-text != http-proxy;
+    private property <bool> show-sha;
+    changed sha => { root.show-sha = false; }
+    changed http-proxy => { root.proxy-text = root.http-proxy; }
+    init => { root.proxy-text = root.http-proxy; }
+
+    function save-proxy(value: string) {
+        root.save("http_proxy", value);
+        // Trimming whitespace can leave the saved value unchanged.
+        if root.error == "" { root.proxy-text = root.http-proxy; }
+    }
+
+    pure function failure(code: string) -> string {
+        if code == "network" { return @tr("Cannot reach GitHub. Check your connection or proxy."); }
+        if code == "proxy" { return @tr("Use http://host:port without a username or password."); }
+        if code == "rate_limit" { return @tr("GitHub request limit reached. Try again later."); }
+        if code == "release" { return @tr("Cannot read the release information."); }
+        if code == "asset" { return @tr("No compatible build for this system."); }
+        if code == "integrity" { return @tr("The download failed the SHA-256 check."); }
+        if code == "signature" { return @tr("The update signature could not be verified."); }
+        if code == "install" { return @tr("Could not install the update. Check file permissions."); }
+        if code == "browser" { return @tr("Could not open the release page."); }
+        if code == "busy" { return @tr("Owls is busy. Try again after other changes finish."); }
+        if code == "config" { return @tr("Could not save update settings."); }
+        return @tr("Update failed. Please try again.");
+    }
+
+    spacing: 7px;
+    HorizontalLayout {
+        spacing: 8px;
+        cross-axis-alignment: center;
+        Label { text: "Owls " + root.app-version; font-size: 15px; font-weight: 650; horizontal-stretch: 1; }
+        if !root.manual: Button {
+            accessible-id: "update-check";
+            enabled: !root.running && !root.changed-proxy;
+            label: root.state == "checking" ? @tr("Checking…")
+                : root.state == "downloading" ? @tr("Downloading {}%", root.progress)
+                : root.state == "installing" ? @tr("Installing…")
+                : root.state == "error" ? @tr("Retry") : @tr("Check for updates");
+            clicked => { root.action("check"); }
+        }
+    }
+    if root.manual: Caption {
+        text: @tr("This CPU does not support in-app updates. Download updates from GitHub Releases.");
+        wrap: word-wrap;
+    }
+    if root.state == "downloading": Rectangle {
+        height: 4px;
+        background: Theme.border;
+        border-radius: 2px;
+        Rectangle {
+            x: 0px;
+            width: parent.width * clamp(root.progress, 0, 100) / 100;
+            border-radius: 2px;
+            background: Theme.info;
+        }
+    }
+    if root.state == "current" || root.state == "unavailable": Caption {
+        text: root.state == "current" ? @tr("Owls is up to date.") : @tr("No stable release is available yet.");
+        color: root.state == "current" ? Theme.success : Theme.subtle;
+        wrap: word-wrap;
+    }
+    if root.state == "error" || root.error != "": Caption {
+        text: root.failure(root.error);
+        color: Theme.error;
+        wrap: word-wrap;
+    }
+    if root.available: VerticalLayout {
+        spacing: 4px;
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            Label {
+                text: @tr("Version {} available", root.version);
+                color: Theme.info;
+                font-weight: 600;
+                horizontal-stretch: 1;
+            }
+            if root.sha != "": Button {
+                accessible-id: "update-sha";
+                segment: true;
+                selected: root.show-sha;
+                label: "SHA-256";
+                accessible-checkable: true;
+                accessible-checked: root.show-sha;
+                clicked => { root.show-sha = !root.show-sha; }
+            }
+        }
+        if root.show-sha && root.sha != "": TextInput {
+            read-only: true;
+            single-line: false;
+            text: root.sha;
+            color: Theme.subtle;
+            font-family: Theme.numerals;
+            font-size: 12px;
+            wrap: char-wrap;
+            min-width: 0px;
+        }
+        if root.notes != "": Caption {
+            text: root.notes;
+            wrap: word-wrap;
+            max-lines: 3;
+        }
+        if root.state == "managed": Caption {
+            text: @tr("Update Owls with your installer or package manager.");
+            wrap: word-wrap;
+        }
+    }
+    if root.available || root.state == "error" || root.manual: HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+        if root.state == "available": Button {
+            accessible-id: "update-install";
+            solid: true;
+            label: @tr("Update and restart");
+            enabled: !root.changed-proxy;
+            clicked => { root.action("install"); }
+        }
+        Button {
+            accessible-id: "update-release";
+            label: @tr("GitHub Releases");
+            clicked => { root.action("release"); }
+        }
+    }
+    if !root.manual: Preference {
+        accessible-id: "update-daily";
+        hint: @tr("Check for updates daily");
+        selected: root.check-updates;
+        enabled: root.check-updates || !root.changed-proxy;
+        clicked => { root.save("check_updates", root.check-updates ? "false" : "true"); }
+    }
+    if !root.manual: HorizontalLayout {
+        spacing: 8px;
+        cross-axis-alignment: center;
+        Label { text: @tr("HTTP proxy"); font-weight: 550; width: self.preferred-width; }
+        Caption {
+            text: root.changed-proxy ? @tr("Save to apply")
+                : root.http-proxy == "" ? @tr("Leave blank for direct access") : @tr("Checks and downloads only");
+            color: root.changed-proxy ? Theme.warning : Theme.subtle;
+            horizontal-alignment: right;
+        }
+    }
+    if !root.manual: HorizontalLayout {
+        spacing: 5px;
+        cross-axis-alignment: center;
+        LineEdit {
+            text <=> root.proxy-text;
+            accessible-id: "update-proxy";
+            min-width: 0px;
+            accessible-label: @tr("HTTP proxy");
+            placeholder-text: @tr("http://host:port");
+            enabled: !root.running;
+            accepted(value) => { if root.changed-proxy { root.save-proxy(value); } }
+        }
+        Button {
+            accessible-id: "update-clear";
+            label: @tr("Clear");
+            enabled: !root.running && (root.proxy-text != "" || root.http-proxy != "");
+            clicked => { root.save-proxy(""); }
+        }
+        Button {
+            accessible-id: "update-save";
+            label: @tr("Save");
+            enabled: !root.running && root.changed-proxy;
+            solid: self.enabled;
+            clicked => { root.save-proxy(root.proxy-text); }
+        }
+    }
+    Rectangle { height: 5px; }
+    Rectangle { height: 1px; background: Theme.border; }
+}

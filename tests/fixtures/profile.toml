@@ -1,0 +1,12 @@
+version = 1
+name = "writing"
+
+[performance]
+mode = "quiet"
+
+[lighting]
+brightness = 1
+
+[battery]
+device = "BAT0"
+charge_limit = 80

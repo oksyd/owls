@@ -1,0 +1,182 @@
+name: Release
+"on":
+  push:
+    tags: ['[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.event.created
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      public_key: ${{ steps.check.outputs.public_key }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - id: check
+        name: Check stable tag and update public key
+        env:
+          PUBLIC_KEY: ${{ vars.OWLS_UPDATE_PUBLIC_KEY }}
+        run: |
+          version=$(awk -F '"' '/^\[package\]/ {package=1; next}
+              /^\[/ {package=0}
+              package && /^version[[:space:]]*=/ {print $2; exit}' Cargo.toml)
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$GITHUB_REF_NAME" != "$version" ]]; then
+            echo "::error::Expected a stable tag matching Cargo.toml ($version)"
+            exit 1
+          fi
+          if [[ -n "$PUBLIC_KEY" && ! "$PUBLIC_KEY" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "::error::OWLS_UPDATE_PUBLIC_KEY must be a 32-byte hex Ed25519 public key"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "public_key=${PUBLIC_KEY,,}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: validate
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust from Cargo.toml
+        shell: bash
+        run: bash .github/setup-rust.sh
+      # Reuse registry downloads from CI, but always compile release artifacts from source.
+      - name: Restore Cargo downloads
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-
+      - name: Install Debian packaging tools
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v dpkg-shlibdeps >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends dpkg-dev
+          fi
+      - name: Build and check desktop executable
+        shell: bash
+        env:
+          OWLS_UPDATE_PUBLIC_KEY: ${{ needs.validate.outputs.public_key }}
+        run: |
+          if [[ -z "$OWLS_UPDATE_PUBLIC_KEY" ]]; then unset OWLS_UPDATE_PUBLIC_KEY; fi
+          cargo build --locked --release --features desktop --bin owls
+          target/release/owls --help > target/owls-help.txt
+          grep -Eq '^[[:space:]]+ui[[:space:]]' target/owls-help.txt
+      - name: Package Linux x86_64
+        if: runner.os == 'Linux'
+        run: |
+          FORMAT=both sh .github/packaging/linux/package.sh target/release dist
+          cp target/release/owls "dist/owls-$VERSION-linux-x86_64"
+      - name: Package Windows x86_64
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist
+          $stem = "dist/owls-$env:VERSION-windows-x86_64"
+          Copy-Item target/release/owls.exe "$stem.exe"
+          Copy-Item src/ui/assets/icons/LICENSE target/release/icons.LICENSE
+          $files = 'target/release/owls.exe', '.github/packaging/windows/*', 'LICENSE', 'target/release/icons.LICENSE'
+          Compress-Archive -Path $files -DestinationPath "$stem.zip"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: owls-${{ runner.os }}
+          path: dist/owls*
+          if-no-files-found: error
+          compression-level: 0
+
+  draft:
+    needs: [validate, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: owls-*
+          merge-multiple: true
+          path: dist
+      - name: Check packages and sign update binaries
+        working-directory: dist
+        shell: bash
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          PUBLIC_KEY: ${{ needs.validate.outputs.public_key }}
+          SIGNING_KEY: ${{ secrets.OWLS_UPDATE_SIGNING_KEY }}
+        run: |
+          export -n SIGNING_KEY
+          linux="owls-$VERSION-linux-x86_64"
+          windows="owls-$VERSION-windows-x86_64"
+          files=("$linux" "$linux.tar.gz" "owls_${VERSION}_amd64.deb" "$windows.exe" "$windows.zip")
+          for file in "${files[@]}"; do
+            [[ -f "$file" && -s "$file" && ! -L "$file" ]] || { echo "::error::Missing or invalid $file"; exit 1; }
+          done
+          # Keep in sync with MAX_BINARY in src/ui/updates/release.rs.
+          for file in "$linux" "$windows.exe"; do
+            if (( $(stat -c %s "$file") > 128 * 1024 * 1024 )); then
+              echo "::error::$file exceeds the updater's 128 MiB limit"
+              exit 1
+            fi
+          done
+          if [[ -n "$PUBLIC_KEY" || -n "$SIGNING_KEY" ]]; then
+            if [[ -z "$PUBLIC_KEY" || -z "$SIGNING_KEY" ]]; then
+              echo "::error::Configure both OWLS_UPDATE_PUBLIC_KEY and OWLS_UPDATE_SIGNING_KEY"
+              exit 1
+            fi
+            # Ed25519 SubjectPublicKeyInfo header followed by the 32 raw public key bytes.
+            printf '302a300506032b6570032100%s' "$PUBLIC_KEY" | xxd -r -p > public.der
+            for file in "$linux" "$windows.exe"; do
+              digest=$(sha256sum "$file")
+              printf 'owls-update-v1\n%s\n%s\n' "$file" "${digest%% *}" > message
+              openssl pkeyutl -sign -rawin -inkey <(printf '%s\n' "$SIGNING_KEY") \
+                -passin pass: -in message -out "$file.sig"
+              test "$(stat -c %s "$file.sig")" = 64
+              openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey public.der \
+                -in message -sigfile "$file.sig"
+              files+=("$file.sig")
+            done
+          fi
+          sha256sum "${files[@]}" > SHA256SUMS
+      - name: Create a release draft and verify uploaded assets
+        working-directory: dist
+        shell: bash
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          existing=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "$tag" <<< "$existing"; then
+            echo "::error::A release or draft already exists for $tag"
+            exit 1
+          fi
+          sha256sum --check SHA256SUMS
+          mapfile -t files < <(awk '{print $2}' SHA256SUMS)
+          gh release create "$tag" --draft --verify-tag --generate-notes --title "Owls $tag" \
+            SHA256SUMS "${files[@]}"
+          draft=$(gh release view "$tag" --json databaseId,isDraft,url \
+            --jq 'select(.isDraft) | [.databaseId, .url] | @tsv')
+          read -r id url <<< "$draft"
+          [[ "$id" =~ ^[0-9]+$ && -n "$url" ]]
+          gh api "repos/$GH_REPO/releases/$id/assets" \
+            --jq '.[] | select(.state == "uploaded") | "\(.digest)  \(.name)"' | sort > uploaded
+          sha256sum SHA256SUMS "${files[@]}" | sed 's/^/sha256:/' | sort > expected
+          diff -u expected uploaded
+          printf '[Review and publish Owls %s](%s)\n' "$tag" "$url" >> "$GITHUB_STEP_SUMMARY"

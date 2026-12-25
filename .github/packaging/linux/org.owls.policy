@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+    "http://www.freedesktop.org/standards/PolicyKit/1.0/policyconfig.dtd">
+<policyconfig>
+  <vendor>Owls</vendor>
+  <action id="org.owls.control">
+    <description>Control hardware with Owls</description>
+    <description xml:lang="zh_CN">通过 Owls 控制硬件</description>
+    <message>Administrator authorization is required to perform this hardware operation.</message>
+    <message xml:lang="zh_CN">此硬件操作需要管理员授权。</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="org.owls.policy">
+    <description>Manage system profiles and automation in Owls</description>
+    <description xml:lang="zh_CN">管理 Owls 系统配置方案和自动化</description>
+    <message>Administrator authorization is required to change system profiles or automation.</message>
+    <message xml:lang="zh_CN">修改系统配置方案或自动化需要管理员授权。</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="org.owls.firmware">
+    <description>Change firmware settings with Owls</description>
+    <description xml:lang="zh_CN">通过 Owls 修改固件设置</description>
+    <message>Administrator authorization is required to change firmware settings.</message>
+    <message xml:lang="zh_CN">修改固件设置需要管理员授权。</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

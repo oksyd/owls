@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Owls
+GenericName=Hardware Control and Monitoring
+GenericName[zh_CN]=硬件调节与监控
+Comment=Switch GPU modes, set battery charge limits and monitor temperatures
+Comment[zh_CN]=切换显卡模式、设置电池充电上限并监控硬件温度
+Exec=owls
+TryExec=owls
+Icon=owls
+Terminal=false
+Categories=System;Monitor;
+Keywords=Hardware;Sensors;Temperature;GPU;Graphics;Battery;Charge limit;Fan control;Power profiles;ThinkPad;ASUS ROG;Zephyrus;
+Keywords[zh_CN]=硬件;传感器;温度;显卡;独显直连;GPU;电池;充电上限;风扇控制;性能模式;ThinkPad;华硕;ROG;幻系列;

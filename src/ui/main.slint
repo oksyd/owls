@@ -1,0 +1,456 @@
+import { BatteryPanel, BatteryState } from "battery.slint";
+import { LightingPanel } from "lighting.slint";
+import { BoardPanel, BoardState, ChipPanel, CoolingPanel } from "instruments.slint";
+import { Home, Readouts } from "home.slint";
+import { GraphicsModes, QuickState } from "flyout.slint";
+import { Header, Footer, Directory } from "navigation.slint";
+import { Palette, ScrollView } from "std-widgets.slint";
+import { Theme, Words, Label, Caption, Button, Choice, Group, Section, Metric, Row, Reading, Graph, CurvePoint } from "components.slint";
+import { GraphicsState } from "components.slint";
+import { Trends, Table, Rows, EmptyActivity, Settings, Preview, Editor } from "panels.slint";
+import { Updates } from "updates.slint";
+import { Share, ShareOptions } from "share.slint";
+export { ShareOptions }
+export struct LightState { data: Row, tone: color, known: bool }
+export { QuickState, BoardState, BatteryState, Choice, Group, Section, Metric, Row, Reading, Graph, CurvePoint, Words, GraphicsState }
+
+export component Tray inherits SystemTrayIcon {
+    // Slint can create the native icon before the Rust theme override arrives.
+    in property <image> symbol: @image-url("assets/branding/owls-symbolic.svg");
+    in property <[Group]> shortcuts;
+    in property <string> summary;
+    in property <bool> local;
+    private property <string> status: summary == "" ? @tr("Owls service unavailable") : local ? Words.title("local") + "   ·   " + summary : summary;
+    callback quick();
+    callback submit(string);
+    callback quit();
+    icon: root.symbol;
+    title: "Owls";
+    tooltip: status;
+    clicked => { root.quick(); }
+    Menu {
+        MenuItem { title: @tr("Quick controls"); activated => { root.quick(); } }
+        MenuItem { title: root.status; enabled: false; }
+        for group in root.shortcuts: Menu {
+            title: Words.title(group.title) + group.detail;
+            for action in group.actions: MenuItem {
+                title: action.literal ? action.label : Words.title(action.label);
+                enabled: !action.selected;
+                activated => { root.submit(action.token); }
+            }
+        }
+        MenuSeparator {}
+        MenuItem { title: @tr("Quit"); activated => { root.quit(); } }
+    }
+}
+
+export component Flyout inherits Window {
+    title: "Owls";
+    icon: @image-url("assets/branding/owls-crest.svg");
+    no-frame: true;
+    always-on-top: root.tray || root.pinned;
+    background: transparent;
+    default-font-size: 13px;
+
+    in property <QuickState> data;
+    in property <bool> connecting;
+    in property <bool> can-inspect;
+    in property <bool> start-minimized;
+    in-out property <bool> expanded;
+    in-out property <bool> pinned;
+    in property <bool> returning;
+    in property <bool> transitions;
+    callback back();
+    callback dismiss();
+    callback processes();
+    in-out property <string> theme <=> Theme.mode;
+    in-out property <string> numerals <=> Theme.numerals;
+    in property <string> language;
+    out property <string> system-language: @tr("en");
+    in property <bool> tray;
+    in property <bool> close-to-tray;
+    in property <string> app-version;
+    in property <bool> check-updates;
+    in property <string> http-proxy;
+    in property <string> update-state: "idle";
+    in property <string> update-version;
+    in property <string> update-notes;
+    in property <string> update-sha;
+    in property <string> update-error;
+    in property <int> update-progress;
+    callback update-action(string);
+    in-out property <ShareOptions> share-options;
+    out property <bool> share-dark: Theme.dark != share-options.invert;
+    in property <image> share-picture;
+    in property <string> share-status;
+    in property <string> share-saved;
+    in property <bool> share-failed;
+    in property <string> share-adapter;
+    in property <string> share-next-adapter;
+    in property <bool> exporting;
+    out property <length> share-size: min(panel-width - 32px, panel-width > 432px ? 408px : 312px);
+    changed share-size => { if root.page == "share" { root.share-action("refresh"); } }
+    callback share-action(string);
+    in property <[string]> pages;
+    in property <bool> has-profiles;
+    in property <[Section]> sections;
+    in property <string> page: "overview";
+    in property <string> device;
+    in property <string> timestamp;
+    in property <bool> simulated;
+    in property <bool> degraded;
+    in property <bool> online;
+    in property <bool> local;
+    in property <bool> busy;
+    in property <string> error;
+    in property <string> message;
+    in property <BoardState> board;
+    in property <[Metric]> instruments;
+    in property <[BatteryState]> packs;
+    in property <[LightState]> lights;
+    in property <[Row]> rows;
+    in property <[Reading]> readings;
+    in property <Graph> graph;
+    in property <int> minutes: 1;
+    in property <string> preview;
+    in property <string> curve;
+    in property <[CurvePoint]> points;
+    in property <bool> confirmable;
+    in property <bool> risky;
+    in property <bool> gpu-warning;
+    in property <string> editor;
+    in property <string> initial-value;
+    in property <string> validation-error;
+    callback navigate(string);
+    callback configure(string, string);
+    callback rescan();
+    callback submit(string);
+    callback answer(bool);
+    callback finish-edit(string);
+    callback range(int);
+    callback select(string);
+
+    private property <bool> home: page == "overview";
+    private property <bool> modal: preview != "" || editor != "";
+    private property <string> note: !online ? "" : local ? @tr("Local mode") : simulated ? @tr("Simulation") : degraded ? Words.title("degraded") : "";
+    private property <color> note-ink: local || simulated ? Theme.info : Theme.warning;
+    private property <length> top: home ? 54px : 60px;
+    private property <length> bottom: !home ? 16px : online ? 100px : 58px;
+    in property <length> available-width: 520px;
+    in property <length> available-height: 642px;
+    out property <length> panel-width: min(available-width, expanded ? 520px : 360px);
+    out property <length> panel-height: min(available-height, desired-height);
+    // Reserve the same space through navigation, preview and confirmation.
+    private property <length> desired-height: !online && !connecting && home ? 280px : expanded ? 594px : 498px;
+    width: panel-width;
+    height: panel-height;
+
+    private property <bool> entering;
+    private property <bool> opening;
+    Timer {
+        interval: 1ms;
+        running: root.entering || root.opening;
+        triggered => { root.entering = false; root.opening = false; }
+    }
+    changed page => {
+        scroll.content-y = 0px;
+        focus.focus();
+        root.entering = root.transitions;
+    }
+    changed modal => {
+        if root.editor == "" { focus.focus(); }
+        root.opening = root.modal && root.transitions;
+    }
+    changed theme => {
+        Palette.color-scheme = root.theme == "dark" ? ColorScheme.dark : root.theme == "light" ? ColorScheme.light : ColorScheme.unknown;
+    }
+    forward-focus: focus;
+    focus := FocusScope {
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                if !event.repeat { root.back(); }
+                return accept;
+            }
+            if root.preview != "" && (event.text == Key.Tab || event.text == Key.Backtab) {
+                review.cycle-focus();
+                return accept;
+            }
+            return reject;
+        }
+        // The soft outer edge stays inside the native transparent window.
+        frame := Rectangle {
+            x: 4px;
+            y: 3px;
+            width: parent.width - 8px;
+            height: parent.height - 8px;
+            background: Theme.surface;
+            border-radius: 18px;
+            drop-shadow-blur: 5px;
+            drop-shadow-offset-y: 2px;
+            drop-shadow-color: Theme.dark ? #00000066 : #0000002E;
+            clip: true;
+            Rectangle {
+                Header {
+                    x: 0px;
+                    y: 0px;
+                    height: 51px;
+                    width: frame.width;
+                    data: root.data;
+                    page: root.page;
+                    online: root.online;
+                    message: root.message;
+                    note: root.note;
+                    note-ink: root.note-ink;
+                    busy: root.busy;
+                    pinned <=> root.pinned;
+                    expanded <=> root.expanded;
+                    back => { root.back(); }
+                    navigate(name) => { root.navigate(name); }
+                    dismiss => { root.dismiss(); }
+                    rescan => { root.rescan(); }
+                }
+                if !root.home: Rectangle {
+                    x: 12px;
+                    y: 50px;
+                    width: root.width - 32px;
+                    height: 1px;
+                    background: Theme.border;
+                }
+                scroll := ScrollView {
+                    x: 12px + (root.entering ? (root.returning ? -18px : 18px) : 0px);
+                    opacity: root.entering ? 0.25 : 1;
+                    animate x, opacity { duration: root.entering ? 0ms : 155ms; easing: ease-out; }
+                    y: root.top - 3px;
+                    // Leave the overlay scroll bar a gutter outside the buttons.
+                    width: root.width - 21px;
+                    height: root.height - root.top - root.bottom;
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+                    content-height: body.preferred-height;
+                    body := VerticalLayout {
+                        x: 0px;
+                        width: scroll.visible-width - 11px;
+                        height: self.preferred-height;
+                        spacing: 10px;
+                        if root.error != "" && (root.online || root.page == "settings"): Label {
+                            text: Words.title(root.error);
+                            color: Theme.error;
+                            wrap: word-wrap;
+                        }
+                        if root.page == "settings": Updates {
+                            app-version: root.app-version;
+                            check-updates: root.check-updates;
+                            http-proxy: root.http-proxy;
+                            state: root.update-state;
+                            version: root.update-version;
+                            notes: root.update-notes;
+                            sha: root.update-sha;
+                            error: root.update-error;
+                            progress: root.update-progress;
+                            action(name) => { root.update-action(name); }
+                            save(k, v) => { root.configure(k, v); }
+                        }
+                        if root.page == "settings": Settings {
+                            theme: root.theme;
+                            language: root.language;
+                            tray: root.tray;
+                            start-minimized: root.start-minimized;
+                            close-to-tray: root.close-to-tray;
+                            save(k, v) => { root.configure(k, v); }
+                        }
+                        if !root.online && root.page != "settings": VerticalLayout {
+                            min-height: 150px;
+                            spacing: 12px;
+                            alignment: center;
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            Image { source: Words.icon("diagnostics"); height: 28px; colorize: Theme.subtle; }
+                            Label {
+                                text: root.connecting ? @tr("Connecting to the Owls service…") : @tr("Owls service unavailable");
+                                font-size: 16px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                            }
+                            if root.error != "": Caption { text: Words.title(root.error); wrap: word-wrap; horizontal-alignment: center; }
+                            if !root.connecting: Button {
+                                height: 37px;
+                                horizontal-stretch: 1;
+                                label: @tr("Retry");
+                                enabled: !root.busy;
+                                solid: true;
+                                clicked => { root.rescan(); }
+                            }
+                        }
+                        if root.online && root.home: Home {
+                            data: root.data;
+                            busy: root.busy;
+                            submit(token) => { root.submit(token); }
+                            navigate(name) => { root.navigate(name); }
+                        }
+                        if root.online && root.page == "all": Directory {
+                            sections: root.sections;
+                            navigate(name) => { root.navigate(name); }
+                        }
+                        if root.online && root.page == "share": Share {
+                            options <=> root.share-options;
+                            picture: root.share-picture;
+                            ready: root.share-picture.width > 0;
+                            render-failed: root.share-failed;
+                            adapter: root.share-adapter;
+                            next-adapter: root.share-next-adapter;
+                            size: root.share-size;
+                            exporting: root.exporting;
+                            status: root.share-status;
+                            saved: root.share-saved;
+                            action(name) => { root.share-action(name); }
+                        }
+                        if root.online && root.page == "diagnostics": HorizontalLayout {
+                            spacing: 6px;
+                            cross-axis-alignment: center;
+                            Caption { text: root.device; horizontal-stretch: 1; }
+                            Caption { text: root.timestamp; width: self.preferred-width; }
+                            Button {
+                                hint: @tr("Refresh");
+                                symbol: @image-url("assets/icons/refresh-cw.svg");
+                                segment: true;
+                                enabled: !root.busy;
+                                clicked => { root.rescan(); }
+                            }
+                        }
+                        if root.online && root.page == "all" && root.local: Caption {
+                            text: @tr("Monitoring locally. Start the Owls service to enable hardware controls.");
+                            wrap: word-wrap;
+                        }
+                        if root.online && root.page == "monitoring" && root.graph.primary != "": Trends {
+                            data: root.graph;
+                            minutes: root.minutes;
+                            range(t) => { root.range(t); }
+                        }
+                        if root.online && root.page == "board": BoardPanel { data: root.board; }
+                        if root.online && root.page == "cooling" && root.instruments.length > 0: CoolingPanel {
+                            readings: root.instruments;
+                        }
+                        if root.page == "gpu" && root.can-inspect: Button {
+                            label: @tr("GPU processes");
+                            symbol: Words.icon("gpu");
+                            horizontal-stretch: 1;
+                            enabled: !root.busy;
+                            clicked => { root.processes(); }
+                        }
+                        if root.online && root.page == "gpu" && root.data.graphics.status != "": GraphicsModes {
+                            data: root.data.graphics;
+                            busy: root.busy;
+                            submit(token) => { root.submit(token); }
+                        }
+                        if root.online && (root.page == "performance" || root.page == "gpu") && root.instruments.length > 0: VerticalLayout {
+                            spacing: 10px;
+                            for item in root.instruments: ChipPanel { data: item; }
+                        }
+                        for pack in root.packs: BatteryPanel { data: pack; }
+                        for light in root.lights: LightingPanel {
+                            data: light.data;
+                            tone: light.tone;
+                            known: light.known;
+                            busy: root.busy;
+                            submit(token) => { root.submit(token); }
+                        }
+                        if root.online && root.rows.length > 0: Rows {
+                            rows: root.rows;
+                            busy: root.busy;
+                            submit(token) => { root.submit(token); }
+                        }
+                        if root.online && root.rows.length == 1 &&
+                            (root.page == "automation" || (root.page == "alerts" && root.data.alerts == 0)): EmptyActivity {
+                            alerts: root.page == "alerts";
+                        }
+                        if root.online && root.readings.length > 0: Table {
+                            readings: root.readings;
+                            show-hint: root.page == "monitoring";
+                            select(id) => {
+                                root.select(id);
+                                scroll.content-y = 0px;
+                            }
+                        }
+                        if root.online && !root.home && root.page != "all" && root.page != "settings" && root.page != "board" && root.page != "share"
+                            && root.rows.length + root.readings.length + root.packs.length + root.lights.length + root.instruments.length == 0
+                            && !(root.page == "gpu" && root.data.graphics.status != ""): Caption {
+                            text: @tr("No readings available.");
+                        }
+                    }
+                }
+                if root.home && root.online: Readouts {
+                    x: 12px;
+                    y: frame.height - 91px;
+                    width: frame.width - 24px;
+                    height: 40px;
+                    metrics: root.data.metrics;
+                    enabled: !root.busy;
+                    clicked => { root.navigate("monitoring"); }
+                }
+                if root.home: Footer {
+                    profiles: root.online && root.has-profiles;
+                    x: 0px;
+                    y: frame.height - 49px;
+                    width: frame.width;
+                    height: 49px;
+                    online: root.online;
+                    busy: root.busy;
+                    update-available: root.update-state == "available" || root.update-state == "managed";
+                    navigate(name) => { root.navigate(name); }
+                }
+            }
+            if root.modal: Rectangle {
+                background: #000000;
+                opacity: root.opening ? 0 : Theme.dark ? 0.52 : 0.28;
+                animate opacity { duration: 145ms; easing: ease-out; }
+                TouchArea {
+                    scroll-event(event) => { return accept; }
+                    clicked => { if root.editor == "" { root.answer(false); } }
+                }
+            }
+            sheet := Rectangle {
+                visible: root.modal;
+                width: frame.width;
+                height: min(frame.height, root.editor == "import" ? frame.height
+                    : root.editor != "" ? 272px : max(190px, review.preferred-height + 6px));
+                y: frame.height - (root.modal && !root.opening ? self.height : 0px);
+                animate y { duration: root.transitions && root.modal && !root.opening ? 180ms : 0ms; easing: ease-out; }
+                background: Theme.dark ? Theme.raised : Theme.surface;
+                border-radius: 17px;
+                border-width: 1px;
+                border-color: Theme.dark ? #FFFFFF20 : Theme.border;
+                drop-shadow-blur: 14px;
+                drop-shadow-offset-y: -2px;
+                drop-shadow-color: #0000002B;
+                TouchArea { scroll-event(event) => { return accept; } }
+                review := Preview {
+                    visible: root.preview != "";
+                    details: root.preview;
+                    curve: root.curve;
+                    points: root.points;
+                    confirmable: root.confirmable;
+                    risky: root.risky;
+                    gpu-warning: root.gpu-warning;
+                    note: root.note;
+                    note-ink: root.note-ink;
+                    busy: root.busy || !root.online;
+                    error: root.error;
+                    accept => { root.answer(true); }
+                    cancel => { root.answer(false); }
+                }
+                if root.editor != "": Editor {
+                    name: root.editor;
+                    value: root.initial-value;
+                    error: root.validation-error;
+                    cancel => { root.answer(false); }
+                    next(data) => { root.finish-edit(data); }
+                }
+            }
+            Rectangle {
+                border-radius: frame.border-radius;
+                border-width: 1px;
+                border-color: Theme.dark ? #FFFFFF29 : #00000029;
+            }
+        }
+    }
+}

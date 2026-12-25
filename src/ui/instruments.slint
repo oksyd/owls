@@ -1,0 +1,158 @@
+import { Theme, Words, Panel, Label, NumberLabel, Caption, Metric } from "components.slint";
+
+// A fan's RPM does not tell us its rated maximum. Draw a scale only for
+// headers that actually report the current PWM duty.
+component Tachometer inherits HorizontalLayout {
+    in property <Metric> input;
+    private property <color> ink: input.icon == "pump" ? Theme.comparison : Theme.series;
+    spacing: 12px;
+    height: 60px;
+    cross-axis-alignment: center;
+    Rectangle {
+        width: 42px;
+        height: 42px;
+        Rectangle {
+            width: root.input.percent < 0 ? 38px : 31px;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: root.ink.with-alpha(0.1);
+            Image { source: Words.icon("cooling"); width: 19px; colorize: root.ink; }
+        }
+        for i in 24: Rectangle {
+            private property <angle> theta: -135deg + i * 270deg / 23;
+            x: parent.width / 2 - self.width / 2 + sin(theta) * 20px;
+            y: parent.height / 2 - self.height / 2 - cos(theta) * 20px;
+            width: 2px;
+            height: 2px;
+            border-radius: 1px;
+            background: root.input.percent < 0 ? transparent
+                : i < round(root.input.percent * 0.24) ? root.ink : Theme.subtle.with-alpha(0.4);
+        }
+    }
+    VerticalLayout {
+        spacing: 3px;
+        horizontal-stretch: 1;
+        Label {
+            text: root.input.title;
+            font-weight: 600;
+            Tooltip { text: @markdown("\{root.input.title}"); }
+        }
+        Caption {
+            text: root.input.hint;
+            Tooltip { text: @markdown("\{root.input.hint}"); }
+        }
+    }
+    HorizontalLayout {
+        width: self.preferred-width;
+        cross-axis-alignment: center;
+        spacing: 5px;
+        NumberLabel {
+            text: root.input.value;
+            font-size: 20px;
+            font-weight: 650;
+        }
+        Caption { text: root.input.unit; color: root.ink; }
+    }
+}
+
+export component CoolingPanel inherits Panel {
+    in property <[Metric]> readings;
+    height: content.preferred-height;
+    content := VerticalLayout {
+        padding-left: 13px;
+        padding-right: 13px;
+        for item[i] in root.readings: VerticalLayout {
+            if i > 0: Rectangle { height: 1px; background: Theme.border; }
+            Tachometer { input: item; }
+        }
+    }
+}
+
+export component ChipPanel inherits Panel {
+    in property <Metric> data;
+    private property <color> ink: data.icon == "gpu" ? Theme.comparison : Theme.series;
+    height: content.preferred-height;
+    content := VerticalLayout {
+        padding: 14px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 9px;
+            cross-axis-alignment: center;
+            Image { source: Words.icon(root.data.icon); width: 19px; colorize: root.ink; }
+            Label {
+                text: root.data.title;
+                font-size: 14px;
+                font-weight: 650;
+                wrap: word-wrap;
+            }
+        }
+        if root.data.hint != "": Caption { text: root.data.hint; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 11px;
+            cross-axis-alignment: center;
+            Caption { text: @tr("Utilization"); width: self.preferred-width; }
+            HorizontalLayout {
+                height: 11px;
+                horizontal-stretch: 1;
+                spacing: 2px;
+                for i in 24: Rectangle {
+                    border-radius: 1px;
+                    background: i < round(root.data.percent * 0.24) ? root.ink : Theme.subtle.with-alpha(0.23);
+                }
+            }
+            NumberLabel {
+                text: root.data.value + root.data.unit;
+                width: self.preferred-width;
+                font-weight: 650;
+                font-size: 17px;
+            }
+        }
+    }
+}
+
+export struct BoardState { vendor: string, model: string, bios: string, revision: string, controllers: string }
+
+component BoardFact inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> value;
+    spacing: 12px;
+    Caption { text: root.title; width: self.preferred-width; vertical-alignment: top; }
+    Label { text: root.value; wrap: word-wrap; horizontal-alignment: right; }
+}
+
+export component BoardPanel inherits Panel {
+    in property <BoardState> data;
+    height: content.preferred-height;
+    content := VerticalLayout {
+        padding: 14px;
+        spacing: 8px;
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            spacing: 11px;
+            Rectangle {
+                width: 38px;
+                height: 38px;
+                border-radius: 10px;
+                background: Theme.surface;
+                Image { source: Words.icon("board"); width: 22px; colorize: Theme.control; }
+            }
+            VerticalLayout {
+                spacing: 3px;
+                if root.data.vendor != "": Caption { text: root.data.vendor; wrap: word-wrap; }
+                Label {
+                    text: root.data.model == "" ? Words.title("unknown") : root.data.model;
+                    font-size: 15px;
+                    font-weight: 650;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        if root.data.revision != "" || root.data.bios != "" || root.data.controllers != "": Rectangle {
+            height: 1px;
+            background: Theme.border;
+        }
+        if root.data.revision != "": BoardFact { title: @tr("Revision"); value: root.data.revision; }
+        if root.data.bios != "": BoardFact { title: "BIOS"; value: root.data.bios; }
+        if root.data.controllers != "": BoardFact { title: Words.title("controller"); value: root.data.controllers; }
+    }
+}

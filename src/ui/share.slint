@@ -1,0 +1,214 @@
+import { Theme, Words, Button, Label, Caption } from "components.slint";
+import { Preference } from "panels.slint";
+
+export struct ShareOptions {
+    memory: bool, invert: bool, hide-bios: bool, vendor: string, die: string, gpu: string,
+}
+
+export component Share inherits VerticalLayout {
+    in-out property <ShareOptions> options;
+    in property <image> picture;
+    in property <bool> ready;
+    in property <bool> render-failed;
+    in property <string> adapter;
+    in property <string> next-adapter;
+    in property <string> status;
+    in property <string> saved;
+    callback action(string);
+    private property <bool> editing;
+    private property <bool> failed: status == "save-error" || status == "copy-error";
+    in property <length> size;
+    in property <bool> exporting;
+    spacing: 6px;
+
+    HorizontalLayout {
+        spacing: 6px;
+        Button {
+            accessible-id: "share-system";
+            label: @tr("System specs");
+            segment: true;
+            selected: !root.options.memory;
+            horizontal-stretch: 1;
+            clicked => {
+                root.options.memory = false;
+                root.editing = false;
+                root.action("refresh");
+            }
+        }
+        Button {
+            accessible-id: "share-memory";
+            label: @tr("Memory specs");
+            segment: true;
+            selected: root.options.memory;
+            horizontal-stretch: 1;
+            clicked => {
+                root.options.memory = true;
+                root.editing = false;
+                root.action("refresh");
+            }
+        }
+        Button {
+            accessible-id: "share-theme";
+            hint: @tr("Switch card theme");
+            width: 32px;
+            segment: true;
+            clicked => { root.options.invert = !root.options.invert; root.action("refresh"); }
+            Path {
+                width: 17px;
+                height: 17px;
+                viewbox-width: 20;
+                viewbox-height: 20;
+                stroke: Theme.control;
+                stroke-width: 1.7px;
+                fill: Theme.control;
+                commands: "M10 1 A9 9 0 0 0 10 19 A9 9 0 0 0 10 1 M10 1 A9 9 0 0 1 10 19 Z";
+            }
+        }
+        Button {
+            accessible-id: "share-options";
+            hint: @tr("Card options");
+            width: 32px;
+            segment: true;
+            symbol: Words.icon("settings");
+            selected: root.editing;
+            clicked => { root.editing = !root.editing; }
+        }
+    }
+    if root.editing: VerticalLayout {
+        height: max(root.size, 300px);
+        padding: 6px;
+        spacing: 6px;
+        Preference {
+            accessible-id: "share-bios";
+            hint: @tr("Include BIOS version");
+            selected: !root.options.hide-bios;
+            clicked => { root.options.hide-bios = !root.options.hide-bios; root.action("refresh"); }
+        }
+        if !root.options.memory && root.next-adapter != "": Button {
+            accessible-id: "share-gpu";
+            hint: @tr("Switch graphics card");
+            height: 34px;
+            horizontal-stretch: 1;
+            clicked => { root.options.gpu = root.next-adapter; root.action("refresh"); }
+            HorizontalLayout {
+                padding-left: 9px;
+                padding-right: 9px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Image { source: Words.icon("gpu"); width: 17px; height: 17px; colorize: Theme.control; }
+                Label { text: root.adapter; horizontal-stretch: 1; }
+                Label { text: "›"; font-size: 20px; width: self.preferred-width; }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.border; }
+        Label { text: @tr("DRAM manufacturer"); font-weight: 600; }
+        HorizontalLayout {
+            spacing: 3px;
+            for name in ["", "SK hynix", "Samsung", "Micron"]: Button {
+                accessible-id: "share-vendor-" + name;
+                label: name == "" ? @tr("Auto") : name;
+                selected: root.options.vendor == name;
+                segment: true;
+                horizontal-stretch: 1;
+                clicked => { root.options.vendor = name; root.action("refresh"); }
+            }
+        }
+        Label { text: @tr("Die revision"); font-weight: 600; }
+        HorizontalLayout {
+            spacing: 3px;
+            for die in ["", "A", "M", "B", "C", "D", "E"]: Button {
+                accessible-id: "share-die-" + die;
+                label: die == "" ? @tr("Off") : die;
+                selected: root.options.die == die;
+                segment: true;
+                horizontal-stretch: 1;
+                clicked => { root.options.die = die; root.action("refresh"); }
+            }
+        }
+        Caption {
+            text: @tr("Manual entries are marked on the card and cleared when you leave. Presets do not show live timings.");
+            wrap: word-wrap;
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+    if !root.editing: Rectangle {
+        height: root.size;
+        Rectangle {
+            width: root.size;
+            height: root.size;
+            border-radius: 12px;
+            background: Theme.raised;
+            clip: true;
+            if root.ready: Image { source: root.picture; width: 100%; height: 100%; }
+            if !root.ready && !root.render-failed: Caption {
+                horizontal-alignment: center;
+                text: @tr("Preparing preview…");
+            }
+            if root.render-failed: VerticalLayout {
+                alignment: center;
+                spacing: 12px;
+                Caption { horizontal-alignment: center; text: @tr("Could not render card"); }
+                HorizontalLayout {
+                    alignment: center;
+                    Button {
+                        accessible-id: "share-retry";
+                        label: @tr("Retry");
+                        clicked => { root.action("retry"); }
+                    }
+                }
+            }
+            Rectangle { border-radius: 12px; border-width: 1px; border-color: Theme.border; }
+        }
+    }
+    offer := Caption {
+        horizontal-alignment: center;
+        height: 18px;
+        font-size: 12px;
+        color: root.failed ? Theme.error : root.status == "" || root.editing ? Theme.subtle : Theme.success;
+        text: root.editing ? @tr("Generated locally. No serial numbers or device IDs.")
+            : root.status == "saved" ? @tr("Saved to {}", root.saved)
+            : root.status == "image" ? @tr("Image copied")
+            : root.status == "text" ? @tr("Text copied")
+            : root.status == "save-error" ? @tr("Cannot save PNG. Check folder permissions.")
+            : root.status == "copy-error" ? @tr("Clipboard unavailable. Try saving a PNG.")
+            : root.render-failed ? @tr("You can still copy the text.")
+            : @tr("Generated locally") + "   ·   1200 × 1200 PNG";
+        Tooltip { text: @markdown("\{offer.text}"); }
+    }
+    if root.editing: Button {
+        accessible-id: "share-done";
+        height: 36px;
+        horizontal-stretch: 1;
+        label: @tr("Preview");
+        solid: true;
+        clicked => { root.editing = false; }
+    }
+    if !root.editing: HorizontalLayout {
+        spacing: 6px;
+        Button {
+            accessible-id: "share-text";
+            height: 36px;
+            horizontal-stretch: 1;
+            label: @tr("Copy text");
+            enabled: !root.exporting;
+            clicked => { root.action("text"); }
+        }
+        Button {
+            accessible-id: "share-save";
+            height: 36px;
+            horizontal-stretch: 1;
+            label: @tr("Save PNG");
+            enabled: root.ready && !root.exporting;
+            clicked => { root.action("save"); }
+        }
+        Button {
+            accessible-id: "share-image";
+            height: 36px;
+            horizontal-stretch: 1;
+            label: @tr("Copy image");
+            solid: true;
+            enabled: root.ready && !root.exporting;
+            clicked => { root.action("image"); }
+        }
+    }
+}
