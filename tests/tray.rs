@@ -198,17 +198,32 @@ fn mode(binary: &Path) -> Option<String> {
     Some(state["mode"].as_str().unwrap().to_owned())
 }
 
-fn clipboard(target: &str) -> Option<Vec<u8>> {
-    let output = run(
+fn clipboard(target: &str) -> Output {
+    run(
         "xclip",
         &["-selection", "clipboard", "-target", target, "-out"],
-    );
-    (output.status.success() && !output.stdout.is_empty()).then_some(output.stdout)
+    )
 }
 
-fn copied(expected: &str) -> String {
-    wait(expected, || {
-        let text = String::from_utf8(clipboard("UTF8_STRING")?).unwrap();
+fn export<T>(window: &str, x: u32, label: &str, read: impl Fn() -> Option<T>) -> T {
+    wait(label, || {
+        // Rendering and export completion both run asynchronously. A click while
+        // disabled is ignored, and the previous export may finish between polls.
+        let result = read();
+        if result.is_none() {
+            click(window, x, 456);
+        }
+        result
+    })
+}
+
+fn copy_text(window: &str, expected: &str) -> String {
+    export(window, 66, expected, || {
+        let output = clipboard("UTF8_STRING");
+        if !output.status.success() {
+            return None;
+        }
+        let text = String::from_utf8(output.stdout).unwrap();
         text.contains(expected).then_some(text)
     })
 }
@@ -219,16 +234,13 @@ fn share_specs(window: &str) {
     sleep(FRAME);
     tap(193, 74); // Memory
     sleep(FRAME);
-    tap(66, 456);
-    let summary = copied("5600 MT/s");
+    let summary = copy_text(window, "5600 MT/s");
     assert!(
         summary.contains("DDR5") && !summary.contains("A-die") && summary.contains("BIOS SIM-1")
     );
 
     let folder = PathBuf::from(env::var_os("HOME").unwrap()).join("Pictures/Owls");
-    let path = wait("saved memory PNG", || {
-        // Text is available before the background image renderer enables Save.
-        tap(179, 456);
+    let path = export(window, 179, "saved memory PNG", || {
         fs::read_dir(&folder)
             .ok()?
             .flatten()
@@ -241,31 +253,33 @@ fn share_specs(window: &str) {
                     && path.extension().is_some_and(|ext| ext == "png")
             })
     });
-    tap(290, 456);
-    let image = wait("image clipboard", || clipboard("image/png"));
-    for png in [fs::read(path).unwrap(), image] {
-        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
-        assert_eq!(png[16..24], 1200u32.to_be_bytes().repeat(2));
-    }
+    let image = export(window, 290, "image clipboard", || {
+        let targets = String::from_utf8(checked(clipboard("TARGETS"))).unwrap();
+        targets
+            .lines()
+            .any(|target| target == "image/png")
+            .then(|| checked(clipboard("image/png")))
+    });
+    let saved = tiny_skia::Pixmap::load_png(path).expect("invalid saved PNG");
+    let copied = tiny_skia::Pixmap::decode_png(&image).expect("invalid clipboard PNG");
+    assert_eq!((saved.width(), saved.height()), (1200, 1200));
+    assert!(saved == copied, "clipboard image differs from saved PNG");
 
     tap(328, 74); // Share options
     tap(316, 119); // Hide BIOS
     tap(95, 247); // User-supplied A-die
     tap(180, 456);
-    tap(66, 456);
-    assert!(!copied("A-die (User note)").contains("BIOS"));
+    assert!(!copy_text(window, "A-die (User note)").contains("BIOS"));
     xdo(&["key", "Escape"]);
     sleep(FRAME);
     tap(145, 24);
     sleep(FRAME);
-    tap(66, 456);
-    let fresh = copied("BIOS SIM-1");
+    let fresh = copy_text(window, "BIOS SIM-1");
     assert!(!fresh.contains("A-die") && fresh.contains("Simulated NVIDIA GPU"));
     tap(328, 74);
     tap(235, 158); // Select a different GPU for display only.
     tap(180, 456);
-    tap(66, 456);
-    copied("Simulated Intel GPU");
+    copy_text(window, "Simulated Intel GPU");
     xdo(&["key", "Escape"]);
     sleep(FRAME);
     assert_eq!(compact().as_deref(), Some(window));
