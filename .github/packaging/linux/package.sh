@@ -10,8 +10,8 @@ fail() {
 }
 
 [ "$#" -le 2 ] || fail "usage: $0 [BIN_DIR] [OUT_DIR]"
-base=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-root=$(CDPATH= cd -- "$base/../../.." && pwd)
+base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+root=$(CDPATH='' cd -- "$base/../../.." && pwd)
 bins=${1:-${CARGO_TARGET_DIR:-$root/target}/release}
 out=${2:-$root/target/dist}
 case "${FORMAT:=tar}" in
@@ -26,12 +26,12 @@ case "$version" in
     *) fail 'Cannot find package version in Cargo.toml' ;;
 esac
 case "$version" in *[!0-9A-Za-z.+-]*) fail 'Invalid package version' ;; esac
-export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-0}
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
 case "$SOURCE_DATE_EPOCH" in *[!0-9]*) fail 'SOURCE_DATE_EPOCH must be an integer' ;; esac
 [ -x "$bins/owls" ] || fail "Missing executable $bins/owls"
 readelf -h "$bins/owls" | grep -q 'Machine:.*X86-64' || fail 'Expected x86_64 ELF input'
 mkdir -p "$out"
-out=$(CDPATH= cd -- "$out" && pwd)
+out=$(CDPATH='' cd -- "$out" && pwd)
 work=$(mktemp -d "$out/.owls.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -56,7 +56,7 @@ if grep -Eq '^[[:space:]]+ui([[:space:]]|$)' "$work/help"; then
     install -Dm644 "$base/owls.desktop" "$share/applications/owls.desktop"
     install -Dm644 "$root/src/ui/assets/branding/owls-crest.svg" "$share/icons/hicolor/scalable/apps/owls.svg"
     install -Dm644 "$root/src/ui/assets/icons/LICENSE" "$share/doc/owls/icons/LICENSE"
-    extra="$extra, libxkbcommon0, libwayland-client0, libwayland-cursor0, libx11-6, libx11-xcb1, libxcb1, libxrandr2, libxi6, libxcursor1"
+    extra="$extra, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libx11-6, libx11-xcb1, libxcb1, libxrandr2, libxi6, libxcursor1"
 fi
 
 if [ "$FORMAT" != deb ]; then

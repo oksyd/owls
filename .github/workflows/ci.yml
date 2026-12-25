@@ -50,12 +50,9 @@ jobs:
           path: target/debug
           key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
           restore-keys: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-
-      - name: Linux test prerequisites
+      - name: Install Linux build and test dependencies
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends dbus-daemon fonts-dejavu-core dpkg-dev desktop-file-utils libxml2-utils \
-            xvfb xauth xdotool xclip x11-utils jq
+        run: sudo bash .github/setup-linux.sh --tray desktop-file-utils libxml2-utils
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked --no-default-features
       # Integration tests build the desktop binary used by the smoke tests below.
@@ -113,12 +110,8 @@ jobs:
         uses: actions/cache/restore@v6.1.0
         with: *registry
       - *debug-deps
-      - name: Install CJK fonts
-        run: |
-          if ! dpkg-query -W -f='${db:Status-Status}' fonts-noto-cjk 2>/dev/null | grep -qx installed; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends fonts-noto-cjk
-          fi
+      - name: Install snapshot build dependencies and CJK fonts
+        run: sudo bash .github/setup-linux.sh fonts-noto-cjk
       - name: Compare headless snapshots with and without desktop features
         run: sh tests/integration/snapshot.sh
       - *clean-debug
@@ -136,12 +129,10 @@ jobs:
           path: target/release
           key: benchmark-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
           restore-keys: benchmark-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-
+      - name: Install Linux build and benchmark dependencies
+        run: sudo bash .github/setup-linux.sh dbus-daemon jq
       - name: Mock service and CLI regression benchmark
         run: |
-          if ! command -v dbus-run-session >/dev/null || ! command -v jq >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends dbus-daemon jq
-          fi
           cargo build --locked --release --bin owls
           bash tests/benchmarks/status.sh
       - name: Exclude project outputs from the dependency cache

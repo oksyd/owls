@@ -28,6 +28,18 @@ fn main() -> Result<(), slint_build::CompileError> {
             .expect("Could not embed the Owls icon in owls.exe");
     }
 
+    // Compiling the Slint component tree can exceed the default MSVC main stack.
+    std::thread::Builder::new()
+        .name("slint-build".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(compile_ui)
+        .expect("Could not start the Slint compiler")
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+#[cfg(any(feature = "desktop", feature = "snapshot"))]
+fn compile_ui() -> Result<(), slint_build::CompileError> {
     let config = slint_build::CompilerConfiguration::new()
         .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles)
         .with_style("fluent".into())
