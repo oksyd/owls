@@ -1,8 +1,17 @@
+## [0.1.5] - 2026-12-26
+
+### 🐛 Bug Fixes
+
+- Improve ROG GPU mode detection and WMI fallback on Windows
 ## [0.1.4] - 2026-12-26
 
 ### 🚀 Features
 
 - Expand ROG and ThinkPad hardware controls
+
+### ⚙️ Miscellaneous Tasks
+
+- Release owls version 0.1.4
 ## [0.1.3] - 2026-12-26
 
 ### 🚀 Features
