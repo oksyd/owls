@@ -1,6 +1,6 @@
 [package]
 name = "owls"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 rust-version = "1.100.1"
 description = "System tray app and CLI for hardware control and monitoring on Windows and Linux, with ASUS ROG and Lenovo ThinkPad support"

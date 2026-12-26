@@ -1,8 +1,17 @@
+## [0.1.6] - 2026-12-26
+
+### 🚀 Features
+
+- Expand tray hardware controls and automation management
 ## [0.1.5] - 2026-12-26
 
 ### 🐛 Bug Fixes
 
 - Improve ROG GPU mode detection and WMI fallback on Windows
+
+### ⚙️ Miscellaneous Tasks
+
+- Release owls version 0.1.5
 ## [0.1.4] - 2026-12-26
 
 ### 🚀 Features
