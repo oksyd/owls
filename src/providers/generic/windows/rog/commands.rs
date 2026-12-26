@@ -4,28 +4,34 @@ use super::{
     Capability, Error, Failure, Hardware, Instant, Sci, Snapshot, Status, Value, graphics,
     unsupported,
 };
-use crate::hal::win32::{
-    self,
-    asus::{
-        Command, Limit,
-        hid::{Keyboard, Report},
+use crate::hal::{
+    rog::{Policy, m16, thermal_interface},
+    win32::{
+        self,
+        asus::{Command, Limit},
+        battery,
     },
-    battery,
 };
 
+// Keep each precondition with the command that actually depends on it.
 enum Target {
-    Firmware(Command),
-    Lighting(Keyboard),
+    Thermal(Hardware, Policy),
+    ChargeLimit(Option<bool>),
+    Power(Limit, String),
 }
 
 #[derive(Default)]
 pub(super) struct Commands {
-    battery: String,
-    ac: Option<bool>,
     entries: Vec<(Capability, Target)>,
 }
 
-fn command(kind: &str, device: &str, source: &str, status: Status, timestamp: u64) -> Capability {
+pub(super) fn command(
+    kind: &str,
+    device: &str,
+    source: &str,
+    status: Status,
+    timestamp: u64,
+) -> Capability {
     let key = if matches!(
         kind,
         "cpu_power_limit" | "gpu_power_limit" | "gpu_temperature_target"
@@ -49,7 +55,7 @@ fn command(kind: &str, device: &str, source: &str, status: Status, timestamp: u6
     }
 }
 
-fn range(cap: &mut Capability, (min, max): (i64, i64), step: i64, unit: &str) {
+pub(super) fn range(cap: &mut Capability, (min, max): (i64, i64), step: i64, unit: &str) {
     cap.min = Some(min);
     cap.max = Some(max);
     cap.step = Some(step);
@@ -61,42 +67,57 @@ fn physical_pack(id: &str) -> bool {
         .is_some_and(|key| key.len() == 16 && key.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-// asusctl aura_support.ron lists these keyboards with full-color basic
-// effects. Do not infer RGB support from a brightness report on a Flow X13.
-fn color_keyboard(board: &str) -> bool {
-    let board = board.to_ascii_uppercase();
-    [
-        "GU603H", "GU603V", "GU603Z", "GU604V", "GU605C", "GU605M", "GV601R", "GV604V", "GA402R",
-        "GA402X", "GA403UV", "GA403WR", "GA403WW", "GA503Q", "GA503R", "GA605W", "G513I", "G513Q",
-        "G513R", "G614J", "G615LR", "G634J", "G635L", "G713P", "G733C", "G733P", "G814J", "G815L",
-        "G834J", "G835L",
-    ]
-    .iter()
-    .any(|name| board.starts_with(name))
+fn thermal_profile(
+    source: &str,
+    status: Status,
+    timestamp: u64,
+    ac: Option<bool>,
+    policy: Policy,
+) -> Capability {
+    let mut cap = command("thermal_profile", "system", source, status, timestamp);
+    cap.condition = match policy {
+        Policy::Rog => "",
+        Policy::Vivo => "Using the alternate ASUS performance interface.",
+        Policy::M16 => crate::core::safety::ROG_UNCONFIRMED,
+    }
+    .into();
+    cap.choices = vec!["silent".into(), "balanced".into()];
+    if ac == Some(true) {
+        cap.choices.push("turbo".into());
+    }
+    cap
 }
 
 pub(super) fn publish(state: &mut Snapshot, sci: &Sci) -> Commands {
-    let [pack] = state.batteries.as_slice() else {
-        return Commands::default();
-    };
-    if !physical_pack(&pack.id) {
-        return Commands::default();
-    }
+    let mut commands = Commands::default();
     let ac = state.ac_connected;
-    let mut commands = Commands {
-        battery: pack.id.clone(),
-        ac,
-        entries: Vec::new(),
-    };
     let timestamp = state.timestamp;
-    let board = &state.motherboard.model;
     let api = &sci.interface;
-    let mut offer = |cap: Capability, target| {
-        if cap.writable {
-            commands.entries.push((cap.clone(), target));
+    let allow_m16 = m16(&state.device.model, &state.motherboard.model);
+    match thermal_interface(
+        api,
+        || sci.alternate(),
+        |iface| iface.thermal_policy(allow_m16),
+    ) {
+        Ok(Some((interface, policy))) => {
+            let cap = thermal_profile(interface.source(), sci.status, timestamp, ac, policy);
+            commands.offer(
+                &mut state.capabilities,
+                cap,
+                Target::Thermal(sci.binding(interface), policy),
+            );
         }
-        state.capabilities.push(cap);
+        Err(Error::Denied) => super::thermal_denied(state),
+        _ => {}
+    }
+
+    // Only charge and board-specific power limits depend on the pack.
+    let [pack] = state.batteries.as_slice() else {
+        return commands;
     };
+    if api.wmi_instance().is_some() || !physical_pack(&pack.id) {
+        return commands;
+    }
     let firmware =
         |kind: &str, device: &str| command(kind, device, "ATKACPI", sci.status, timestamp);
     if api.supports(Command::ChargeLimit)
@@ -104,15 +125,7 @@ pub(super) fn publish(state: &mut Snapshot, sci: &Sci) -> Commands {
     {
         let mut cap = firmware("battery_charge_limit", &pack.id);
         range(&mut cap, (60, 100), 20, "%");
-        offer(cap, Target::Firmware(Command::ChargeLimit));
-    }
-    if ac.is_some() && api.supports(Command::Thermal) {
-        let mut cap = firmware("thermal_profile", "system");
-        cap.choices = vec!["silent".into(), "balanced".into()];
-        if ac == Some(true) {
-            cap.choices.push("turbo".into());
-        }
-        offer(cap, Target::Firmware(Command::Thermal));
+        commands.offer(&mut state.capabilities, cap, Target::ChargeLimit(ac));
     }
     if ac == Some(true) && api.external_gpu() == Ok(false) {
         let nvidia = state.gpu.iter().any(|gpu| {
@@ -120,7 +133,7 @@ pub(super) fn publish(state: &mut Snapshot, sci: &Sci) -> Commands {
                 && !gpu.driver.is_empty()
                 && gpu.state != "unavailable"
         });
-        for limit in Limit::for_board(board) {
+        for limit in Limit::for_board(&state.motherboard.model) {
             let cmd = Command::Power(limit);
             if (limit.nvidia() && !nvidia) || !api.supports(cmd) {
                 continue;
@@ -132,20 +145,11 @@ pub(super) fn publish(state: &mut Snapshot, sci: &Sci) -> Commands {
                 "W"
             };
             range(&mut cap, limit.bounds(), 1, unit);
-            offer(cap, Target::Firmware(cmd));
-        }
-    }
-    if !super::keyboard(&state.device.model, board) {
-        let lighting = |kind: &str| command(kind, "keyboard", "HID", sci.status, timestamp);
-        if let Some(hid) = Keyboard::detect(Report::Brightness) {
-            let mut cap = lighting("keyboard_backlight");
-            range(&mut cap, (0, 3), 1, "");
-            offer(cap, Target::Lighting(hid));
-        }
-        if color_keyboard(board)
-            && let Some(hid) = Keyboard::detect(Report::Color)
-        {
-            offer(lighting("rgb_color"), Target::Lighting(hid));
+            commands.offer(
+                &mut state.capabilities,
+                cap,
+                Target::Power(limit, pack.id.clone()),
+            );
         }
     }
     commands
@@ -156,24 +160,6 @@ fn integer(value: &Value) -> Result<u32, Failure> {
         .as_u64()
         .and_then(|n| n.try_into().ok())
         .ok_or_else(unsupported)
-}
-
-fn color(value: &Value) -> Option<[u8; 3]> {
-    let hex = value.as_str()?.strip_prefix('#')?;
-    if hex.len() != 6 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    let [_, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
-    Some([r, g, b])
-}
-
-fn thermal(value: &Value, ac: Option<bool>) -> Result<u32, Failure> {
-    match (value.as_str(), ac) {
-        (Some("balanced"), Some(_)) => Ok(0),
-        (Some("turbo"), Some(true)) => Ok(1),
-        (Some("silent"), Some(_)) => Ok(2),
-        _ => Err(unsupported()),
-    }
 }
 
 fn internal_nvidia() -> bool {
@@ -197,6 +183,13 @@ fn internal_nvidia() -> bool {
 }
 
 impl Commands {
+    fn offer(&mut self, caps: &mut Vec<Capability>, cap: Capability, target: Target) {
+        if cap.writable {
+            self.entries.push((cap.clone(), target));
+        }
+        caps.push(cap);
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -213,62 +206,66 @@ impl Commands {
             .into_iter()
             .find(|(c, _)| c == cap)
             .ok_or_else(unsupported)?;
-        let api = hardware.validate(true)?;
-        let changed = || Failure::new(6, "ASUS setting changed or expired. Preview again");
-        // RSOC has no slot selector. A second interface, including a UPS,
-        // or an anonymous pack makes that command ambiguous.
-        let same_battery = if matches!(target, Target::Firmware(Command::ChargeLimit)) {
-            battery::primary().is_some_and(|(pack, _)| pack.id == self.battery)
-        } else {
-            let packs = battery::enumerate();
-            matches!(packs.packs.as_slice(), [pack] if pack.id == self.battery)
+        let changed = || command_failure(Error::Changed);
+        let (api, cmd, selected) = match target {
+            Target::Thermal(binding, policy) => {
+                let api = binding.validate(true)?;
+                let preset = value
+                    .as_str()
+                    .filter(|name| cap.choices.iter().any(|v| v == name))
+                    .ok_or_else(unsupported)?;
+                if !graphics::local_console() {
+                    return Err(changed());
+                }
+                return api
+                    .submit_thermal(policy, preset, started)
+                    .map_err(command_failure);
+            }
+            Target::ChargeLimit(ac) => {
+                let api = hardware.validate(true)?;
+                // RSOC has no slot selector. A second interface, including a
+                // UPS, or an anonymous pack makes this command ambiguous.
+                if !battery::primary().is_some_and(|(pack, _)| pack.id == cap.device)
+                    || win32::power().ac != ac
+                {
+                    return Err(changed());
+                }
+                (api, Command::ChargeLimit, integer(value)?)
+            }
+            Target::Power(limit, pack_id) => {
+                let api = hardware.validate(true)?;
+                if !matches!(battery::enumerate().packs.as_slice(), [pack] if pack.id == pack_id)
+                    || (limit.nvidia() && !internal_nvidia())
+                    || api.external_gpu() != Ok(false)
+                    || win32::power().ac != Some(true)
+                {
+                    return Err(changed());
+                }
+                (api, Command::Power(limit), integer(value)?)
+            }
         };
-        if !same_battery {
+        if !graphics::local_console() {
             return Err(changed());
         }
-        if let Target::Firmware(Command::Power(limit)) = target
-            && (self.ac != Some(true)
-                || (limit.nvidia() && !internal_nvidia())
-                || api.external_gpu() != Ok(false))
-        {
-            return Err(changed());
-        }
-        if !graphics::local_console() || win32::power().ac != self.ac {
-            return Err(changed());
-        }
-        match target {
-            Target::Firmware(cmd) => {
-                let selected = if cmd == Command::Thermal {
-                    thermal(value, self.ac)?
-                } else {
-                    integer(value)?
-                };
-                api.submit(cmd, selected, started)
-            }
-            Target::Lighting(hid) if cap.kind == "rgb_color" => {
-                hid.color(color(value).ok_or_else(unsupported)?, started)
-            }
-            Target::Lighting(hid) => hid.brightness(
-                integer(value)?.try_into().map_err(|_| unsupported())?,
-                started,
-            ),
-        }
-        .map_err(|error| match error {
-            Error::Changed => changed(),
-            Error::Denied => Failure::new(4, "ASUS device access denied"),
-            Error::Rejected => Failure::new(3, "ASUS device rejected the command"),
-            _ => Failure::new(
-                12,
-                "ASUS setting could not be verified. Check the hardware before retrying",
-            ),
-        })
+        api.submit(cmd, selected, started).map_err(command_failure)
+    }
+}
+
+pub(super) fn command_failure(error: Error) -> Failure {
+    match error {
+        Error::Changed => Failure::new(6, "ASUS setting changed or expired. Preview again"),
+        Error::Denied => Failure::new(4, "ASUS device access denied"),
+        Error::Rejected => Failure::new(3, "ASUS device rejected the command"),
+        _ => Failure::new(
+            12,
+            "ASUS setting could not be verified. Check the hardware before retrying",
+        ),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn commands_never_claim_readback_or_rollback() {
@@ -287,21 +284,21 @@ mod tests {
     }
 
     #[test]
-    fn only_known_pack_and_supported_power_source() {
+    fn only_known_pack() {
         assert!(physical_pack("battery-0123456789abcdef"));
         assert!(!physical_pack("battery-total"));
-        assert_eq!(thermal(&json!("turbo"), Some(true)).unwrap(), 1);
-        assert!(thermal(&json!("turbo"), Some(false)).is_err());
-        assert!(thermal(&json!("silent"), None).is_err());
-        assert!(thermal(&json!(1), Some(true)).is_err());
     }
 
     #[test]
-    fn brightness_does_not_imply_color_support() {
-        assert!(!color_keyboard("GV302XV"));
-        assert!(color_keyboard("GU604VI"));
-        assert_eq!(color(&json!("#00abCD")), Some([0, 171, 205]));
-        assert_eq!(color(&json!("abcdef")), None);
-        assert_eq!(color(&json!("#+abcde")), None);
+    fn thermal_does_not_need_a_battery_and_turbo_requires_ac() {
+        for source in ["ATKACPI", "AsusAtkWmi_WMNB"] {
+            for ac in [None, Some(false), Some(true)] {
+                let cap = thermal_profile(source, Status::Available, 0, ac, Policy::Rog);
+                assert!(crate::core::safety::asus_command(&cap));
+                assert_eq!(&cap.choices[..2], ["silent", "balanced"]);
+                assert_eq!(cap.choices.contains(&"turbo".to_string()), ac == Some(true));
+                assert!(cap.current.is_null() && !cap.readable && !cap.restorable);
+            }
+        }
     }
 }

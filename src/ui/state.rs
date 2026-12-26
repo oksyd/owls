@@ -20,6 +20,7 @@ pub(super) fn stale(request: &Request, old: &Snapshot, new: &Snapshot) -> bool {
         if before.id != after.id
             || before.controller != after.controller
             || before.source != after.source
+            || before.condition != after.condition
             || before.current != after.current
             || old.ac_connected != new.ac_connected
         {

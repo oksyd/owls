@@ -89,7 +89,7 @@ component Presets inherits Rectangle {
                 alignment: center;
                 cross-axis-alignment: center;
                 spacing: 7px;
-                if root.name == "gpu" && root.choices.length <= 2: Mark {
+                if root.name == "thermal_profile" || (root.name == "gpu" && root.choices.length <= 2): Mark {
                     kind: choice.label;
                     ink: item.selected ? (item.prominent ? Theme.brand : Theme.text) : Theme.subtle;
                 }
@@ -97,7 +97,8 @@ component Presets inherits Rectangle {
                     text: item.text;
                     color: item.selected ? Theme.text : Theme.subtle;
                     font-weight: item.selected ? 650 : 500;
-                    font-size: root.choices.length >= 3 && root.name != "gpu" && item.text.character-count > 5 ? 11px : 12.5px;
+                    font-size: root.name == "thermal_profile" ? 13px
+                        : root.choices.length >= 3 && root.name != "gpu" && item.text.character-count > 5 ? 11px : 12.5px;
                     horizontal-alignment: center;
                 }
             }
@@ -115,7 +116,7 @@ component GraphicsControl inherits VerticalLayout {
     private property <bool> restart: data.thinkpad || data.current == "discrete";
     private property <string> active: Quick.gpu(data.current);
     private property <string> status: data.pending != "" ? Words.title(data.status) + " · " + Quick.gpu(data.pending)
-        : data.authorize ? @tr("Enable controls")
+        : data.authorize ? Words.title("enable_controls")
         : data.hint == "gpu_connect_ac" ? Words.title("gpu_connect_ac")
         : data.current == "unknown" ? Words.title(data.status)
         : data.status != "available" ? active + " · " + Words.title(data.status) : active;
@@ -180,14 +181,15 @@ component Shortcut inherits Rectangle {
     private property <string> kind: channel.name;
     private property <int> count: channel.choices.length;
     private property <bool> cooling: kind == "fan_curve" || kind == "pump_mode";
-    private property <bool> light: kind == "rgb_effect" && count > 1 && count <= 4;
+    private property <bool> stacked: (kind == "rgb_effect" || kind == "thermal_profile") && count > 1 && count <= 4;
     private property <bool> colors: kind == "rgb_color" && count > 0;
     private property <bool> slider: kind == "display_brightness" && count > 1;
-    private property <bool> presets: count > 1 && count <= (kind == "keyboard_backlight" ? 5 : 4) && !slider && !cooling && !light && !colors
+    private property <bool> presets: count > 1 && count <= (kind == "keyboard_backlight" ? 5 : 4) && !slider && !cooling && !colors
         && kind != "performance_profile";
     private property <bool> single: cooling && count == 1 && !channel.choices[0].selected;
-    private property <bool> details-only: !(presets || slider || single || light || colors);
+    private property <bool> details-only: !(presets || slider || single || colors);
     private property <string> title: cooling ? Words.title(channel.detail)
+        : kind == "thermal_profile" ? @tr("ROG performance")
         : kind == "keyboard_backlight" ? @tr("Backlight")
         : kind == "display_brightness" ? @tr("Brightness")
         : kind == "display_privacy_guard" ? @tr("Privacy filter")
@@ -196,17 +198,19 @@ component Shortcut inherits Rectangle {
         : kind == "battery_charge_threshold" ? @tr("Thresholds") : Words.title(kind);
     private property <string> current: channel.literal-value ? channel.value : Words.title(channel.value);
     in-out property <LevelChange> level-draft;
-    private property <string> note: channel.status != "available" ? Words.title(channel.status)
-        : cooling ? current : !details-only && !slider && !channel.has-preset ? current : "";
+    private property <string> note: channel.status == "compatibility" ? ""
+        : channel.status != "available" ? Words.title(channel.status)
+        : channel.value == "command" ? ""
+        : cooling ? current : !details-only && !stacked && !slider && !channel.has-preset ? current : "";
     // Keep a single control column, allowing for longer English labels.
     private property <length> space: min(207px, root.width * (@tr("en") == "zh" ? 0.63 : 0.55));
-    height: light ? 81px : cooling ? 69px : spacious ? 51px : 45px;
+    height: stacked ? 81px : cooling ? 69px : spacious ? 51px : 45px;
 
     Action {
         x: 0px;
         y: 0px;
-        height: root.light ? 38px : root.height - 1px;
-        width: root.details-only || root.light ? root.width : root.width - (root.single ? 107px : root.space + 4px);
+        height: root.stacked ? 38px : root.height - 1px;
+        width: root.details-only || root.stacked ? root.width : root.width - (root.single ? 107px : root.space + 4px);
         accessible-id: "quick-details-" + root.kind + (root.show-device || root.cooling ? "-" + root.channel.detail : "");
         enabled: !root.busy;
         hint: root.title + (root.show-device ? " · " + root.channel.detail : "") + " " + root.current;
@@ -226,7 +230,7 @@ component Shortcut inherits Rectangle {
                     spacing: 2px;
                     cross-axis-alignment: center;
                     Label { text: root.title; font-weight: 550; max-width: self.preferred-width; }
-                    if !root.details-only && !root.light && !root.cooling: Arrow {}
+                    if !root.details-only && !root.stacked && !root.cooling: Arrow {}
                     Rectangle { horizontal-stretch: 1; }
                 }
                 if root.show-device || root.note != "": Caption {
@@ -235,13 +239,17 @@ component Shortcut inherits Rectangle {
                     font-size: 11px;
                 }
             }
+            if root.channel.status == "compatibility": Caption {
+                text: Words.title(root.channel.status);
+                color: Theme.warning;
+            }
             if root.cooling && root.channel.reading != "": NumberLabel {
                 text: root.channel.reading;
                 font-size: 12px;
                 color: Theme.subtle;
             }
-            if root.details-only: Caption { text: root.current; }
-            if root.details-only || root.light: Arrow {}
+            if root.details-only || (root.stacked && !root.channel.has-preset && root.channel.value != "command"): Caption { text: root.current; }
+            if root.details-only || root.stacked: Arrow {}
         }
     }
     if root.slider: Brightness {
@@ -265,10 +273,11 @@ component Shortcut inherits Rectangle {
             clicked => { if !choice.selected { root.submit(choice.token); } }
         }
     }
-    if root.presets || root.light: Presets {
-        y: root.light ? 38px : (root.height - self.height) / 2;
+    if root.presets: Presets {
+        y: root.stacked ? 38px : (root.height - self.height) / 2;
         x: root.width - self.width;
-        width: root.light ? root.width : root.space;
+        width: root.stacked ? root.width : root.space;
+        height: root.stacked ? 36px : 32px;
         name: root.kind;
         choices: root.channel.choices;
         busy: root.busy;

@@ -335,6 +335,7 @@ fn control_status(cap: &Capability, access: Access) -> SharedString {
         _ if cap.status != Status::Available || !Control::supports(&cap.kind) => {
             raw(&json!(cap.status)).into()
         }
+        Access::Command if cap.condition == safety::ROG_UNCONFIRMED => "compatibility".into(),
         Access::Writable | Access::Command => "available".into(),
         Access::ReadOnly | Access::Blocked(Reason::Authorize | Reason::StartService) => {
             "read_only".into()
@@ -880,6 +881,7 @@ fn channel_detail(ui: &Flyout, cap: &Capability, page: &str) -> String {
             "battery_pause" if cap.status == Status::Available => "pause_tip",
             "trackpoint_scroll" if cap.status == Status::Available => "kwin_persistence",
             "firmware" if cap.writable => "",
+            "thermal_profile" if !cap.condition.is_empty() => &cap.condition,
             _ if safety::asus_command(cap) && cap.writable => "command",
             _ => &cap.condition,
         };
@@ -889,6 +891,8 @@ fn channel_detail(ui: &Flyout, cap: &Capability, page: &str) -> String {
         let device = match cap.device.as_str() {
             "system" | "" => String::new(),
             "internal" => title("internal"),
+            "keyboard" if cap.kind == "keyboard_backlight" => String::new(),
+            "keyboard" => title("keyboard"),
             _ if cap.kind == "firmware" => String::new(),
             _ => cap.device.clone(),
         };
@@ -903,9 +907,11 @@ fn channel_detail(ui: &Flyout, cap: &Capability, page: &str) -> String {
 fn append_channel(result: &mut Vec<Row>, ui: &Flyout, s: &Snapshot, cap: &Capability, page: &str) {
     let title = |key: &str| ui.global::<Words>().invoke_title(key.into()).to_string();
     let header = page == "cooling" && safety::strix_header(cap);
+    let windows_plan = cap.kind == "performance_profile" && cap.controller == "Windows Power API";
     let detail = channel_detail(ui, cap, page);
     // The driver exposes a disable flag. Keep its raw polarity in diagnostics.
     let mut v = match (page, cap.kind.as_str(), cap.current.as_bool()) {
+        _ if page != "diagnostics" && safety::asus_command(cap) => String::new(),
         ("gpu", "gpu_dgpu_disable", Some(disabled)) => raw(&json!(!disabled)),
         ("gpu", "gpu_dgpu_power_state", Some(on)) => if on { "D0" } else { "D3cold" }.into(),
         ("battery", "battery_pause", Some(paused)) => {
@@ -948,6 +954,8 @@ fn append_channel(result: &mut Vec<Row>, ui: &Flyout, s: &Snapshot, cap: &Capabi
     let mut entry = row(
         if page == "diagnostics" && !cap.id.is_empty() {
             &cap.id
+        } else if windows_plan {
+            "windows.power_scheme"
         } else if header
             || matches!(
                 cap.kind.as_str(),
@@ -1003,10 +1011,7 @@ fn append_channel(result: &mut Vec<Row>, ui: &Flyout, s: &Snapshot, cap: &Capabi
         let mut buttons = controls(s, cap);
         // Each Windows custom scheme has a full GUID. Separate rows
         // keep the identifiers visible without a wide button strip.
-        if cap.kind == "performance_profile"
-            && cap.controller == "Windows Power API"
-            && cap.writable
-        {
+        if windows_plan {
             buttons.retain(|button| {
                 if !button.label.starts_with("scheme-") {
                     return true;

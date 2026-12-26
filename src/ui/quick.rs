@@ -1,7 +1,7 @@
 //! Shared device selection and live readings for the tray and its quick panel.
 use super::{
     Access, Action, Capability, Change, Choice, Flyout, GraphicsState, Group, HomeItem, Metric,
-    QuickState, Row, Sensor, Snapshot, Status, Tray, Words, automation, capability_page,
+    QuickState, Reason, Row, Sensor, Snapshot, Status, Tray, Words, automation, capability_page,
     channel_access, choice, control_status, control_text, controls, custom_curve, display_levels,
     graphics, model, quick_device, raw, reading, refresh, row, safety, shortcuts, usage, value,
 };
@@ -153,6 +153,13 @@ fn quick_row(s: &Snapshot, cap: &Capability, previous: Row, can_elevate: bool) -
     entry.selector = capability_page(&cap.kind).into();
     let access = channel_access(s, cap, can_elevate);
     entry.status = control_status(cap, access);
+    match access {
+        Access::Command => entry.value = "command".into(),
+        Access::Blocked(Reason::Authorize) if cap.current.is_null() => {
+            entry.value = "enable_controls".into();
+        }
+        _ => {}
+    }
     if safety::strix_header(cap) {
         let kind = if cap.kind == "pump_mode" {
             "pump"
@@ -200,7 +207,7 @@ fn quick_row(s: &Snapshot, cap: &Capability, previous: Row, can_elevate: bool) -
     entry
 }
 
-fn channels(s: &Snapshot) -> Vec<&Capability> {
+fn channels(s: &Snapshot, can_elevate: bool) -> Vec<&Capability> {
     let caps = || {
         s.capabilities
             .iter()
@@ -245,12 +252,18 @@ fn channels(s: &Snapshot) -> Vec<&Capability> {
                 // A backlight and an effect address different controls. Only
                 // suppress an empty fallback when another lighting row exists.
                 "rgb_effect"
-                    if has("keyboard_backlight") && cap.current.is_null() && !cap.writable =>
+                    if has("keyboard_backlight")
+                        && cap.current.is_null()
+                        && !cap.writable
+                        && cap.choices.is_empty() =>
                 {
                     continue;
                 }
                 "rgb_color"
-                    if !cap.writable || !(safety::aura(cap) || cap.device == "keyboard") =>
+                    if !(safety::aura(cap) || cap.device == "keyboard")
+                        || (!cap.writable
+                            && channel_access(s, cap, can_elevate)
+                                != Access::Blocked(Reason::Authorize)) =>
                 {
                     continue;
                 }
@@ -276,12 +289,16 @@ fn layout<'s>(
     previous: ModelRc<Choice>,
     can_elevate: bool,
 ) -> Layout<'s> {
-    let mode = s
-        .capabilities
-        .iter()
-        .find(|cap| cap.kind == "performance_profile" && cap.status != Status::Unsupported);
+    let channels = channels(s, can_elevate);
+    // A Windows plan is independent of the ROG firmware preset. Keep the
+    // plan on the Performance page when the notebook has its own control.
+    let mode = s.capabilities.iter().find(|cap| {
+        cap.kind == "performance_profile"
+            && cap.status != Status::Unsupported
+            && !channels.iter().any(|c| c.kind == "thermal_profile")
+            && (cap.controller != "Windows Power API" || (cap.writable && cap.choices.len() > 1))
+    });
     let graphics = graphics(s, previous, can_elevate);
-    let channels = channels(s);
     let items = shortcuts::ordered(
         order,
         mode.is_some(),
@@ -672,6 +689,45 @@ mod tests {
         let restore = controls(&state, full);
         assert_eq!(restore.len(), 1);
         assert_eq!(restore[0].label, "restore");
+    }
+
+    #[test]
+    fn rog_presets_and_lighting_use_independent_desktop_commands() {
+        let (mut s, _) = fixture::sample().unwrap();
+        fixture::add_graphics(&mut s);
+        fixture::rog_tray(&mut s, true);
+        s.ac_connected = None;
+        let layout = ordered_layout(&s, &[]);
+        assert!(layout.mode.is_none());
+        let menu = menu(&s, &layout, false);
+        assert_eq!(menu[0].title, "thermal_profile");
+        assert!(
+            menu[0]
+                .actions
+                .iter()
+                .map(|c| c.label)
+                .eq(["silent", "balanced"])
+        );
+        assert!(
+            menu.iter()
+                .all(|group| group.actions.iter().all(|c| !c.selected))
+        );
+        let ordered = ordered_layout(
+            &s,
+            &[
+                ("rgb_color/keyboard", false),
+                ("thermal_profile/system", true),
+            ],
+        );
+        assert_eq!(ordered.items[0].kind, "rgb_color");
+        assert!(ordered.items[1].hidden);
+        s.capabilities.retain(|cap| cap.source == "HID");
+        let hid = ordered_layout(&s, &[]);
+        assert_eq!(hid.channels.len(), 3);
+        for cap in hid.channels {
+            assert_eq!(channel_access(&s, cap, false), Access::Command);
+            assert!(!controls(&s, cap).is_empty());
+        }
     }
 
     #[test]

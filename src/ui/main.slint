@@ -438,7 +438,8 @@ export component Flyout inherits Window {
                                 clicked => { root.rescan(); }
                             }
                         }
-                        if root.online && root.can-elevate-controls && (root.home || root.page == "all" || root.page == "diagnostics"): Button {
+                        if root.online && root.can-elevate-controls && (root.home || root.page == "all" || root.page == "diagnostics"
+                            || root.page == "performance" || root.page == "light"): Button {
                             accessible-id: "authorize-controls";
                             label: @tr("Reopen Owls as administrator");
                             height: 38px;

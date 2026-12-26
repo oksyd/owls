@@ -256,6 +256,115 @@ fn check_local_rog(ui: &Flyout, app: &App, mut state: Snapshot, history: &Histor
     app.snapshot.take();
 }
 
+fn check_rog_tray(ui: &Flyout, app: &App, mut state: Snapshot, history: &History) {
+    fixture::add_graphics(&mut state);
+    fixture::rog_tray(&mut state, false);
+    ui.set_can_elevate_controls(true);
+    view::render(ui, &state, "overview", history, 1);
+    let shortcuts = ui.get_data().shortcuts;
+    assert_eq!(shortcuts.row_count(), 4);
+    assert!(
+        shortcuts
+            .iter()
+            .all(|row| row.value == "enable_controls" && row.choices.row_count() == 0)
+    );
+
+    fixture::rog_compatibility(&mut state);
+    ui.set_can_elevate_controls(false);
+    view::render(ui, &state, "performance", history, 1);
+    assert!(
+        ui.get_rows()
+            .iter()
+            .any(|row| row.name == "windows.power_scheme"
+                && row.value == "balanced"
+                && row.choices.row_count() == 0)
+    );
+    view::render(ui, &state, "light", history, 1);
+    let light = ui.get_lights().row_data(0).unwrap();
+    assert!(!light.known && light.data.value.is_empty());
+    assert_eq!(light.data.choices.row_count(), 5);
+
+    let mut ready = Response::new(0, "OK");
+    ready.snapshot = Some(state.clone());
+    for (kind, count, expected) in [
+        ("thermal_profile", 3, json!("silent")),
+        ("keyboard_backlight", 4, json!(0)),
+        ("rgb_effect", 3, json!("white_breathing")),
+        ("rgb_color", 4, json!("#66C8BA")),
+    ] {
+        app.receive(Request::new(Action::Status), ready.clone());
+        view::render(ui, &state, "overview", history, 1);
+        assert!(ui.get_data().mode.name.is_empty());
+        assert_eq!(
+            ui.get_home_visible().row_data(0).unwrap().key,
+            "thermal_profile/system"
+        );
+        let row = ui
+            .get_data()
+            .shortcuts
+            .iter()
+            .find(|r| r.name == kind)
+            .unwrap();
+        assert_eq!(row.choices.row_count(), count);
+        if kind == "thermal_profile" {
+            assert_eq!(row.status, "compatibility");
+        }
+        assert!(row.choices.iter().all(|option| !option.selected));
+        app.flight.set(Flight::Poll);
+        ui.invoke_submit(row.choices.row_data(0).unwrap().token);
+        let request = app.queued.take().unwrap();
+        assert!(request.dry_run && session_change(&state, &request.action));
+        let Action::Set { change } = &request.action else {
+            panic!("Expected a laptop change")
+        };
+        assert_eq!(change.kind, kind);
+        assert_eq!(change.value, expected);
+        let op = safety::prepare_set(&state, change).unwrap();
+        assert!(safety::manual_only(&op));
+        let mut preview = ready.clone();
+        preview.data = json!([{
+            "kind":kind, "device":change.device, "desired":expected, "previous":null,
+            "status":"preview", "manual_only":true, "command":true
+        }]);
+        if kind == "thermal_profile" {
+            assert!(review::verify(&request, &preview).is_err());
+            preview.data[0]["confirmation"] = json!(safety::ROG_UNCONFIRMED);
+            let mut incomplete = preview.clone();
+            incomplete.data[0]["command"] = json!(false);
+            assert!(review::verify(&request, &incomplete).is_err());
+        }
+        app.receive(request.clone(), preview);
+        assert!(ui.get_confirmable() && ui.get_risky());
+        if kind == "thermal_profile" {
+            let notice = ui
+                .global::<Words>()
+                .invoke_title(safety::ROG_UNCONFIRMED.into());
+            assert_ne!(notice, safety::ROG_UNCONFIRMED);
+            assert!(ui.get_preview().contains(notice.as_str()));
+        }
+        ui.invoke_answer(true);
+        let sent = app.queued.take().unwrap();
+        assert_eq!(sent.action, request.action);
+        assert!(sent.confirmed && !sent.dry_run);
+        assert_eq!(sent.expected_revision, Some(state.revision));
+        if kind == "thermal_profile" {
+            let mut updated = state.clone();
+            assert!(!state::stale(&sent, &state, &updated));
+            updated
+                .capabilities
+                .iter_mut()
+                .find(|cap| cap.kind == kind)
+                .unwrap()
+                .condition
+                .clear();
+            assert!(state::stale(&sent, &state, &updated));
+        }
+        app.flight.set(Flight::Idle);
+        ui.set_busy(false);
+    }
+    app.snapshot.take();
+}
+
 #[test]
 fn renders_and_navigates_one_localized_tray_panel() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -348,6 +457,7 @@ fn renders_and_navigates_one_localized_tray_panel() {
     }
     check_overview_mode(&ui, &app, snap.clone(), &history);
     check_graphics(&ui, &app, snap.clone(), &history);
+    check_rog_tray(&ui, &app, snap.clone(), &history);
     let mut flow = snap.clone();
     fixture::flow_power(&mut flow);
     view::render(&ui, &flow, "performance", &history, 1);

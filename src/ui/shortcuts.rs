@@ -74,9 +74,11 @@ pub(super) fn ordered(
             .is_some_and(|&(_, hidden)| hidden);
     }
     items.sort_by_key(|item| {
-        preferences
+        let position = preferences
             .get(&item.key)
-            .map_or(usize::MAX, |&(position, _)| position)
+            .map_or(usize::MAX, |&(position, _)| position);
+        // Lead with ROG presets until the user chooses a different order.
+        (position, item.kind != "thermal_profile")
     });
     items
 }

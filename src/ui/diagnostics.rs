@@ -27,7 +27,12 @@ pub(super) fn render(ui: &Flyout, state: &Snapshot) {
             Access::Command => &mut commands,
             Access::ReadOnly => &mut read_only,
         };
-        let mut name = title(&cap.kind).to_string();
+        let mut name = title(if cap.id == "windows.power_scheme" {
+            &cap.id
+        } else {
+            &cap.kind
+        })
+        .to_string();
         if counts[&cap.kind] > 1 && !cap.device.is_empty() {
             name.push_str(&format!(" ({})", title(&cap.device)));
         }

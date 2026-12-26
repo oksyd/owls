@@ -36,6 +36,7 @@ pub(crate) struct DisplayGuard(Owned<HANDLE>);
 #[derive(Clone, Copy)]
 pub(crate) enum Driver {
     Asus,
+    AsusKeyboard,
     LenovoPm,
     LenovoBios,
     Backlight,
@@ -59,6 +60,7 @@ impl DisplayGuard {
         Self::named(
             match driver {
                 Driver::Asus => w!("Local\\OwlsAsus"),
+                Driver::AsusKeyboard => w!("Local\\OwlsAsusKeyboard"),
                 Driver::LenovoPm => w!("Local\\OwlsLenovoPm"),
                 Driver::LenovoBios => w!("Local\\OwlsLenovoBios"),
                 Driver::Backlight => w!("Local\\OwlsBacklight"),

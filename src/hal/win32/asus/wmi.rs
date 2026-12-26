@@ -1,8 +1,9 @@
-//! Some ASUS firmware exposes the GPU methods through ROOT\WMI even
+//! Some ASUS firmware exposes GPU and thermal controls through ROOT\WMI even
 //! without the ATKACPI device. Only use one active, local WMNB instance.
 //! https://github.com/seerge/g-helper/blob/main/app/AsusACPI.cs
 //! https://github.com/seerge/g-helper/discussions/4385
-use super::{Change, Endpoint, Error};
+//! https://github.com/seerge/g-helper/issues/2725#issuecomment-2165018696
+use super::{Devs, Endpoint, Error};
 use crate::hal::win32::wmi::{Method, Session};
 use std::time::Instant;
 use windows::{
@@ -18,7 +19,7 @@ use windows::{
 
 pub(super) const CLASS: &str = "AsusAtkWmi_WMNB";
 
-pub(super) struct Gpu {
+pub(super) struct Wmnb {
     session: Session,
     path: String,
 }
@@ -34,7 +35,7 @@ fn failure(error: windows::core::Error) -> Error {
     }
 }
 
-impl Gpu {
+impl Wmnb {
     pub(super) fn open(writable: bool) -> Result<Self, Error> {
         let session = Session::open().map_err(failure)?;
         // WMNB providers do not all expose the optional Active property.
@@ -45,11 +46,11 @@ impl Gpu {
             return Err(Error::Unavailable);
         }
         let path = row.text(w!("__RELPATH")).map_err(failure)?;
-        let gpu = Self { session, path };
+        let wmnb = Self { session, path };
         if writable {
-            gpu.method("DEVS")?;
+            wmnb.method("DEVS")?;
         }
-        Ok(gpu)
+        Ok(wmnb)
     }
 
     pub(super) fn instance(&self) -> &str {
@@ -76,17 +77,20 @@ impl Gpu {
             .call(Some(input))
             .map_err(failure)?
             .status_word(w!("device_status"))
-            .map_err(|_| Error::InvalidReply)
+            .map_err(|err| match failure(err) {
+                Error::Denied => Error::Denied,
+                _ => Error::InvalidReply,
+            })
     }
 
-    pub(super) fn apply(&self, change: Change, deadline: Instant) -> Result<u32, Error> {
+    pub(super) fn apply(&self, change: Devs, deadline: Instant) -> Result<u32, Error> {
         let method = self.method("DEVS")?;
         let input = method
             .prepare(None)
             .map_err(failure)?
             .ok_or(Error::InvalidReply)?;
         let [_, _, endpoint, setting] = change.request();
-        // SAFETY: both inputs come from a fixed Eco or MUX command. No
+        // SAFETY: both inputs come from a fixed GPU or thermal command. No
         // caller-provided WMI paths, property names or arbitrary values.
         unsafe {
             input

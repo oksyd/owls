@@ -67,6 +67,79 @@ pub fn local_rog(state: &mut Snapshot) {
     cap.status = Status::ReadOnly;
 }
 
+fn rog_command(kind: &str, device: &str, source: &str) -> Capability {
+    Capability {
+        id: format!("asus.{kind}"),
+        device: device.into(),
+        kind: kind.into(),
+        source: source.into(),
+        controller: "asus-sci".into(),
+        status: Status::Available,
+        verified: true,
+        writable: true,
+        persistence: "command".into(),
+        ..Default::default()
+    }
+}
+
+/// A Windows laptop with only the default power plan, no per-pack
+/// information, and separate firmware and keyboard transports.
+pub fn rog_tray(state: &mut Snapshot, authorized: bool) {
+    local_rog(state);
+    state.desktop_controls = authorized;
+    state.batteries.clear();
+    state.capabilities.extend([
+        Capability {
+            choices: ["silent", "balanced", "turbo"].map(str::to_owned).into(),
+            ..rog_command("thermal_profile", "system", "AsusAtkWmi_WMNB")
+        },
+        Capability {
+            min: Some(0),
+            max: Some(3),
+            step: Some(1),
+            ..rog_command("keyboard_backlight", "keyboard", "HID")
+        },
+        Capability {
+            choices: crate::core::safety::ROG_EFFECTS.map(str::to_owned).into(),
+            ..rog_command("rgb_effect", "keyboard", "HID")
+        },
+        rog_command("rgb_color", "keyboard", "HID"),
+    ]);
+    for cap in &mut state.capabilities {
+        cap.status = if authorized {
+            Status::Available
+        } else {
+            Status::ReadOnly
+        };
+        cap.writable = authorized;
+    }
+    state.capabilities.push(Capability {
+        id: "windows.power_scheme".into(),
+        device: "system".into(),
+        kind: "performance_profile".into(),
+        controller: "Windows Power API".into(),
+        source: "PowerGetActiveScheme".into(),
+        status: Status::ReadOnly,
+        choices: vec!["balanced".into()],
+        current: json!("balanced"),
+        readable: true,
+        verified: true,
+        ..Default::default()
+    });
+}
+
+/// A matching M16 with a responsive ATK device but no thermal presence flag.
+pub fn rog_compatibility(state: &mut Snapshot) {
+    rog_tray(state, true);
+    let cap = state
+        .capabilities
+        .iter_mut()
+        .find(|cap| cap.kind == "thermal_profile")
+        .unwrap();
+    cap.source = "ATKACPI".into();
+    cap.condition = crate::core::safety::ROG_UNCONFIRMED.into();
+}
+
 /// Exercise one-way Windows controls with no assumed current values.
 pub fn flow_power(state: &mut Snapshot) {
     state.simulated = false;
@@ -77,17 +150,8 @@ pub fn flow_power(state: &mut Snapshot) {
     state.device.os = "Windows".into();
     state.motherboard.model = "GV302XV".into();
     let command = Capability {
-        id: "asus.thermal_profile".into(),
-        device: "system".into(),
-        kind: "thermal_profile".into(),
-        source: "ATKACPI".into(),
-        controller: "asus-sci".into(),
-        status: Status::Available,
-        verified: true,
-        writable: true,
-        persistence: "command".into(),
         choices: ["silent", "balanced", "turbo"].map(str::to_owned).into(),
-        ..Default::default()
+        ..rog_command("thermal_profile", "system", "ATKACPI")
     };
     state.capabilities.push(command.clone());
     for (rail, min, max) in [

@@ -152,6 +152,7 @@ export global Words {
         if (key == "memory" || key == "Memory") { return @tr("Memory"); }
         if (key == "available") { return @tr("Available"); }
         if (key == "read_only") { return @tr("Read only"); }
+        if (key == "enable_controls") { return @tr("Enable controls"); }
         if (key == "unsupported") { return @tr("Unsupported"); }
         if (key == "driver_missing") { return @tr("Missing driver"); }
         if (key == "permission_denied") { return @tr("Permission denied"); }
@@ -212,6 +213,7 @@ export global Words {
         if (key == "restore") { return @tr("Restore"); }
         if (key == "profile") { return @tr("Current profile"); }
         if (key == "performance_profile") { return @tr("Performance mode"); }
+        if (key == "windows.power_scheme") { return @tr("Windows power plan"); }
         if (key == "cpu_boost") { return @tr("CPU boost"); }
         if (key == "gpu_switch") { return @tr("Graphics mode"); }
         if (key == "gpu_active") { return @tr("Active mode"); }
@@ -248,10 +250,12 @@ export global Words {
         if (key == "Not charging") { return @tr("Not charging"); }
         if (key == "static") { return @tr("Static"); }
         if (key == "breathing") { return @tr("Breathing"); }
+        if (key == "white_breathing") { return @tr("White breathing"); }
         if (key == "wave") { return @tr("Wave"); }
         if (key == "rainbow") { return @tr("Rainbow"); }
         if (key == "off") { return @tr("Off"); }
         if (key == "keyboard_backlight") { return @tr("Keyboard backlight"); }
+        if (key == "keyboard") { return @tr("Keyboard"); }
         if (key == "rgb_effect") { return @tr("Lighting effect"); }
         if (key == "rgb_color") { return @tr("Light color"); }
         if (key == "display_refresh_rate") { return @tr("Refresh rate"); }
@@ -328,7 +332,11 @@ export global Words {
         if (key == "gpu_egpu_connected") { return @tr("External GPU connected"); }
         if (key == "gpu_temperature_target") { return @tr("GPU temperature target"); }
         if (key == "gpu_power_limit") { return @tr("GPU power limit"); }
-        if (key == "thermal_profile") { return @tr("Thermal profile"); }
+        if (key == "thermal_profile") { return @tr("ROG performance mode"); }
+        if (key == "compatibility") { return @tr("Compatibility mode"); }
+        if (key == "No ROG performance interface detected. Close other control apps and rescan.") { return @tr("No ROG performance interface detected. Close other control apps and rescan."); }
+        if (key == "Cannot identify a single keyboard brightness interface. Check HID devices and rescan.") { return @tr("Cannot identify a single keyboard brightness interface. Check HID devices and rescan."); }
+        if (key == "Cannot identify a single keyboard lighting interface. Check HID devices and rescan.") { return @tr("Cannot identify a single keyboard lighting interface. Check HID devices and rescan."); }
         if (key == "adjustable") { return @tr("Adjustable"); }
         if (key == "no_controls") { return @tr("No adjustable controls detected."); }
         if (key == "command") { return @tr("No readback"); }

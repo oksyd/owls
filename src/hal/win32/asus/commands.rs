@@ -1,8 +1,8 @@
-//! Firmware commands with a presence bit but no reliable current value.
+//! Firmware commands without a reliable current value.
 //! DSTS is a capability check only. DEVS acknowledges receipt, not readback.
 //! Endpoint IDs follow include/linux/platform_data/x86/asus-wmi.h and
 //! G-Helper app/AsusACPI.cs.
-use super::{Error, Interface, SET};
+use super::{Devs, Endpoint, Error, Interface, Mode, Policy, SET};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,7 +141,6 @@ impl Limit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     ChargeLimit,
-    Thermal,
     Power(Limit),
 }
 
@@ -149,21 +148,48 @@ impl Command {
     fn endpoint(self) -> u32 {
         match self {
             Self::ChargeLimit => 0x0012_0057,
-            Self::Thermal => 0x0012_0075,
             Self::Power(limit) => limit.rail as u32,
         }
     }
 
-    fn accepts(self, value: u32) -> bool {
-        match self {
+    fn atk_only_request(self, value: u32) -> Option<[u32; 4]> {
+        let accepted = match self {
             Self::ChargeLimit => matches!(value, 60 | 80 | 100),
-            Self::Thermal => value <= 2,
             Self::Power(limit) => (u32::from(limit.min)..=u32::from(limit.max)).contains(&value),
-        }
+        };
+        accepted.then_some([SET, 8, self.endpoint(), value])
     }
 }
 
 impl Interface {
+    pub fn thermal_policy(&self, m16: bool) -> Result<Option<Policy>, Error> {
+        Policy::probe(
+            self.status(Endpoint::Thermal)?,
+            m16 && self.wmi_instance().is_none(),
+            || self.status(Endpoint::VivoThermal),
+        )
+    }
+
+    pub fn submit_thermal(
+        &self,
+        policy: Policy,
+        preset: &str,
+        started: Instant,
+    ) -> Result<(), Error> {
+        if !self.writable {
+            return Err(Error::Denied);
+        }
+        let deadline = started + Duration::from_secs(1);
+        // Recheck the exact endpoint and encoding that were reviewed.
+        // A failed DEVS can still have taken effect. Never retry it.
+        if Instant::now() >= deadline || self.thermal_policy(policy == Policy::M16)? != Some(policy)
+        {
+            return Err(Error::Changed);
+        }
+        let mode = Mode::select(preset, crate::hal::win32::power().ac).ok_or(Error::Changed)?;
+        self.devs(Devs::Thermal(policy, mode), deadline)
+    }
+
     pub fn supports(&self, command: Command) -> bool {
         matches!(self.payload(command.endpoint()), Ok(Some(_)))
     }
@@ -172,13 +198,12 @@ impl Interface {
         if !self.writable {
             return Err(Error::Denied);
         }
-        if !command.accepts(value) {
-            return Err(Error::Rejected);
-        }
-        if !self.supports(command) || started.elapsed() >= Duration::from_secs(1) {
+        let deadline = started + Duration::from_secs(1);
+        let request = command.atk_only_request(value).ok_or(Error::Rejected)?;
+        if !self.supports(command) || Instant::now() >= deadline {
             return Err(Error::Changed);
         }
-        if self.issue([SET, 8, command.endpoint(), value])? != 1 {
+        if self.issue(request)? != 1 {
             return Err(Error::Rejected);
         }
         Ok(())
@@ -191,11 +216,30 @@ mod tests {
 
     #[test]
     fn fixed_commands_have_no_arbitrary_payloads() {
-        assert!(Command::ChargeLimit.accepts(80));
-        assert!(!Command::ChargeLimit.accepts(79));
-        assert!(!Command::Thermal.accepts(3));
-        assert_eq!(Command::Thermal.endpoint(), 0x120075);
-        assert_eq!(Command::ChargeLimit.endpoint(), 0x120057);
+        assert_eq!(
+            Command::ChargeLimit.atk_only_request(80),
+            Some([0x53564544, 8, 0x120057, 80])
+        );
+        assert!(Command::ChargeLimit.atk_only_request(79).is_none());
+    }
+
+    #[test]
+    fn both_transports_use_the_encoding_for_the_probed_endpoint() {
+        for (policy, endpoint, values) in [
+            (Policy::Rog, 0x120075, [0, 1, 2]),
+            (Policy::M16, 0x120075, [0, 1, 2]),
+            (Policy::Vivo, 0x110019, [0, 2, 1]),
+        ] {
+            for (mode, value) in [Mode::Balanced, Mode::Turbo, Mode::Silent]
+                .into_iter()
+                .zip(values)
+            {
+                assert_eq!(
+                    Devs::Thermal(policy, mode).request(),
+                    [0x53564544, 8, endpoint, value]
+                );
+            }
+        }
     }
 
     #[test]
@@ -221,9 +265,9 @@ mod tests {
             assert_eq!(pl1.bounds(), bounds);
             let command = Command::Power(pl1);
             assert_eq!(command.endpoint(), 0x1200a3);
-            assert!(!command.accepts(bounds.0 as u32 - 1));
-            assert!(command.accepts(bounds.1 as u32));
-            assert!(!command.accepts(bounds.1 as u32 + 1));
+            assert!(command.atk_only_request(bounds.0 as u32 - 1).is_none());
+            assert!(command.atk_only_request(bounds.1 as u32).is_some());
+            assert!(command.atk_only_request(bounds.1 as u32 + 1).is_none());
         }
     }
 }

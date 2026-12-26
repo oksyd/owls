@@ -625,6 +625,7 @@ fn write_only_controls_require_an_individual_preview_and_never_claim_readback() 
                 capabilities: vec![Capability {
                     kind: "thermal_profile".into(),
                     id: "asus.thermal_profile".into(),
+                    condition: safety::ROG_UNCONFIRMED.into(),
                     source: "ATKACPI".into(),
                     controller: "asus-sci".into(),
                     device: "system".into(),
@@ -657,6 +658,7 @@ fn write_only_controls_require_an_individual_preview_and_never_claim_readback() 
     let preview = engine.handle(request.clone());
     assert!(preview.success);
     assert_eq!(preview.data[0]["command"], true);
+    assert_eq!(preview.data[0]["confirmation"], safety::ROG_UNCONFIRMED);
     let state = preview.snapshot.unwrap();
     let Action::Set { change } = &request.action else {
         unreachable!()

@@ -37,6 +37,8 @@ pub(super) fn translate(source: &str) -> Option<Cow<'_, str>> {
             "没有权限访问 ASUS System Control Interface"
         }
         "ASUS firmware interface access denied" => "没有权限访问华硕固件接口。",
+        crate::core::safety::ROG_UNCONFIRMED => "固件未确认支持此模式，设置可能不生效。",
+        "Using the alternate ASUS performance interface." => "使用华硕备用性能接口。",
         "No ASUS GPU interface found. Check ATKACPI and ASUS WMI availability." => {
             "未找到华硕显卡控制接口，请检查 ATKACPI 和华硕 WMI 是否可用。"
         }

@@ -11,7 +11,10 @@ use crate::{
     },
 };
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::{
+    cell::OnceCell,
+    time::{Duration, Instant},
+};
 use windows::Win32::Foundation::LUID;
 
 const TOO_SLOW: &str = "GPU checks were too slow. Retry after checking the driver";
@@ -144,7 +147,14 @@ pub(super) struct Hardware {
 }
 
 impl Hardware {
-    pub(super) fn validate(&self, switching: bool) -> Result<Interface, Failure> {
+    pub(super) fn identify(state: &Snapshot) -> Result<Self, (Status, &'static str)> {
+        Ok(Self {
+            machine: machine(state)?,
+            wmi_instance: None,
+        })
+    }
+
+    pub(super) fn check_identity(&self) -> Result<(), Failure> {
         let id = win32::identity();
         let machine = [
             id.vendor,
@@ -159,6 +169,11 @@ impl Hardware {
                 "ASUS hardware or firmware changed since the last probe",
             ));
         }
+        Ok(())
+    }
+
+    pub(super) fn validate(&self, switching: bool) -> Result<Interface, Failure> {
+        self.check_identity()?;
         let interface = if self.wmi_instance.is_some() {
             Interface::open_wmi(switching)
         } else {
@@ -180,8 +195,31 @@ pub(super) struct Sci {
     pub interface: Interface,
     pub status: Status,
     pub hardware: Hardware,
+    alternate: OnceCell<Result<Interface, Error>>,
 }
 impl Sci {
+    // GPU and thermal discovery may independently need WMNB. Reuse the
+    // session for this scan, but bind each command to its own proven path.
+    pub(super) fn alternate(&self) -> Result<&Interface, Error> {
+        if self.status == Status::PermissionDenied {
+            return Err(Error::Denied);
+        }
+        if self.interface.wmi_instance().is_some() {
+            return Err(Error::Missing);
+        }
+        self.alternate
+            .get_or_init(|| Interface::open_wmi(self.status == Status::Available))
+            .as_ref()
+            .map_err(|&err| err)
+    }
+
+    pub(super) fn binding(&self, interface: &Interface) -> Hardware {
+        Hardware {
+            machine: self.hardware.machine.clone(),
+            wmi_instance: interface.wmi_instance().map(str::to_owned),
+        }
+    }
+
     pub(super) fn open(state: &mut Snapshot, allow_writes: bool) -> Option<Self> {
         if !is_rog_notebook(state) {
             return None;
@@ -189,6 +227,9 @@ impl Sci {
         match Self::connect(state, allow_writes) {
             Ok(sci) => Some(sci),
             Err((status, reason)) => {
+                if status == Status::PermissionDenied {
+                    super::rog::thermal_denied(state);
+                }
                 state
                     .capabilities
                     .push(capability(state.timestamp, status, reason));
@@ -200,7 +241,7 @@ impl Sci {
     fn connect(state: &Snapshot, allow_writes: bool) -> Result<Self, (Status, &'static str)> {
         // Localized Device Manager names and a cached inventory are useful
         // for diagnostics only. The live interface determines support.
-        let machine = machine(state)?;
+        let mut hardware = Hardware::identify(state)?;
         let console = graphics::local_console();
         let writable = allow_writes && console;
         let (interface, status) = match Interface::open(writable) {
@@ -220,14 +261,12 @@ impl Sci {
             Err(Error::Missing) => return Err((Status::Unavailable, MISSING)),
             Err(_) => return Err((Status::Unavailable, UNAVAILABLE)),
         };
-        let hardware = Hardware {
-            machine,
-            wmi_instance: interface.wmi_instance().map(str::to_owned),
-        };
+        hardware.wmi_instance = interface.wmi_instance().map(str::to_owned);
         Ok(Self {
             interface,
             status,
             hardware,
+            alternate: OnceCell::new(),
         })
     }
 }
@@ -317,23 +356,20 @@ fn read_mode(timestamp: u64, status: Status, reading: GpuStatus) -> Capability {
 
 pub(super) fn probe(state: &mut Snapshot, sci: &Sci) -> Option<Control> {
     let mut reading = sci.interface.gpu_status();
-    let mut hardware = sci.hardware.clone();
-    let mut source = sci.interface.source();
+    let mut api = &sci.interface;
     // ATKACPI can open successfully without serving GPU requests. Probe
     // WMNB before selecting a control, leaving other SCI settings on ATK.
-    if hardware.wmi_instance.is_none()
-        && reading.needs_fallback()
-        && let Ok(wmi) = Interface::open_wmi(sci.status == Status::Available)
+    if reading.needs_fallback()
+        && let Ok(wmi) = sci.alternate()
     {
         let alternate = wmi.gpu_status();
         if reading.accepts(alternate) {
             reading = alternate;
-            source = wmi.source();
-            hardware.wmi_instance = wmi.wmi_instance().map(str::to_owned);
+            api = wmi;
         }
     }
     let mut capability = read_mode(state.timestamp, sci.status, reading);
-    capability.source = source.into();
+    capability.source = api.source().into();
     if !capability.verified {
         state.capabilities.push(capability);
         return None;
@@ -342,7 +378,7 @@ pub(super) fn probe(state: &mut Snapshot, sci: &Sci) -> Option<Control> {
     Some(Control {
         capability,
         flags: reading.flags().ok()?,
-        hardware,
+        hardware: sci.binding(api),
         power: state.ac_connected,
     })
 }

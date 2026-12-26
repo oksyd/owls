@@ -44,15 +44,15 @@ fn confirm(response: &Response) -> Option<bool> {
 // only an unambiguous keyboard before choosing the OpenRGB client.
 fn resolve_keyboard(action: &mut Action, state: &crate::core::Snapshot) {
     if let Action::Set { change } = action
-        && change.kind == "rgb_color"
+        && matches!(change.kind.as_str(), "rgb_color" | "rgb_effect")
         && change.device.is_none()
         && !state.simulated
         && state.device.kind == "laptop"
     {
-        let mut colors = state.capabilities.iter().filter(|c| c.kind == "rgb_color");
-        if let Some(cap) = colors.next()
+        let mut channels = state.capabilities.iter().filter(|c| c.kind == change.kind);
+        if let Some(cap) = channels.next()
             && cap.device == "keyboard"
-            && colors.next().is_none()
+            && channels.next().is_none()
         {
             change.device = Some(cap.device.clone());
         }
@@ -96,7 +96,7 @@ fn resolve_pointer(action: &mut Action, state: &crate::core::Snapshot) {
 async fn exchange(mut request: Request, cmd: &Command, opts: &Options) -> Response {
     let timeout = Duration::from_secs(opts.timeout);
     if !crate::ipc::session()
-        && matches!(&request.action, Action::Set { change } if (change.kind == "rgb_color" && change.device.is_none())
+        && matches!(&request.action, Action::Set { change } if (matches!(change.kind.as_str(), "rgb_color" | "rgb_effect") && change.device.is_none())
             || (cfg!(windows) && matches!(change.kind.as_str(), "trackpoint" | "touchpad")))
         && let Some(state) = crate::client::call(Request::new(Action::Status), timeout)
             .await
@@ -123,7 +123,7 @@ async fn exchange(mut request: Request, cmd: &Command, opts: &Options) -> Respon
         && !crate::ipc::session()
         && matches!(&request.action,
         Action::Set { change } if matches!(change.kind.as_str(), "cpu_power_limit" | "gpu_power_limit" | "gpu_temperature_target" | "thermal_profile" | "fan_mode")
-            || (change.kind == "rgb_color" && change.device.as_deref() == Some("keyboard"))
+            || (matches!(change.kind.as_str(), "rgb_color" | "rgb_effect") && change.device.as_deref() == Some("keyboard"))
             || (cfg!(windows) && matches!(change.kind.as_str(), "keyboard_backlight" | "battery_charge_limit")));
     let mut first = request.clone();
     if firmware || graphics || refresh || laptop {
@@ -149,6 +149,19 @@ async fn exchange(mut request: Request, cmd: &Command, opts: &Options) -> Respon
     let manual = (response.code == 11 || (laptop && response.success))
         && response.data[0]["manual_only"] == true
         && !opts.dry_run;
+    if (manual || (laptop && response.success))
+        && let Action::Set { change } = &request.action
+        && change.kind == "thermal_profile"
+        && !matches!(
+            (response.snapshot.as_ref(), response.data.as_array().map(Vec::as_slice)),
+            (Some(state), Some([row])) if crate::core::safety::matches_change_preview(state, change, row)
+        )
+    {
+        return Response::new(
+            12,
+            "Settings changed after preview. Review the current values.",
+        );
+    }
     if laptop && response.success && !manual {
         request.expected_revision = response.snapshot.as_ref().map(|s| s.revision);
         return crate::client::call(request, timeout).await;
@@ -491,5 +504,19 @@ mod tests {
         );
         state.capabilities.push(color("motherboard"));
         assert_eq!(resolve(&state, None), None);
+
+        state.capabilities.push(Capability {
+            kind: "rgb_effect".into(),
+            ..color("keyboard")
+        });
+        let mut effect = Action::Set {
+            change: Change {
+                kind: "rgb_effect".into(),
+                device: None,
+                value: json!("wave"),
+            },
+        };
+        resolve_keyboard(&mut effect, &state);
+        assert!(crate::client::laptop::request(&effect));
     }
 }

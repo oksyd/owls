@@ -178,6 +178,9 @@ msgstr "当前方案"
 msgid "Performance mode"
 msgstr "性能模式"
 
+msgid "Windows power plan"
+msgstr "Windows 电源计划"
+
 msgid "CPU boost"
 msgstr "CPU 加速"
 
@@ -207,6 +210,9 @@ msgstr "风扇曲线"
 
 msgid "View fan presets"
 msgstr "查看预设曲线"
+
+msgid "Keyboard"
+msgstr "键盘"
 
 msgid "Keyboard backlight"
 msgstr "键盘背光"
@@ -417,6 +423,9 @@ msgstr "常亮"
 
 msgid "Breathing"
 msgstr "呼吸"
+
+msgid "White breathing"
+msgstr "白色呼吸"
 
 msgid "Wave"
 msgstr "波浪"
@@ -1297,8 +1306,23 @@ msgstr "复制图片"
 msgid "Switch graphics card"
 msgstr "切换展示的显卡"
 
-msgid "Thermal profile"
-msgstr "散热模式"
+msgid "ROG performance mode"
+msgstr "ROG 性能模式"
+
+msgid "ROG performance"
+msgstr "ROG 性能模式"
+
+msgid "Compatibility mode"
+msgstr "兼容模式"
+
+msgid "No ROG performance interface detected. Close other control apps and rescan."
+msgstr "未检测到 ROG 性能接口。请关闭其他调节工具后重新检测。"
+
+msgid "Cannot identify a single keyboard brightness interface. Check HID devices and rescan."
+msgstr "无法确定唯一的键盘背光接口。请检查 HID 设备后重新检测。"
+
+msgid "Cannot identify a single keyboard lighting interface. Check HID devices and rescan."
+msgstr "无法确定唯一的键盘灯光接口。请检查 HID 设备后重新检测。"
 
 msgid "No readback"
 msgstr "无法回读"

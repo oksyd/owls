@@ -8,19 +8,6 @@ use crate::core::{Change, profile::Profile, safety};
 use serde_json::Value;
 use slint::ComponentHandle;
 
-fn matches_change(state: &Snapshot, change: &Change, row: &Value) -> bool {
-    let Ok(op) = safety::prepare_set(state, change) else {
-        return false;
-    };
-    let cap = &op.capability;
-    row["status"] == "preview"
-        && row["kind"] == cap.kind
-        && row["device"] == cap.device
-        && row.get("previous") == Some(&cap.current)
-        && row["desired"] == op.desired()
-        && (!safety::manual_only(&op) || row["manual_only"] == true)
-}
-
 fn matches_profile(state: &Snapshot, name: &str, response: &Response) -> bool {
     let Some(rows) = response.data.as_array() else {
         return false;
@@ -45,7 +32,7 @@ fn matches_profile(state: &Snapshot, name: &str, response: &Response) -> bool {
             return rows.len() == 1
                 && safety::valid_gpu_preview(&Request::new(Action::Set { change }), response);
         }
-        if !matches_change(state, &change, row) {
+        if !safety::matches_change_preview(state, &change, row) {
             return false;
         }
     }
@@ -70,7 +57,7 @@ pub(super) fn verify(request: &Request, response: &Response) -> Result<(), &'sta
                 .ok_or("refresh_preview_failed");
         }
         Action::Set { change } => {
-            matches!(data.as_array().map(Vec::as_slice), Some([row]) if matches_change(state,change,row))
+            matches!(data.as_array().map(Vec::as_slice), Some([row]) if safety::matches_change_preview(state,change,row))
         }
         Action::ProfileApply { name } => matches_profile(state, name, response),
         Action::ProfileSave { .. } => {

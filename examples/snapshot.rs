@@ -140,6 +140,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|preview| preview.0)
             .chain([
                 "tray",
+                "tray-rog",
+                "rog-performance",
+                "rog-light",
                 "tray-authorize",
                 "tray-auto",
                 "tray-undo",
@@ -185,14 +188,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ));
         let theme = options.theme.as_deref().unwrap_or(theme);
         let page = match name {
-            "tray" | "tray-local" | "tray-undo" | "tray-authorize" | "tray-offline"
-            | "tray-hot" | "review" | "tray-auto" | "tray-keyboard" | "graphics-review" => {
-                "overview"
-            }
+            "tray" | "tray-rog" | "tray-local" | "tray-undo" | "tray-authorize"
+            | "tray-offline" | "tray-hot" | "review" | "tray-auto" | "tray-keyboard"
+            | "graphics-review" => "overview",
             "tray-gpu" | "tray-gpu-enable" | "tray-gpu-local" | "tray-gpu-unknown"
             | "tray-gpu-ac" => "gpu",
             "tray-display" | "level-editor" => "display",
             "tray-power" | "power-editor" => "performance",
+            "rog-performance" => "performance",
+            "rog-light" => "light",
             "rule-editor" => "automation",
             "profile-editor" | "profile-recovery" => "profiles",
             "settings-error" => "settings",
@@ -300,6 +304,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if matches!(name, "tray-power" | "power-editor") && !options.thinkpad && !options.strix {
             fixture::flow_power(&mut snapshot);
+        }
+        if !options.thinkpad && !options.strix {
+            match name {
+                "rog-light" => fixture::rog_tray(&mut snapshot, true),
+                "tray-rog" | "rog-performance" => fixture::rog_compatibility(&mut snapshot),
+                _ => {}
+            }
         }
         if matches!(name, "tray-gpu-enable" | "tray-authorize")
             && !options.thinkpad

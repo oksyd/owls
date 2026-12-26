@@ -45,8 +45,7 @@ struct Asus {
 }
 
 fn rog_input(state: &Snapshot) -> Snapshot {
-    // Command discovery requires a single physical battery and checks for
-    // an active NVIDIA driver. A missing dependency never authorizes a write.
+    // Only charge and power limits use the pack and graphics inventory.
     let mut input = source::context(state);
     input.batteries.clone_from(&state.batteries);
     input.gpu.clone_from(&state.gpu);
@@ -113,6 +112,7 @@ pub struct Generic {
     allow_writes: bool,
     firmware_identity: Option<Identity>,
     asus: Source<Asus>,
+    asus_keyboard: Source<Option<rog::Lighting>>,
     pm: Source<LenovoPm>,
     bios: Source<Bios>,
     panel: Source<brightness::Panel>,
@@ -130,6 +130,7 @@ impl Generic {
             allow_writes,
             firmware_identity: None,
             asus: Source::guarded(Driver::Asus),
+            asus_keyboard: Source::guarded(Driver::AsusKeyboard),
             pm: Source::guarded(Driver::LenovoPm),
             bios: Source::guarded(Driver::LenovoBios),
             power: Source::guarded(Driver::PowerPlan),
@@ -197,6 +198,14 @@ impl Provider for Generic {
         let vendor = state.device.vendor.to_ascii_lowercase();
         let is_lenovo = vendor.contains("lenovo");
         let management = is_lenovo || vendor.starts_with("asus");
+        // The keyboard has its own HID collection. A slow or missing
+        // firmware, battery or graphics interface must not hide it.
+        let lighting = rog::uses_hid(&state).then(|| {
+            self.asus_keyboard
+                .begin(source::context(&state), move |slot, state| {
+                    *slot = rog::Lighting::probe(state, allow);
+                })
+        });
         let plan = self
             .power
             .begin(source::context(&state), move |power, state| {
@@ -283,9 +292,13 @@ impl Provider for Generic {
         if let Some(panel) = panel {
             panel.finish(&mut state, deadline);
         }
+        if let Some(lighting) = lighting {
+            lighting.finish(&mut state, deadline);
+        }
         strix::publish(&mut state, &mut self.board);
         if let Some((scan, until)) = asus {
             scan.finish(&mut state, until);
+            rog::explain_missing(&mut state);
         }
         monitor(&mut state, "win32");
         Ok(state)
@@ -374,6 +387,13 @@ impl Provider for Generic {
                 .write(cap, move |panel, cap| panel.write(cap, &value));
         }
         if cap.controller == "asus-sci" && cap.kind != "gpu_switch" {
+            if cap.source == "HID" {
+                return self.asus_keyboard.write(cap, move |slot, cap| {
+                    slot.take()
+                        .ok_or_else(graphics::unsupported)?
+                        .write(cap, &value)
+                });
+            }
             return self.asus.write(cap, move |asus, cap| {
                 asus.rog
                     .take()

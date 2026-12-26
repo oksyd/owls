@@ -30,7 +30,7 @@ export global Quick {
         if key == "display_privacy_guard" { return Words.icon("firmware"); }
         if key == "fan_curve" || key == "pump_mode" || key == "fan" { return Words.icon("cooling"); }
         if key == "rgb_effect" || key == "rgb_color" || key == "keyboard_thinklight" { return Words.icon("light"); }
-        if key == "performance_profile" { return Words.icon("performance"); }
+        if key == "performance_profile" || key == "thermal_profile" { return Words.icon("performance"); }
         return Words.icon(key);
     }
 }

@@ -158,7 +158,7 @@ export component LightingPanel inherits Panel {
                 wrap: word-wrap;
             }
         }
-        HorizontalLayout {
+        if root.data.value != "": HorizontalLayout {
             spacing: 14px;
             cross-axis-alignment: center;
             Label {

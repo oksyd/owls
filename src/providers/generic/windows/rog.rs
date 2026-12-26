@@ -1,5 +1,6 @@
 //! Keep settings with readback separate from one-shot firmware commands.
 mod commands;
+mod lighting;
 use super::{
     graphics::{Hardware, Sci, unsupported},
     reading,
@@ -11,6 +12,7 @@ use crate::{
         display, graphics,
     },
 };
+pub(super) use lighting::Lighting;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -35,6 +37,72 @@ fn keyboard(model: &str, board: &str) -> bool {
         ]
         .iter()
         .any(|s| board.contains(s))
+}
+
+pub(super) fn uses_hid(state: &Snapshot) -> bool {
+    super::is_rog_notebook(state) && !keyboard(&state.device.model, &state.motherboard.model)
+}
+
+pub(super) fn thermal_denied(state: &mut Snapshot) {
+    state.capabilities.push(Capability {
+        id: "asus.thermal_profile".into(),
+        kind: "thermal_profile".into(),
+        device: "system".into(),
+        controller: "asus-sci".into(),
+        source: "ATKACPI / WMNB".into(),
+        status: Status::PermissionDenied,
+        condition: "ASUS firmware interface access denied".into(),
+        updated_at: state.timestamp,
+        ..Default::default()
+    });
+}
+
+// On M16 boards keep missing controls discoverable, without inferring a
+// writable endpoint from the model or replacing a more specific failure.
+pub(super) fn explain_missing(state: &mut Snapshot) {
+    if !crate::hal::rog::m16(&state.device.model, &state.motherboard.model) {
+        return;
+    }
+    for (kind, device, source, reason) in [
+        (
+            "thermal_profile",
+            "system",
+            "ATKACPI / WMNB",
+            "No ROG performance interface detected. Close other control apps and rescan.",
+        ),
+        (
+            "keyboard_backlight",
+            "keyboard",
+            "HID",
+            "Cannot identify a single keyboard brightness interface. Check HID devices and rescan.",
+        ),
+        (
+            "rgb_color",
+            "keyboard",
+            "HID",
+            "Cannot identify a single keyboard lighting interface. Check HID devices and rescan.",
+        ),
+    ] {
+        if state
+            .capabilities
+            .iter()
+            .any(|c| c.kind == kind && c.device == device)
+            || (kind == "rgb_color" && !lighting::color_keyboard(&state.motherboard.model))
+        {
+            continue;
+        }
+        state.capabilities.push(Capability {
+            id: format!("asus.{kind}"),
+            kind: kind.into(),
+            device: device.into(),
+            controller: "asus-sci".into(),
+            source: source.into(),
+            status: Status::Unavailable,
+            condition: reason.into(),
+            updated_at: state.timestamp,
+            ..Default::default()
+        });
+    }
 }
 
 fn panel(feature: Feature) -> bool {
@@ -145,10 +213,10 @@ fn telemetry(state: &mut Snapshot, cpu: Option<f64>, fans: [Option<u32>; 3]) {
     }
 }
 
-pub(super) fn publish(state: &mut Snapshot, sci: Sci) -> Option<Control> {
-    // The alternate WMNB transport is limited to the GPU endpoints.
+fn settings(state: &mut Snapshot, sci: &Sci) -> Vec<(Capability, Setting)> {
+    // Readback settings and telemetry are only implemented on ATKACPI.
     if sci.interface.wmi_instance().is_some() {
-        return None;
+        return Vec::new();
     }
     let api = &sci.interface;
     telemetry(state, api.cpu_temperature(), api.fan_speeds());
@@ -208,6 +276,11 @@ pub(super) fn publish(state: &mut Snapshot, sci: Sci) -> Option<Control> {
         }
         state.capabilities.push(cap);
     }
+    entries
+}
+
+pub(super) fn publish(state: &mut Snapshot, sci: Sci) -> Option<Control> {
+    let entries = settings(state, &sci);
     let commands = commands::publish(state, &sci);
     (!entries.is_empty() || !commands.is_empty()).then_some(Control {
         hardware: sci.hardware,
@@ -264,6 +337,45 @@ impl Control {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_m16_interfaces_are_explained_without_granting_access() {
+        let mut state = Snapshot::default();
+        state.device.model = "ROG Zephyrus M16 GU604VI".into();
+        state.motherboard.model = "GU604VI".into();
+        state.capabilities.push(Capability {
+            kind: "keyboard_backlight".into(),
+            device: "keyboard".into(),
+            status: Status::PermissionDenied,
+            ..Default::default()
+        });
+        explain_missing(&mut state);
+        assert_eq!(state.capabilities.len(), 3);
+        assert_eq!(state.capabilities[0].status, Status::PermissionDenied);
+        for cap in &state.capabilities[1..] {
+            assert_eq!(cap.status, Status::Unavailable);
+            assert!(!cap.condition.is_empty());
+            assert!(cap.current.is_null() && !cap.verified && !cap.writable);
+            assert!(!crate::core::safety::asus_command(cap));
+        }
+    }
+
+    #[test]
+    fn missing_controls_do_not_hide_thermal_permission_errors() {
+        let mut state = Snapshot::default();
+        state.device.model = "ROG Zephyrus M16 GU604VI".into();
+        state.motherboard.model = "GU604VI".into();
+        thermal_denied(&mut state);
+        explain_missing(&mut state);
+        let mut modes = state
+            .capabilities
+            .iter()
+            .filter(|cap| cap.kind == "thermal_profile");
+        let mode = modes.next().unwrap();
+        assert_eq!(mode.status, Status::PermissionDenied);
+        assert!(!mode.writable && !mode.verified);
+        assert!(modes.next().is_none());
+    }
+
     #[test]
     fn skip_known_hid_keyboards() {
         assert!(!keyboard("ROG Strix SCAR", "G123"));

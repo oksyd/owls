@@ -2,6 +2,7 @@
 //! follows the public Windows interoperability reference in G-Helper's
 //! app/AsusACPI.cs. Endpoint IDs and status bits are also documented by
 //! include/linux/platform_data/x86/asus-wmi.h. No arbitrary ACPI calls.
+use crate::hal::rog::{DSTS_USER_BIOS, Mode, Policy};
 use windows::{
     Win32::{
         Foundation::{E_ACCESSDENIED, GENERIC_READ, GENERIC_WRITE, HANDLE},
@@ -17,6 +18,7 @@ mod commands;
 pub mod hid;
 mod settings;
 mod wmi;
+pub use crate::hal::rog::Error;
 pub use commands::{Command, Limit};
 pub use settings::{Feature, Setting};
 
@@ -31,6 +33,8 @@ enum Endpoint {
     XgConnected = 0x0009_0018,
     XgEnabled = 0x0009_0019,
     Eco = 0x0009_0020,
+    Thermal = 0x0012_0075,
+    VivoThermal = 0x0011_0019,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,13 +43,27 @@ pub enum Change {
     HybridMux(bool),
 }
 
-impl Change {
+// Only these typed writes are shared by ATKACPI and WMNB. Keep the public
+// GPU API separate so thermal requests always pass the command checks.
+enum Devs {
+    Graphics(Change),
+    Thermal(Policy, Mode),
+}
+
+impl Devs {
     fn request(self) -> [u32; 4] {
         let (endpoint, value) = match self {
-            Self::Eco(value) => (Endpoint::Eco, value),
-            Self::HybridMux(value) => (Endpoint::Mux, value),
+            Self::Graphics(Change::Eco(value)) => (Endpoint::Eco, u32::from(value)),
+            Self::Graphics(Change::HybridMux(value)) => (Endpoint::Mux, u32::from(value)),
+            Self::Thermal(policy, mode) => {
+                let endpoint = match policy {
+                    Policy::Rog | Policy::M16 => Endpoint::Thermal,
+                    Policy::Vivo => Endpoint::VivoThermal,
+                };
+                (endpoint, policy.encode(mode))
+            }
         };
-        [SET, 8, endpoint as u32, value.into()]
+        [SET, 8, endpoint as u32, value]
     }
 }
 
@@ -55,16 +73,6 @@ pub struct Flags {
     pub hybrid_mux: Option<bool>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Error {
-    Denied,
-    Unavailable,
-    Missing,
-    InvalidReply,
-    Rejected,
-    Changed,
-}
-
 fn decode(status: u32) -> Result<Option<bool>, Error> {
     if matches!(status, 0 | 0xffff_fffe) {
         return Ok(None);
@@ -72,7 +80,7 @@ fn decode(status: u32) -> Result<Option<bool>, Error> {
     // ASUS_WMI_DSTS_USER_BIT and BIOS_BIT are metadata. Require presence
     // and exactly one boolean payload, never an unknown or reserved bit.
     // https://github.com/torvalds/linux/blob/master/include/linux/platform_data/x86/asus-wmi.h
-    match status & !0x0006_0000 {
+    match status & !DSTS_USER_BIOS {
         0x0001_0000 => Ok(Some(false)),
         0x0001_0001 => Ok(Some(true)),
         _ => Err(Error::InvalidReply),
@@ -128,7 +136,7 @@ impl GpuStatus {
 
 enum Transport {
     Atk(Owned<HANDLE>),
-    Wmi(wmi::Gpu),
+    Wmi(wmi::Wmnb),
 }
 
 pub struct Interface {
@@ -164,8 +172,8 @@ impl Interface {
         if !writable && file.as_ref().is_err_and(|e| e.code() == E_ACCESSDENIED) {
             file = open(GENERIC_READ.0);
         }
-        // A missing device can use WMNB directly. The GPU probe may also
-        // check WMNB after an empty read. No write operation changes paths.
+        // A missing device can use WMNB directly. GPU and thermal probes may
+        // also check WMNB after an empty read. Writes never change paths.
         let transport = match file {
             // SAFETY: CreateFileW transferred a unique handle on success.
             Ok(handle) => Transport::Atk(unsafe { Owned::new(handle) }),
@@ -186,7 +194,7 @@ impl Interface {
 
     pub fn open_wmi(writable: bool) -> Result<Self, Error> {
         Ok(Self {
-            transport: Transport::Wmi(wmi::Gpu::open(writable)?),
+            transport: Transport::Wmi(wmi::Wmnb::open(writable)?),
             writable,
         })
     }
@@ -194,7 +202,7 @@ impl Interface {
     pub fn wmi_instance(&self) -> Option<&str> {
         match &self.transport {
             Transport::Atk(_) => None,
-            Transport::Wmi(gpu) => Some(gpu.instance()),
+            Transport::Wmi(wmnb) => Some(wmnb.instance()),
         }
     }
 
@@ -238,12 +246,15 @@ impl Interface {
         Ok(output[0])
     }
 
+    fn status(&self, endpoint: Endpoint) -> Result<u32, Error> {
+        match &self.transport {
+            Transport::Atk(_) => self.issue([READ, 8, endpoint as u32, 0]),
+            Transport::Wmi(wmnb) => wmnb.status(endpoint),
+        }
+    }
+
     fn read(&self, endpoint: Endpoint) -> Result<Option<bool>, Error> {
-        let status = match &self.transport {
-            Transport::Atk(_) => self.issue([READ, 8, endpoint as u32, 0])?,
-            Transport::Wmi(gpu) => gpu.status(endpoint)?,
-        };
-        decode(status)
+        decode(self.status(endpoint)?)
     }
 
     pub fn gpu_status(&self) -> GpuStatus {
@@ -262,6 +273,10 @@ impl Interface {
     }
 
     pub fn apply(&self, change: Change, deadline: std::time::Instant) -> Result<(), Error> {
+        self.devs(Devs::Graphics(change), deadline)
+    }
+
+    fn devs(&self, change: Devs, deadline: std::time::Instant) -> Result<(), Error> {
         if !self.writable {
             return Err(Error::Denied);
         }
@@ -270,7 +285,7 @@ impl Interface {
         }
         let result = match &self.transport {
             Transport::Atk(_) => self.issue(change.request())?,
-            Transport::Wmi(gpu) => gpu.apply(change, deadline)?,
+            Transport::Wmi(wmnb) => wmnb.apply(change, deadline)?,
         };
         if result != 1 {
             return Err(Error::Rejected);
@@ -376,12 +391,13 @@ mod tests {
 
     #[test]
     fn commands_have_fixed_endpoints_and_distinct_polarity() {
-        assert_eq!(Change::Eco(true).request(), [0x53564544, 8, 0x90020, 1]);
-        assert_eq!(Change::Eco(false).request()[3], 0);
+        let request = |change| Devs::Graphics(change).request();
+        assert_eq!(request(Change::Eco(true)), [0x53564544, 8, 0x90020, 1]);
+        assert_eq!(request(Change::Eco(false))[3], 0);
         assert_eq!(
-            Change::HybridMux(false).request(),
+            request(Change::HybridMux(false)),
             [0x53564544, 8, 0x90016, 0]
         );
-        assert_eq!(Change::HybridMux(true).request()[3], 1);
+        assert_eq!(request(Change::HybridMux(true))[3], 1);
     }
 }

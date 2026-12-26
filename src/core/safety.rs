@@ -288,6 +288,10 @@ fn power_channel(cap: &Capability) -> bool {
         )
 }
 
+pub(crate) const ROG_UNCONFIRMED: &str =
+    "Firmware support unconfirmed. This change may have no effect.";
+pub(crate) const ROG_EFFECTS: [&str; 3] = ["white_breathing", "spectrum_cycle", "wave"];
+
 /// A few documented ASUS commands have no matching getter. Never use a
 /// failed read of a normally readable control as a write-only fallback.
 pub fn asus_command(cap: &Capability) -> bool {
@@ -307,10 +311,26 @@ pub fn asus_command(cap: &Capability) -> bool {
     cap.id == format!("asus.{}", cap.kind)
         && match (cap.source.as_str(), cap.kind.as_str()) {
             ("ATKACPI", "battery_charge_limit") => !cap.device.is_empty(),
-            ("ATKACPI", "thermal_profile") => cap.device == "system",
-            ("HID", "keyboard_backlight" | "rgb_color") => cap.device == "keyboard",
+            ("ATKACPI" | "AsusAtkWmi_WMNB", "thermal_profile") => cap.device == "system",
+            ("HID", "keyboard_backlight" | "rgb_color" | "rgb_effect") => cap.device == "keyboard",
             _ => false,
         }
+}
+
+pub(crate) fn matches_change_preview(state: &Snapshot, change: &Change, row: &Value) -> bool {
+    let Ok(op) = prepare_set(state, change) else {
+        return false;
+    };
+    let cap = &op.capability;
+    row["status"] == "preview"
+        && row["kind"] == cap.kind
+        && row["device"] == cap.device
+        && row.get("previous") == Some(&cap.current)
+        && row["desired"] == op.desired()
+        && (!manual_only(&op) || row["manual_only"] == true)
+        && (!asus_command(cap)
+            || (row["command"] == true
+                && (cap.condition.is_empty() || row["confirmation"] == cap.condition)))
 }
 
 pub fn manual_only(op: &Operation) -> bool {
@@ -680,7 +700,9 @@ pub(crate) fn validate<'a>(
             }
         }
         Firmware(value) | Performance(value) | Effect(value) | FanCurve(value) => {
-            if !cap.choices.contains(value) {
+            if !cap.choices.contains(value)
+                || (command && cap.kind == "rgb_effect" && !ROG_EFFECTS.contains(&value.as_str()))
+            {
                 return Err(invalid());
             }
             if !state.simulated
@@ -753,6 +775,73 @@ mod tests {
             assert!(!firmware_value(source, "BootDeviceListF12Option", "Enable"));
         }
     }
+    #[test]
+    fn rog_commands_are_bound_to_their_interface_and_target() {
+        for (kind, device, source, valid, invalid) in [
+            (
+                "thermal_profile",
+                "system",
+                "AsusAtkWmi_WMNB",
+                json!("silent"),
+                json!("turbo"),
+            ),
+            ("keyboard_backlight", "keyboard", "HID", json!(3), json!(4)),
+            (
+                "rgb_color",
+                "keyboard",
+                "HID",
+                json!("#FFFFFF"),
+                json!("#XYZ"),
+            ),
+            (
+                "rgb_effect",
+                "keyboard",
+                "HID",
+                json!("wave"),
+                json!("custom"),
+            ),
+        ] {
+            let mut state = Snapshot::default();
+            state.capabilities.push(Capability {
+                id: format!("asus.{kind}"),
+                kind: kind.into(),
+                device: device.into(),
+                source: source.into(),
+                controller: "asus-sci".into(),
+                persistence: "command".into(),
+                status: Status::Available,
+                verified: true,
+                writable: true,
+                min: Some(0),
+                max: Some(4),
+                step: Some(1),
+                choices: ["silent", "turbo", "wave", "custom"]
+                    .map(str::to_owned)
+                    .into(),
+                ..Default::default()
+            });
+            let change = |value| Change {
+                kind: kind.into(),
+                device: Some(device.into()),
+                value,
+            };
+            let op = prepare(&state, &change(valid.clone())).unwrap();
+            assert!(manual_only(&op));
+            assert!(prepare(&state, &change(invalid)).is_err());
+            let cap = &mut state.capabilities[0];
+            cap.source = if source == "HID" {
+                "AsusAtkWmi_WMNB"
+            } else {
+                "HID"
+            }
+            .into();
+            assert!(!asus_command(cap));
+            cap.source = source.into();
+            cap.device = "motherboard".into();
+            assert!(!asus_command(cap));
+        }
+    }
+
     #[test]
     fn laptop_commands_are_bound_to_the_driver_and_board_range() {
         let mut state = Snapshot {
