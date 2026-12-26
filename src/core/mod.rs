@@ -13,6 +13,10 @@ pub struct Snapshot {
     /// Set only after an in-process, elevated Windows hardware probe.
     #[serde(skip)]
     pub desktop_controls: bool,
+    /// Client-side queries that missed their deadline. Absence from one of
+    /// these sources is not proof that a physical control has disappeared.
+    #[serde(skip)]
+    pub deferred: Vec<&'static str>,
     pub device: Device,
     pub motherboard: Board,
     pub cpu: Cpu,
@@ -189,6 +193,24 @@ pub struct Capability {
     pub restorable: bool,
     pub updated_at: u64,
 }
+
+impl Capability {
+    /// Only inventory information can outlive a failed hardware query.
+    pub(crate) fn unavailable(&self, reason: &str) -> Self {
+        Self {
+            id: self.id.clone(),
+            kind: self.kind.clone(),
+            controller: self.controller.clone(),
+            device: self.device.clone(),
+            source: self.source.clone(),
+            unit: self.unit.clone(),
+            status: Status::Unavailable,
+            condition: reason.into(),
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AutomationStatus {
@@ -197,6 +219,16 @@ pub struct AutomationStatus {
     pub active_rule: Option<String>,
     pub rules: Vec<String>,
     pub override_until: Option<u64>,
+    /// Use this revision from the start of a rule edit, not the last poll.
+    pub config_revision: u64,
+    pub config_error: Option<String>,
+    pub automatic_profiles: Vec<String>,
+    pub rule_details: Vec<RuleStatus>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct RuleStatus {
+    pub rule: policy::Rule,
+    pub error: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -227,17 +259,41 @@ pub enum Action {
     ProfileImport {
         toml: String,
     },
+    /// An interactive editor binds its draft to the configuration it opened.
+    ProfileSave {
+        previous: Option<String>,
+        toml: String,
+        revision: u64,
+    },
     ProfileDelete {
         name: String,
     },
     Automation {
         command: String,
     },
+    RuleSave {
+        previous: Option<String>,
+        rule: policy::Rule,
+        revision: u64,
+    },
+    RuleDelete {
+        name: String,
+        revision: u64,
+    },
     AlertTest,
     CurveShow {
         name: String,
     },
 }
+impl Action {
+    pub fn controls_hardware(&self) -> bool {
+        matches!(
+            self,
+            Self::Set { .. } | Self::FirmwareGraphics { .. } | Self::ProfileApply { .. }
+        )
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
@@ -265,21 +321,53 @@ impl Request {
         }
     }
 }
+/// A command can have been accepted without its effect being observable yet.
+/// The legacy success bit and process exit code still require verification.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Verified,
+    PendingReboot,
+    AcceptedWithoutReadback,
+    Blocked,
+    Uncertain,
+    Failed,
+}
+
+impl Outcome {
+    pub fn is_pending(self) -> bool {
+        matches!(self, Self::PendingReboot | Self::AcceptedWithoutReadback)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Response {
     pub schema_version: u32,
     pub success: bool,
     pub code: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<Outcome>,
     pub message: String,
     pub snapshot: Option<Snapshot>,
     pub data: Value,
 }
 impl Response {
+    pub fn outcome(&self) -> Outcome {
+        self.outcome.unwrap_or(match self.code {
+            0 => Outcome::Verified,
+            7 => Outcome::PendingReboot,
+            2 | 3 | 4 | 6 | 11 => Outcome::Blocked,
+            9 | 10 | 12 => Outcome::Uncertain,
+            _ => Outcome::Failed,
+        })
+    }
+
     pub fn new(code: u8, message: impl Into<String>) -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
             success: code == 0,
             code,
+            outcome: None,
             message: message.into(),
             snapshot: None,
             data: Value::Null,
@@ -301,6 +389,8 @@ impl Failure {
     }
 }
 pub trait Provider: Send {
+    /// Replace the settings used by the next probe without writing hardware.
+    fn set_cooling(&mut self, _: std::sync::Arc<policy::Cooling>) {}
     fn probe(&mut self) -> Result<Snapshot, Failure>;
     /// Opaque pack identity for validating a saved temporary charge operation.
     /// Never serialize this into a public snapshot or IPC response.
@@ -371,7 +461,9 @@ pub fn strix(state: &Snapshot) -> bool {
 }
 
 pub mod alerts;
+pub mod control;
 pub mod cooling;
+pub mod guidance;
 pub mod policy;
 pub mod profile;
 pub mod safety;

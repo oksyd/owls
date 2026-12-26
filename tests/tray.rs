@@ -228,7 +228,7 @@ fn copy_text(window: &str, expected: &str) -> String {
     })
 }
 
-fn share_specs(window: &str) {
+async fn share_specs(window: &str, outside: &str, item: &Proxy<'_>) {
     let tap = |x, y| click(window, x, y);
     tap(145, 24); // Device name opens Share specs.
     sleep(FRAME);
@@ -269,6 +269,24 @@ fn share_specs(window: &str) {
     tap(316, 119); // Hide BIOS
     tap(95, 247); // User-supplied A-die
     tap(180, 456);
+    // Looking up an annotation in another app must not reset the card.
+    xdo(&["windowfocus", outside]);
+    hidden();
+    activate(item, "680", "13").await;
+    assert_eq!(wait("sharing draft", compact), window);
+    xdo(&["windowfocus", window]);
+    let saved_path = wait("copy last PNG path", || {
+        let output = clipboard("UTF8_STRING");
+        if output.status.success()
+            && let Ok(text) = String::from_utf8(output.stdout)
+            && Path::new(&text).parent() == Some(folder.as_path())
+        {
+            return Some(text);
+        }
+        tap(303, 423);
+        None
+    });
+    assert!(tiny_skia::Pixmap::load_png(saved_path).unwrap() == copied);
     assert!(!copy_text(window, "A-die (User note)").contains("BIOS"));
     xdo(&["key", "Escape"]);
     sleep(FRAME);
@@ -408,13 +426,38 @@ async fn native_tray() {
         .build()
         .await
         .unwrap();
-    let app = Running::start(binary, &[]);
+    // Exercise the actual startup acknowledgement used by portable updates.
+    let ready = tempfile::NamedTempFile::new().unwrap();
+    let app = Running(
+        Command::new(binary)
+            .arg("ui")
+            .env("OWLS_UPDATE_CHILD", "1")
+            .stdout(ready.reopen().unwrap())
+            .spawn()
+            .unwrap(),
+    );
     let item = registered(&bus, &mut registrations).await;
+    let expected = format!("Owls ready {}", app.0.id());
+    wait("update acknowledgement", || {
+        fs::read_to_string(ready.path())
+            .ok()?
+            .lines()
+            .any(|line| line == expected)
+            .then_some(())
+    });
     let first = wait("tray panel", compact);
     position_hint(&first);
     xdo(&["windowfocus", &first]);
-    share_specs(&first);
+    share_specs(&first, &outside, &item).await;
     controls(binary, &first, &outside);
+
+    // Reopening the executable must reveal this very same hidden panel.
+    checked(run(binary, &["ui"]));
+    let reopened = wait("single-instance activation", compact);
+    assert_eq!(reopened, first);
+    assert!(registrations.try_recv().is_err());
+    xdo(&["windowfocus", &reopened, "windowfocus", &outside]);
+    hidden();
 
     let icons: Vec<(i32, i32, Vec<u8>)> = item.get_property("IconPixmap").await.unwrap();
     assert!(

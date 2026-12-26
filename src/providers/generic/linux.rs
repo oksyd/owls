@@ -1,4 +1,7 @@
-use super::{base, monitor, reading};
+use super::{
+    base, monitor, monitor_devices, reading,
+    source::{self, Source},
+};
 use crate::core::{Battery, Capability, Failure, Gpu, Provider, Snapshot, Status, StorageDevice};
 use crate::hal::{
     CpuTime,
@@ -11,52 +14,56 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     io::ErrorKind,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 pub struct Generic {
-    kernel: Linux,
+    kernel: Arc<Linux>,
     allow_writes: bool,
     previous: BTreeMap<String, CpuTime>,
     storage: Option<(Instant, Vec<StorageDevice>)>,
     distribution: Option<String>,
     gpu_names: BTreeMap<(String, String), String>,
+    platform: Source<Platform>,
+    panel: Source<Option<(Capability, Panel)>>,
+    cooling_config: Arc<crate::core::policy::Cooling>,
+    legacy: Arc<Legacy>,
+}
+
+// hwmon, platform profiles, charging and vendor controls may all reach the
+// same embedded controller. Keep them together and isolate the backlight.
+#[derive(Default)]
+struct Platform {
     controls: Vec<Control>,
-    panel: Option<(Capability, Panel)>,
     lenovo: Vec<lenovo::Control>,
     charging: Vec<charging::Control>,
     asus: Vec<asus::Control>,
     cooling: Vec<super::super::strix::Control>,
-    pub(super) cooling_config: crate::providers::strix::Settings,
-    legacy: Legacy,
 }
 
 impl Generic {
     #[cfg(test)]
     pub(crate) fn from_kernel(kernel: Linux, allow_writes: bool) -> Self {
         Self {
-            kernel,
-            legacy: Legacy::default(),
+            kernel: Arc::new(kernel),
+            legacy: Default::default(),
             ..Self::new(allow_writes)
         }
     }
 
     pub fn new(allow_writes: bool) -> Self {
         Self {
-            kernel: Linux::default(),
+            kernel: Default::default(),
             allow_writes,
             previous: BTreeMap::new(),
             storage: None,
             distribution: None,
             gpu_names: BTreeMap::new(),
-            controls: vec![],
-            panel: None,
-            lenovo: vec![],
-            charging: vec![],
-            asus: vec![],
-            cooling: Vec::new(),
+            platform: Default::default(),
+            panel: Default::default(),
             cooling_config: Default::default(),
-            legacy: Legacy::configured(),
+            legacy: Arc::new(Legacy::configured()),
         }
     }
 
@@ -133,10 +140,33 @@ impl Generic {
 }
 
 impl Provider for Generic {
+    fn set_cooling(&mut self, settings: Arc<crate::core::policy::Cooling>) {
+        self.cooling_config = settings;
+    }
+
     fn probe(&mut self) -> Result<Snapshot, Failure> {
         let mut state = base(self.kernel.identity(), self.kernel.memory());
         self.process_cpu(&mut state);
         self.process_graphics(&mut state);
+        let allow = self.allow_writes;
+        let kernel = self.kernel.clone();
+        let legacy = self.legacy.clone();
+        let cooling = self.cooling_config.clone();
+        let deadline = source::deadline();
+        let mut input = source::context(&state);
+        input.gpu.clone_from(&state.gpu);
+        let platform = self.platform.begin(input, move |platform, state| {
+            platform.publish(&kernel, state, allow, &legacy, &cooling);
+        });
+        let panel = (state.device.kind == "laptop").then(|| {
+            let kernel = self.kernel.clone();
+            self.panel
+                .begin(source::context(&state), move |live, state| {
+                    publish_panel(live, &kernel, state, allow);
+                })
+        });
+        // CPU and memory readings from procfs remain independently valid.
+        monitor(&mut state, "linux");
         if self
             .storage
             .as_ref()
@@ -151,88 +181,23 @@ impl Provider for Generic {
         if let Some(os) = &self.distribution {
             state.device.os.clone_from(os);
         }
-        let is_strix = crate::core::strix(&state);
-        let mut legacy = None;
-        for chip in self
-            .kernel
-            .monitors(is_strix, &self.legacy, state.timestamp)
-        {
-            if chip.legacy_wmi {
-                legacy = Some((chip.id.clone(), chip.timestamp));
-            }
-            hardware_monitor(&mut state, chip);
-        }
-        let (ac, packs) = self.kernel.power();
-        state.ac_connected = ac;
-        for supply in packs {
-            battery(&mut state, supply);
-        }
-        self.controls = self.kernel.controls();
-        for control in &self.controls {
-            let capability = setting(control, self.allow_writes, state.timestamp);
-            state.controllers.push(capability.controller.clone());
-            state.capabilities.push(capability);
-        }
-        self.panel = None;
-        if state.device.kind == "laptop"
-            && let Some(panel) = Panel::probe(&self.kernel)
-        {
-            let writable = self.allow_writes && panel.writable;
-            let cap = Capability {
-                id: format!("{}.display_brightness", panel.name),
-                kind: "display_brightness".into(),
-                device: "internal".into(),
-                source: "backlight".into(),
-                controller: panel.name.clone(),
-                current: json!(panel.current()),
-                choices: panel.choices(),
-                unit: "%".into(),
-                writable,
-                restorable: false,
-                readable: true,
-                verified: true,
-                status: if writable {
-                    Status::Available
-                } else {
-                    Status::ReadOnly
-                },
-                updated_at: state.timestamp,
-                ..Default::default()
-            };
-            if writable {
-                self.panel = Some((cap.clone(), panel));
-            }
-            state.capabilities.push(cap);
-        }
-        self.lenovo = lenovo::probe(&self.kernel, &mut state, self.allow_writes);
-        self.charging = charging::probe(&self.kernel, &mut state, self.allow_writes);
-        self.asus = asus::probe(&self.kernel, &mut state, self.allow_writes);
-        self.cooling = crate::providers::strix::probe(
-            &self.kernel,
-            &mut state,
-            self.allow_writes,
-            &self.cooling_config,
-        );
-        monitor(&mut state, "linux");
-        if let Some((source, timestamp)) = legacy {
-            for cap in state.capabilities.iter_mut().filter(|c| c.source == source) {
-                cap.condition = if timestamp == 0 {
-                    "Legacy ASUS WMI polling can stop fans. Numeric reads are disabled"
-                } else {
-                    "Single ASUS WMI sample. Polling can stop fans. Check the sample timestamp"
-                }
-                .into();
-            }
+        platform.finish(&mut state, deadline);
+        if let Some(panel) = panel {
+            panel.finish(&mut state, deadline);
         }
         Ok(state)
     }
 
     fn battery_identity(&mut self, cap: &Capability) -> Result<String, Failure> {
-        self.charging
-            .iter()
-            .find(|control| control.capability == *cap)
-            .ok_or_else(|| Failure::new(6, "Battery channel changed"))?
-            .identity(&self.kernel)
+        let kernel = self.kernel.clone();
+        self.platform.control(cap, move |platform, cap| {
+            platform
+                .charging
+                .iter()
+                .find(|control| control.capability == *cap)
+                .ok_or_else(|| Failure::new(6, "Battery channel changed"))?
+                .identity(&kernel)
+        })
     }
 
     fn begin_full(&mut self, cap: &Capability, value: &Value) -> Result<(), Failure> {
@@ -244,46 +209,25 @@ impl Provider for Generic {
         if !valid {
             return Err(Failure::new(2, "Invalid temporary charge target"));
         }
-        if self.kernel.power().0 != Some(true) {
-            return Err(Failure::new(
-                6,
-                "Connect AC power before starting temporary charging",
-            ));
-        }
-        self.write(cap, value)
+        self.change(cap, value, true)
     }
 
     fn check_gpu(&mut self, cap: &Capability, value: &Value) -> Result<(), Failure> {
         if !self.allow_writes {
             return Err(Failure::new(4, "Hardware writes disabled"));
         }
-        if let Some(control) = self
-            .lenovo
-            .iter()
-            .find(|c| c.capability == *cap && cap.kind == "gpu_switch")
-        {
-            return control.check_gpu(&self.kernel, value);
-        }
-        self.asus
-            .iter()
-            .find(|c| c.capability == *cap && cap.kind == "gpu_switch")
-            .ok_or_else(|| Failure::new(6, "Stale or unverified GPU control"))?
-            .check_gpu(&self.kernel, value)
+        let kernel = self.kernel.clone();
+        let value = value.clone();
+        self.platform.control(cap, move |platform, cap| {
+            platform.graphics(&kernel, cap, Some(&value))
+        })
     }
 
     fn verify_gpu_route(&mut self, cap: &Capability) -> Result<(), Failure> {
-        if let Some(control) = self
-            .lenovo
-            .iter()
-            .find(|c| c.capability == *cap && cap.kind == "gpu_switch")
-        {
-            return control.verify_gpu_route(&self.kernel);
-        }
-        self.asus
-            .iter()
-            .find(|c| c.capability == *cap && cap.kind == "gpu_switch")
-            .ok_or_else(|| Failure::new(12, "Stale or unverified GPU control"))?
-            .verify_gpu_route(&self.kernel)
+        let kernel = self.kernel.clone();
+        self.platform.control(cap, move |platform, cap| {
+            platform.graphics(&kernel, cap, None)
+        })
     }
 
     fn gpu_processes(&mut self) -> Result<Value, Failure> {
@@ -302,6 +246,12 @@ impl Provider for Generic {
     }
 
     fn write(&mut self, cap: &Capability, value: &Value) -> Result<(), Failure> {
+        self.change(cap, value, false)
+    }
+}
+
+impl Generic {
+    fn change(&mut self, cap: &Capability, value: &Value, full: bool) -> Result<(), Failure> {
         if !self.allow_writes {
             return Err(Failure::new(4, "Hardware writes disabled"));
         }
@@ -312,44 +262,174 @@ impl Provider for Generic {
         {
             return Err(Failure::new(4, "Control is not writable"));
         }
+        let kernel = self.kernel.clone();
         if cap.kind == "display_brightness" {
-            let (_, panel) = self
-                .panel
-                .take()
-                .filter(|(c, _)| c == cap)
-                .ok_or_else(|| Failure::new(6, "Panel configuration changed"))?;
             let target = value
                 .as_u64()
                 .and_then(|n| u32::try_from(n).ok())
                 .ok_or_else(|| Failure::new(2, "Invalid brightness"))?;
-            return panel.set(&self.kernel, target).map_err(|e| match e.kind() {
-                ErrorKind::WouldBlock => {
-                    Failure::new(6, "Monitor or brightness changed. Preview again")
-                }
-                ErrorKind::PermissionDenied => Failure::new(4, "Backlight access denied"),
-                ErrorKind::InvalidInput => Failure::new(2, "Unsupported brightness"),
-                ErrorKind::InvalidData => Failure::new(12, "Cannot verify the new brightness"),
-                _ => Failure::new(8, "Backlight driver rejected the setting"),
+            return self.panel.control(cap, move |live, cap| {
+                let (_, panel) = live
+                    .take()
+                    .filter(|(c, _)| c == cap)
+                    .ok_or_else(|| Failure::new(6, "Panel configuration changed"))?;
+                panel.set(&kernel, target).map_err(|e| match e.kind() {
+                    ErrorKind::WouldBlock => {
+                        Failure::new(6, "Monitor or brightness changed. Preview again")
+                    }
+                    ErrorKind::PermissionDenied => Failure::new(4, "Backlight access denied"),
+                    ErrorKind::InvalidInput => Failure::new(2, "Unsupported brightness"),
+                    ErrorKind::InvalidData => Failure::new(12, "Cannot verify the new brightness"),
+                    _ => Failure::new(8, "Backlight driver rejected the setting"),
+                })
             });
         }
+        let value = value.clone();
+        self.platform.control(cap, move |platform, cap| {
+            if full && kernel.power().0 != Some(true) {
+                return Err(Failure::new(
+                    6,
+                    "Connect AC power before starting temporary charging",
+                ));
+            }
+            platform.write(&kernel, cap, &value)
+        })
+    }
+}
+
+fn publish_panel(
+    live: &mut Option<(Capability, Panel)>,
+    kernel: &Linux,
+    state: &mut Snapshot,
+    allow: bool,
+) {
+    *live = None;
+    if let Some(panel) = Panel::probe(kernel) {
+        let writable = allow && panel.writable;
+        let cap = Capability {
+            id: format!("{}.display_brightness", panel.name),
+            kind: "display_brightness".into(),
+            device: "internal".into(),
+            source: "backlight".into(),
+            controller: panel.name.clone(),
+            current: json!(panel.current()),
+            choices: panel.choices(),
+            unit: "%".into(),
+            writable,
+            restorable: false,
+            readable: true,
+            verified: true,
+            status: if writable {
+                Status::Available
+            } else {
+                Status::ReadOnly
+            },
+            updated_at: state.timestamp,
+            ..Default::default()
+        };
+        if writable {
+            *live = Some((cap.clone(), panel));
+        }
+        state.capabilities.push(cap);
+    }
+}
+
+impl Platform {
+    fn publish(
+        &mut self,
+        kernel: &Linux,
+        state: &mut Snapshot,
+        allow: bool,
+        guard: &Legacy,
+        settings: &crate::core::policy::Cooling,
+    ) {
+        let is_strix = crate::core::strix(state);
+        let mut legacy = None;
+        for chip in kernel.monitors(is_strix, guard, state.timestamp) {
+            if chip.legacy_wmi {
+                legacy = Some((chip.id.clone(), chip.timestamp));
+            }
+            hardware_monitor(state, chip);
+        }
+        let (ac, packs) = kernel.power();
+        state.ac_connected = ac;
+        for supply in packs {
+            battery(state, supply);
+        }
+        self.controls = kernel.controls();
+        for control in &self.controls {
+            let capability = setting(control, allow, state.timestamp);
+            state.controllers.push(capability.controller.clone());
+            state.capabilities.push(capability);
+        }
+        self.lenovo = lenovo::probe(kernel, state, allow);
+        self.charging = charging::probe(kernel, state, allow);
+        self.asus = asus::probe(kernel, state, allow);
+        self.cooling = crate::providers::strix::probe(kernel, state, allow, settings);
+        monitor_devices(state, "linux");
+        if let Some((source, timestamp)) = legacy {
+            for cap in state.capabilities.iter_mut().filter(|c| c.source == source) {
+                cap.condition = if timestamp == 0 {
+                    "Legacy ASUS WMI polling can stop fans. Numeric reads are disabled"
+                } else {
+                    "Single ASUS WMI sample. Polling can stop fans. Check the sample timestamp"
+                }
+                .into();
+            }
+        }
+    }
+
+    fn graphics(
+        &self,
+        kernel: &Linux,
+        cap: &Capability,
+        target: Option<&Value>,
+    ) -> Result<(), Failure> {
+        if let Some(control) = self
+            .lenovo
+            .iter()
+            .find(|c| c.capability == *cap && cap.kind == "gpu_switch")
+        {
+            return match target {
+                Some(value) => control.check_gpu(kernel, value),
+                None => control.verify_gpu_route(kernel),
+            };
+        }
+        let control = self
+            .asus
+            .iter()
+            .find(|c| c.capability == *cap && cap.kind == "gpu_switch")
+            .ok_or_else(|| {
+                Failure::new(
+                    if target.is_some() { 6 } else { 12 },
+                    "Stale or unverified GPU control",
+                )
+            })?;
+        match target {
+            Some(value) => control.check_gpu(kernel, value),
+            None => control.verify_gpu_route(kernel),
+        }
+    }
+
+    fn write(&self, kernel: &Linux, cap: &Capability, value: &Value) -> Result<(), Failure> {
         if let Some(control) = self.lenovo.iter().find(|c| c.capability == *cap) {
-            return control.write(&self.kernel, value);
+            return control.write(kernel, value);
         }
         if let Some(control) = self.charging.iter().find(|c| c.capability == *cap) {
-            return control.write(&self.kernel, value);
+            return control.write(kernel, value);
         }
         if let Some(control) = self.asus.iter().find(|c| c.capability == *cap) {
-            return control.write(&self.kernel, value);
+            return control.write(kernel, value);
         }
         if let Some(control) = self.cooling.iter().find(|c| c.capability == *cap) {
-            return control.write(&self.kernel, value);
+            return control.write(kernel, value);
         }
         // Resolve a trusted channel from the preceding probe. Do not trust
         // paths, limits, or permissions specified by the caller.
         let control = self
             .controls
             .iter()
-            .find(|c| setting(c, self.allow_writes, cap.updated_at) == *cap)
+            .find(|c| setting(c, true, cap.updated_at) == *cap)
             .ok_or_else(|| Failure::new(6, "Stale or unknown control"))?;
         let target = match control.channel {
             Channel::Profile => value.as_str().map(str::to_owned),
@@ -359,7 +439,7 @@ impl Provider for Generic {
             _ => value.as_u64().map(|n| n.to_string()),
         }
         .ok_or_else(|| Failure::new(2, "Invalid value type"))?;
-        self.kernel
+        kernel
             .apply(control, &target)
             .map_err(|err| match err.kind() {
                 ErrorKind::PermissionDenied => Failure::new(4, "Kernel rejected control"),

@@ -1,7 +1,7 @@
 //! Named STRIX headers only. Hardware always runs its original Smart Fan IV
 //! temperature loop. A boost can raise the duty floor but cannot turn it off.
 use crate::{
-    core::{Capability, Failure, Snapshot, Status, cooling::Curve, policy::StrixPump},
+    core::{Capability, Failure, Snapshot, Status, policy::Cooling},
     hal::journal,
     hal::linux::{
         Linux,
@@ -11,13 +11,6 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fs, io, path::PathBuf};
-
-#[derive(Default)]
-pub(crate) struct Settings {
-    pub path: Option<PathBuf>,
-    pub curves: Vec<Curve>,
-    pub pump: Option<StrixPump>,
-}
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -148,7 +141,7 @@ pub(crate) fn probe(
     kernel: &Linux,
     s: &mut Snapshot,
     enabled: bool,
-    settings: &Settings,
+    settings: &Cooling,
 ) -> Vec<Control> {
     if !crate::core::strix(s) {
         return vec![];
@@ -398,8 +391,9 @@ points=[[30.0,25.0],[55.0,80.0],[75.0,100.0]]"#,
             .unwrap()
         }
         fn provider(&self, config: &Config) -> Generic {
-            Generic::from_kernel(Linux::from_root(self.root()), true)
-                .with_cooling(Some(&self.path()), Some(config))
+            let mut provider = Generic::from_kernel(Linux::from_root(self.root()), true);
+            provider.set_cooling(config.cooling(Some(&self.path())));
+            provider
         }
         fn channel(&self, device: &str) -> Capability {
             self.provider(&self.config())
@@ -509,6 +503,54 @@ points=[[30.0,25.0],[55.0,80.0],[75.0,100.0]]"#,
                 chassis.len() + 2
             );
         }
+    }
+
+    #[test]
+    fn live_reload_revokes_pump_consent_and_replaces_curves_before_commit() {
+        use crate::daemon::Engine;
+        let board = Board::new();
+        let path = board.path();
+        let provider = Generic::from_kernel(Linux::from_root(board.root()), true);
+        let mut engine = Engine::from_file(Box::new(provider), Some(path.clone()));
+        let mut request = Request::new(Action::Set {
+            change: Change {
+                device: Some("aio-pump".into()),
+                kind: "pump_mode".into(),
+                value: json!("boost"),
+            },
+        });
+        request.dry_run = true;
+        assert!(!engine.handle(request.clone()).success);
+        fs::write(&path, toml::to_string(&board.config()).unwrap()).unwrap();
+        let preview = engine.handle(request.clone());
+        assert!(preview.success, "{}", preview.message);
+        let state = preview.snapshot.unwrap();
+        assert!(
+            state
+                .capabilities
+                .iter()
+                .any(|c| c.kind == "fan_curve" && c.choices.iter().any(|name| name == "render"))
+        );
+        request.expected_revision = Some(state.revision);
+        request.confirmed = true;
+        request.dry_run = false;
+        fs::write(&path, "version=1").unwrap();
+        let stale = engine.handle(request);
+        assert_eq!(stale.code, 6);
+        let state = stale.snapshot.unwrap();
+        assert!(
+            state
+                .capabilities
+                .iter()
+                .any(|c| c.kind == "pump_mode" && !c.writable)
+        );
+        assert!(
+            !state
+                .capabilities
+                .iter()
+                .any(|c| c.choices.iter().any(|name| name == "render"))
+        );
+        assert_eq!(board.get("pwm5_auto_point1_pwm"), 70);
     }
 
     #[test]

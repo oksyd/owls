@@ -370,6 +370,69 @@ mod tests {
     }
 
     #[test]
+    fn help_and_completion_share_operands_commands_and_choices() {
+        for chinese in [false, true] {
+            assert!(usage::help("battery", chinese).contains("threshold <START> <END>"));
+            assert!(usage::help("profile", chinese).contains("export --output <FILE> <NAME>"));
+            assert!(usage::help("fan", chinese).contains("curve <COMMAND>"));
+            assert!(usage::help("gpu", chinese).contains("owls gpu eco --dry-run"));
+        }
+        let options = complete(["system", "thermal"].into_iter().map(Into::into));
+        for mode in ["silent", "balanced", "turbo"] {
+            assert!(options.iter().any(|name| name == mode));
+            assert!(usage::help("system thermal", true).contains(mode));
+        }
+    }
+
+    #[test]
+    fn errors_are_local_to_the_failed_command_and_do_not_rewrite_input() {
+        for (args, usage, hint) in [
+            (
+                "owls input trackpoint",
+                "input trackpoint",
+                "press-to-select",
+            ),
+            ("owls fan curve aply", "fan curve", "apply"),
+            ("owls cpu boost", "cpu boost", "status, enable, disable"),
+            ("owls battery threshold 80", "battery threshold", "<END>"),
+            (
+                "owls display brightness 105",
+                "display brightness",
+                "<PERCENT>",
+            ),
+            ("owls gpu eco --timeout 0", "gpu eco", "--timeout"),
+            (
+                "owls profile export conf",
+                "profile export",
+                "--output <FILE>",
+            ),
+        ] {
+            for chinese in [false, true] {
+                let error = Cli::try_parse_from(args.split_whitespace())
+                    .err()
+                    .unwrap()
+                    .render(chinese)
+                    .unwrap_err();
+                assert!(error.contains(&format!("owls {usage} --help")), "{error}");
+                assert!(
+                    error.contains(hint) && !error.contains("owls --help"),
+                    "{error}"
+                );
+            }
+        }
+        assert_eq!(usage::suggestion("", "gup"), Some("gpu"));
+        assert_eq!(usage::suggestion("gpu", "optimzed"), Some("optimized"));
+        assert_eq!(usage::suggestion("cpu", "limi"), Some("limit"));
+        assert_eq!(usage::suggestion("gpu", "限功耗"), None);
+        let error = Cli::try_parse_from(["owls", "gpu", "ec\x1b[0m"])
+            .err()
+            .unwrap()
+            .render(false)
+            .unwrap_err();
+        assert!(!error.contains('\x1b'));
+    }
+
+    #[test]
     fn invalid_arguments_keep_their_original_values_in_both_languages() {
         for (args, en, zh) in [
             ("owls bad", "Unknown command 'bad'", "未知命令“bad”"),
@@ -380,19 +443,15 @@ mod tests {
             ),
             (
                 "owls --timeout 301",
-                "Expected an integer from 1 to 300, got '301'",
-                "请输入 1 到 300 之间的整数，当前输入为“301”",
+                "Expected an integer from 1 to 300 for --timeout, got '301'",
+                "请为 --timeout 输入 1 到 300 之间的整数，当前输入为“301”",
             ),
             (
                 "owls --device",
                 "Missing value for --device",
                 "选项 --device 缺少参数值",
             ),
-            (
-                "owls battery limit",
-                "Usage: owls battery limit <END>",
-                "用法：owls battery limit <END>",
-            ),
+            ("owls battery limit", "Missing <END>", "缺少参数 <END>"),
         ] {
             for (chinese, expected) in [(false, en), (true, zh)] {
                 let error = Cli::try_parse_from(args.split_whitespace())
@@ -400,7 +459,7 @@ mod tests {
                     .unwrap()
                     .render(chinese)
                     .unwrap_err();
-                assert_eq!(error, expected, "{args}");
+                assert_eq!(error.lines().next(), Some(expected), "{args}");
             }
         }
     }

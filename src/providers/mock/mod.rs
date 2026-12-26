@@ -512,16 +512,6 @@ impl Mock {
         })
     }
 
-    pub fn add_curves(&mut self, curves: &[Curve]) {
-        for c in &mut self.state.capabilities {
-            if c.kind == "fan_curve" && c.writable {
-                c.choices
-                    .extend(curves.iter().map(|curve| curve.name.clone()));
-            }
-        }
-        self.curves.extend_from_slice(curves);
-    }
-
     fn sync_batteries(&mut self, now: u64) {
         for b in &mut self.state.batteries {
             if let Some(&(saved, expires)) = self.full.get(&b.id)
@@ -554,6 +544,18 @@ impl Mock {
 }
 
 impl Provider for Mock {
+    fn set_cooling(&mut self, settings: std::sync::Arc<crate::core::policy::Cooling>) {
+        for cap in &mut self.state.capabilities {
+            if cap.kind == "fan_curve" && cap.writable {
+                cap.choices
+                    .retain(|name| !self.curves.iter().any(|curve| &curve.name == name));
+                cap.choices
+                    .extend(settings.curves.iter().map(|curve| curve.name.clone()));
+            }
+        }
+        self.curves.clone_from(&settings.curves);
+    }
+
     fn gpu_processes(&mut self) -> Result<Value, Failure> {
         Ok(if self.scenario == "gpu-busy" {
             json!([{"device": "dgpu", "pid": 1248, "name": "mock-game"}])
@@ -751,7 +753,7 @@ mod tests {
                 },
             )
             .unwrap();
-            m.write(&op.capability, &op.desired).unwrap();
+            m.write(&op.capability, &op.desired()).unwrap();
         }
         m.state.batteries[1].end = Some(90);
         m.sync_batteries(u64::MAX);

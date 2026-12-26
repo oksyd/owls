@@ -1,0 +1,352 @@
+import { ComboBox, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
+import { Words, Theme, Label, Caption, Button, LevelRail } from "components.slint";
+import { ColorEditor, RgbCodec } from "lighting.slint";
+
+// The flyout owns these values across editor, review and temporary dismissal.
+// A draft contains no authorization to write hardware.
+export struct EditFields {
+    value: string, upper: string, selection: int, initial: int, initial-color: color, event: int,
+    threshold: string, restore: string, delay: string, cooldown: string,
+    cpu-threshold: string, cpu-restore: string, disabled: bool, unavailable-profile: bool,
+}
+
+export component Field inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <string> key;
+    in property <InputType> kind: InputType.number;
+    in property <bool> enabled;
+    in property <int> autofocus;
+    callback edit(string);
+    spacing: 4px;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    Caption { text: root.label; }
+    input := LineEdit {
+        accessible-id: root.key;
+        accessible-label: root.label;
+        min-width: 0px;
+        enabled: root.enabled;
+        input-type: root.kind;
+        text: root.value;
+        edited(text) => { root.edit(text); }
+    }
+    init => { if root.autofocus > 0 { input.focus(); } }
+    changed autofocus => { if root.autofocus > 0 { input.focus(); } }
+}
+
+component EditorButton inherits Button {
+    height: 37px;
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+}
+
+export component LevelPicker inherits VerticalLayout {
+    in property <string> label;
+    in property <[string]> levels;
+    in property <int> initial;
+    in property <int> selection;
+    in property <int> autofocus;
+    in property <bool> enabled;
+    in property <string> previous;
+    in property <bool> reviewing;
+    callback choose(int);
+    callback settle(int, bool);
+    out property <bool> rail-focused: rail.has-key-focus;
+    function pick(index: int, settled: bool) {
+        if root.reviewing { root.settle(index, settled); }
+        else { root.choose(index); }
+    }
+    callback preview();
+    spacing: 4px;
+    private property <string> reading: selection < 0 || selection >= levels.length ? Words.title("select_level") : levels[selection];
+    private property <bool> changed-value: selection >= 0 && initial != selection;
+    HorizontalLayout {
+        spacing: 6px;
+        cross-axis-alignment: center;
+        decrease := Button {
+            accessible-id: root.reviewing ? "review-level-down" : "level-down";
+            hint: @tr("Decrease by one step");
+            label: "−";
+            width: 38px; height: 34px;
+            enabled: root.enabled && root.selection > 0;
+            clicked => { root.pick(root.selection - 1, true); }
+        }
+        Label {
+            text: root.reviewing ? root.previous + "  →  " + root.reading : root.changed-value && root.initial >= 0 ? root.levels[root.initial] + "  →  " + root.reading : root.reading;
+            color: root.changed-value ? Theme.focus : Theme.text;
+            font-size: root.selection < 0 ? 13px : 18px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            horizontal-stretch: 1;
+        }
+        increase := Button {
+            accessible-id: root.reviewing ? "review-level-up" : "level-up";
+            hint: @tr("Increase by one step");
+            label: "+";
+            width: 38px; height: 34px;
+            enabled: root.enabled && root.selection < root.levels.length - 1;
+            clicked => { root.pick(root.selection + 1, true); }
+        }
+    }
+    rail := LevelRail {
+        accessible-id: root.reviewing ? "review-level-picker" : "level-picker";
+        accessible-label: root.label + " · " + root.reading;
+        count: root.levels.length;
+        position: root.selection;
+        enabled: root.enabled && self.count > 0;
+        adjust(index) => { root.pick(index, !self.dragging); }
+        released => { if root.reviewing { root.settle(root.selection, true); } }
+        accept-level => { if root.changed-value { root.preview(); } }
+        abandon => { root.pick(root.initial, true); }
+    }
+    HorizontalLayout {
+        Caption { text: root.levels.length > 0 ? root.levels[0] : ""; }
+        Caption { text: root.levels.length > 0 ? root.levels[root.levels.length - 1] : ""; horizontal-alignment: right; }
+    }
+    init => { if !root.reviewing { rail.focus(); } }
+    // Start on the keyboard-adjustable rail. When Tab wraps from the footer,
+    // visit the step buttons as well.
+    changed autofocus => {
+        if root.reviewing { rail.focus(); }
+        else if root.autofocus > 1 && decrease.enabled { decrease.focus(); }
+        else if root.autofocus > 1 && increase.enabled { increase.focus(); }
+        else { rail.focus(); }
+    }
+}
+
+export component Editor inherits FocusScope {
+    in property <string> name;
+    in property <string> error;
+    in property <string> prompt;
+    in property <bool> busy;
+    in property <bool> online;
+    in property <bool> can-start;
+    in property <[string]> options;
+    in-out property <EditFields> fields;
+    callback next();
+    callback retry();
+    callback cancel();
+    private property <bool> rule: name == "rule";
+    private property <bool> color: name == "rgb_color";
+    private property <bool> pair: name == "battery_charge_threshold";
+    private property <bool> importing: name == "import";
+    private property <bool> discrete: !rule && options.length > 0;
+    private property <bool> blocked-rule: rule && !fields.disabled && fields.unavailable-profile
+        && fields.selection == options.length - 1;
+    private property <color> tone: color ? RgbCodec.decode(fields.value) : transparent;
+    private property <bool> can-preview: online && !busy && !blocked-rule
+        && (!color || (tone.alpha > 0 && tone != fields.initial-color))
+        && (!discrete || (fields.selection >= 0 && fields.selection != fields.initial));
+    // Limit tab traversal to the sheet. Shift-Tab on the first input reaches
+    // this scope before the controls behind the sheet.
+    private property <int> autofocus: 1;
+    changed has-focus => {
+        if self.has-focus {
+            if preview.enabled { preview.focus(); } else { cancel-button.focus(); }
+        }
+    }
+    capture-key-pressed(event) => {
+        if event.text == Key.Tab && !event.modifiers.shift
+                && (preview.focused || (!preview.enabled && cancel-button.focused)) {
+            root.autofocus += 1;
+            return accept;
+        }
+        return reject;
+    }
+    VerticalLayout {
+        padding: root.height < 250px ? 10px : 18px;
+        spacing: root.height < 250px ? 5px : 10px;
+        HorizontalLayout {
+            height: root.rule ? 33px : 26px;
+            spacing: 5px;
+            cross-axis-alignment: center;
+            Label {
+                text: root.rule ? root.prompt : Words.title(root.name);
+                font-weight: 650;
+                font-size: 17px;
+                horizontal-stretch: 1;
+            }
+            if root.rule: HorizontalLayout {
+                width: min(177px,root.width * 0.5);
+                spacing: 5px;
+                for disabled in [false, true]: Button {
+                    accessible-id: disabled ? "rule-disabled" : "rule-enabled";
+                    label: Words.title(disabled ? "disabled" : "enabled");
+                    segment: true;
+                    selected: root.fields.disabled == disabled;
+                    accessible-checkable: true;
+                    accessible-checked: self.selected;
+                    horizontal-stretch: 1;
+                    enabled: !root.busy;
+                    clicked => { root.fields.disabled = disabled; }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.border; }
+        editor := ScrollView {
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            content-height: form.preferred-height;
+            form := VerticalLayout {
+                width: editor.visible-width;
+                padding-right: 7px;
+                spacing: 9px;
+                if !root.rule && root.prompt != "": Caption {
+                    text: root.prompt;
+                    wrap: word-wrap;
+                }
+                if root.discrete: LevelPicker {
+                    label: Words.title(root.name);
+                    levels: root.options;
+                    selection: root.fields.selection;
+                    initial: root.fields.initial;
+                    autofocus: root.autofocus;
+                    enabled: !root.busy;
+                    choose(level) => { root.fields.selection = level; }
+                    preview => { if root.can-preview { root.next(); } }
+                }
+                if root.importing: TextEdit {
+                    accessible-id: "profile-source";
+                    accessible-label: @tr("Paste the TOML of a new profile.");
+                    placeholder-text: @tr("Paste the TOML of a new profile.");
+                    height: max(110px, editor.visible-height - 68px);
+                    text: root.fields.value;
+                    enabled: !root.busy;
+                    edited(value) => { root.fields.value = value; }
+                    init => { self.focus(); }
+                    private property <int> activate: root.autofocus;
+                    changed activate => { self.focus(); }
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+                if root.pair: HorizontalLayout {
+                    spacing: 12px;
+                    Field {
+                        label: @tr("Start below (%)"); key: "charge-start";
+                        value: root.fields.value;
+                        autofocus: root.autofocus; enabled: !root.busy;
+                        edit(value) => { root.fields.value = value; }
+                    }
+                    Field {
+                        label: @tr("Stop at (%)"); key: "charge-stop";
+                        value: root.fields.upper;
+                        enabled: !root.busy;
+                        edit(value) => { root.fields.upper = value; }
+                    }
+                }
+                if root.color: ColorEditor {
+                    value <=> root.fields.value;
+                    enabled: !root.busy;
+                    autofocus: root.autofocus;
+                    preview => { if root.can-preview { root.next(); } }
+                }
+                if !root.importing && !root.rule && !root.pair && !root.discrete && !root.color: Field {
+                    label: @tr("Enter a whole number.");
+                    key: "control-value"; value: root.fields.value;
+                    enabled: !root.busy; autofocus: root.autofocus;
+                    edit(value) => { root.fields.value = value; }
+                }
+                if root.rule: Field {
+                    key: "rule-name"; label: @tr("Rule name"); kind: InputType.text;
+                    value: root.fields.value;
+                    autofocus: root.autofocus; enabled: !root.busy;
+                    edit(value) => { root.fields.value = value; }
+                }
+                if root.blocked-rule: Caption {
+                    text: Words.title("rule_profile_unavailable");
+                    color: Theme.warning;
+                    wrap: word-wrap;
+                }
+                if root.rule: VerticalLayout {
+                    spacing: 4px;
+                    Caption { text: @tr("When"); }
+                    ComboBox {
+                        accessible-id: "rule-trigger";
+                        accessible-label: @tr("When");
+                        enabled: !root.busy;
+                        model: [@tr("Plugged in"), @tr("On battery"), @tr("Battery below"), @tr("CPU temperature above")];
+                        current-index: root.fields.event;
+                        selected(_) => { root.fields.event = self.current-index; }
+                    }
+                }
+                if root.rule && root.fields.event >= 2: HorizontalLayout {
+                    spacing: 10px;
+                    Field {
+                        label: root.fields.event == 2 ? @tr("Below (%)") : @tr("Above (°C)");
+                        key: "rule-threshold";
+                        value: root.fields.event == 2 ? root.fields.threshold : root.fields.cpu-threshold;
+                        kind: InputType.decimal; enabled: !root.busy;
+                        edit(value) => {
+                            if root.fields.event == 2 { root.fields.threshold = value; }
+                            else { root.fields.cpu-threshold = value; }
+                        }
+                    }
+                    Field {
+                        label: root.fields.event == 2 ? @tr("Reset at (%)") : @tr("Reset at (°C)");
+                        key: "rule-reset";
+                        value: root.fields.event == 2 ? root.fields.restore : root.fields.cpu-restore;
+                        kind: InputType.decimal; enabled: !root.busy;
+                        edit(value) => {
+                            if root.fields.event == 2 { root.fields.restore = value; }
+                            else { root.fields.cpu-restore = value; }
+                        }
+                    }
+                }
+                if root.rule: VerticalLayout {
+                    spacing: 4px;
+                    Caption { text: @tr("Apply profile"); }
+                    ComboBox {
+                        accessible-id: "editor-choice";
+                        accessible-label: @tr("Apply profile");
+                        enabled: !root.busy;
+                        min-width: 0px;
+                        model: root.options;
+                        current-index: root.fields.selection;
+                        selected(_) => { root.fields.selection = self.current-index; }
+                    }
+                }
+                if root.rule: HorizontalLayout {
+                    spacing: 10px;
+                    Field {
+                        label: @tr("Hold for (s)"); key: "rule-duration";
+                        value: root.fields.delay;
+                        kind: InputType.decimal; enabled: !root.busy;
+                        edit(value) => { root.fields.delay = value; }
+                    }
+                    Field {
+                        label: @tr("Cooldown (s)"); key: "rule-cooldown";
+                        value: root.fields.cooldown;
+                        kind: InputType.decimal; enabled: !root.busy;
+                        edit(value) => { root.fields.cooldown = value; }
+                    }
+                }
+                if root.rule && root.error == "": Caption {
+                    text: @tr("Leave timing fields blank to use the defaults.");
+                    wrap: word-wrap;
+                }
+            }
+        }
+        if root.error != "" || !root.online: Label {
+            text: root.error != "" ? Words.title(root.error) : @tr("Reconnect to preview this draft.");
+            color: Theme.error;
+            wrap: word-wrap;
+            max-lines: 3;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            cancel-button := EditorButton {
+                label: @tr("Cancel"); enabled: !root.busy;
+                clicked => { root.cancel(); }
+            }
+            preview := EditorButton {
+                accessible-id: "editor-preview";
+                label: root.busy ? @tr("Waiting…") : root.can-start ? Words.title("start_service") : !root.online ? @tr("Retry") : @tr("Preview");
+                enabled: !root.busy && (!root.online || root.can-preview);
+                solid: true;
+                clicked => { if root.online { root.next(); } else { root.retry(); } }
+            }
+        }
+    }
+}

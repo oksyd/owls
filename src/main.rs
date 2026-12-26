@@ -1,7 +1,10 @@
 mod cli;
 mod client;
+mod config_file;
 mod core;
 mod daemon;
+#[cfg(feature = "desktop")]
+mod desktop_policy;
 mod hal;
 mod i18n;
 mod ipc;

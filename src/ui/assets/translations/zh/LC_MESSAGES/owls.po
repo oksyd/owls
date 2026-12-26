@@ -157,6 +157,12 @@ msgstr "节能"
 msgid "Apply"
 msgstr "应用"
 
+msgid "Edit"
+msgstr "编辑"
+
+msgid "Customize"
+msgstr "自定义"
+
 msgid "View"
 msgstr "查看"
 
@@ -235,8 +241,20 @@ msgstr "操作系统"
 msgid "Test alert"
 msgstr "测试告警"
 
-msgid "Rule"
+msgid "Rules"
 msgstr "规则"
+
+msgid "Decrease by one step"
+msgstr "降低一档"
+
+msgid "Increase by one step"
+msgstr "提高一档"
+
+msgid "Enter to preview"
+msgstr "回车键预览"
+
+msgid "Built-in display"
+msgstr "内置显示器"
 
 msgid "History"
 msgstr "历史记录"
@@ -415,9 +433,6 @@ msgstr "已完成"
 msgid "Paste the TOML of a new profile."
 msgstr "请粘贴新配置方案的 TOML 内容。"
 
-msgid "Enter a pair of thresholds, e.g. [40, 80]."
-msgstr "请输入一对阈值，例如 [40, 80]。"
-
 msgid "Enter a color such as #66C8BA."
 msgstr "请输入颜色，例如 #66C8BA。"
 
@@ -541,8 +556,8 @@ msgstr "切换策略"
 msgid "After restart"
 msgstr "重启后生效"
 
-msgid "Check the laptop screen and run owls probe to verify the display route."
-msgstr "请检查笔记本内置屏幕，并运行 owls probe 确认显卡输出方式。"
+msgid "Check the laptop screen, then detect hardware again."
+msgstr "检查笔记本内屏后，重新检测硬件。"
 
 msgid "Cannot verify the pending GPU change. Check the service state directory and boot identity."
 msgstr "无法验证待生效的显卡变更。请检查服务状态目录和本次启动标识。"
@@ -1093,12 +1108,6 @@ msgstr "当前没有告警"
 msgid "New alerts and recent events appear here."
 msgstr "新告警和最近的记录会显示在这里。"
 
-msgid "No automation rules"
-msgstr "尚未配置自动化规则"
-
-msgid "Add a trigger and a profile to the service configuration."
-msgstr "在服务配置中添加触发条件和要应用的方案。"
-
 msgid "Settings · Update available"
 msgstr "设置 · 有新版本"
 
@@ -1261,9 +1270,6 @@ msgstr "正在生成预览…"
 msgid "Generated locally. No serial numbers or device IDs."
 msgstr "本地生成，不含序列号和设备标识"
 
-msgid "Saved to {}"
-msgstr "已保存到 {}"
-
 msgid "Image copied"
 msgstr "已复制图片"
 
@@ -1338,3 +1344,363 @@ msgstr "请保持 Owls 以管理员身份运行，以便在充满或四小时后
 
 msgid "BIOS setting. Restart required."
 msgstr "BIOS 设置，重启后生效。"
+
+msgid "Plugged in"
+msgstr "接通电源"
+
+msgid "On battery"
+msgstr "使用电池"
+
+msgid "Battery below"
+msgstr "电量低于"
+
+msgid "CPU temperature above"
+msgstr "处理器温度高于"
+
+msgid "Reset at"
+msgstr "恢复至"
+
+msgid "Hold for"
+msgstr "持续"
+
+msgid "Cooldown"
+msgstr "冷却时间"
+
+msgid "Manual override"
+msgstr "手动接管"
+
+msgid "Update the Owls service to edit rules."
+msgstr "请更新 Owls 服务以编辑规则。"
+
+msgid "Resumes in"
+msgstr "距离恢复"
+
+msgid "Edit rule"
+msgstr "编辑规则"
+
+msgid "Add rule"
+msgstr "添加规则"
+
+msgid "Delete rule"
+msgstr "删除规则"
+
+msgid "Deleting the last rule turns off automation."
+msgstr "删除最后一条规则将关闭自动化。"
+
+msgid "Choose when to apply a profile. Enable automation after adding a rule."
+msgstr "选择应用方案的时机。添加规则后，请启用自动化。"
+
+msgid "No profiles can run unattended on this device."
+msgstr "此设备没有可自动执行的方案。"
+
+msgid "Enter seconds with up to three decimal places."
+msgstr "请输入秒数，最多保留三位小数。"
+
+msgid "Start must be below stop. Use values from 0 to 100%."
+msgstr "开始充电的电量必须低于停止充电的电量，范围为 0 至 100%。"
+
+msgid "Choose a supported value."
+msgstr "请选择支持的数值。"
+
+msgid "Choose a trigger."
+msgstr "请选择触发条件。"
+
+msgid "Choose an available profile."
+msgstr "请选择可用的方案。"
+
+msgid "Could not verify this rule preview. Try again."
+msgstr "无法核实规则预览，请重试。"
+
+msgid "Enter both the trigger and reset thresholds."
+msgstr "请输入触发阈值和恢复阈值。"
+
+msgid "Battery resets above its trigger. CPU temperature resets below its trigger."
+msgstr "电池恢复阈值应高于触发阈值，处理器温度恢复阈值应低于触发阈值。"
+
+msgid "Choose a unique rule name and a valid profile."
+msgstr "请填写不重复的规则名称并选择有效的方案。"
+
+msgid "Service settings changed. Reopen the rule and review it again."
+msgstr "服务设置已更改。请重新打开并检查规则。"
+
+msgid "Profile unavailable for this device."
+msgstr "此设备无法使用该方案。"
+
+msgid "Rule not found."
+msgstr "找不到规则。"
+
+msgid "Add a rule before enabling automation."
+msgstr "请添加规则，再启用自动化。"
+
+msgid "Back to editor"
+msgstr "返回编辑"
+
+msgid "Rule name"
+msgstr "规则名称"
+
+msgid "When"
+msgstr "触发条件"
+
+msgid "Apply profile"
+msgstr "应用方案"
+
+msgid "Hold for (s)"
+msgstr "持续时间（秒）"
+
+msgid "Cooldown (s)"
+msgstr "冷却时间（秒）"
+
+msgid "Start below (%)"
+msgstr "低于此值开始充电（%）"
+
+msgid "Stop at (%)"
+msgstr "充至此值停止（%）"
+
+msgid "Below (%)"
+msgstr "低于（%）"
+
+msgid "Above (°C)"
+msgstr "高于（°C）"
+
+msgid "Reset at (%)"
+msgstr "恢复至（%）"
+
+msgid "Reset at (°C)"
+msgstr "恢复至（°C）"
+
+msgid "Leave timing fields blank to use the defaults."
+msgstr "时间留空时使用默认值。"
+
+msgid "Reconnect to preview this draft."
+msgstr "重新连接后可预览草稿。"
+
+msgid "New profile"
+msgstr "新建方案"
+
+msgid "Save current settings"
+msgstr "保存当前设置"
+
+msgid "Save profile"
+msgstr "保存方案"
+
+msgid "Update profile"
+msgstr "更新方案"
+
+msgid "Leave unchanged"
+msgstr "保持不变"
+
+msgid "Profiles changed. Reopen this profile before saving."
+msgstr "方案已更改，请重新打开后再保存。"
+
+msgid "Automation will pause. Review affected rules before resuming."
+msgstr "自动化将暂停。请在恢复前检查受影响的规则。"
+
+msgid "Clipboard unavailable."
+msgstr "剪贴板不可用。"
+
+msgid "Copied"
+msgstr "已复制"
+
+msgid "Copy TOML"
+msgstr "复制 TOML"
+
+msgid "Profile name"
+msgstr "方案名称"
+
+msgid "Choose which current settings to save. Saving leaves hardware unchanged."
+msgstr "选择要保存的当前设置。保存方案不会改动硬件。"
+
+msgid "Use a new name to save a copy. Built-in profiles can only be copied."
+msgstr "输入新名称可另存为副本。内置方案仅可复制。"
+
+msgid "App updates"
+msgstr "应用更新"
+
+msgid "Choose what appears on the tray panel. Hidden controls stay in All tools."
+msgstr "隐藏的控件仍可在“全部功能”中使用。"
+
+msgid "Move up"
+msgstr "上移"
+
+msgid "Move down"
+msgstr "下移"
+
+msgid "Restore default layout"
+msgstr "恢复默认布局"
+
+msgid "Start Owls service"
+msgstr "启动 Owls 服务"
+
+msgid "Detect hardware again"
+msgstr "重新检测硬件"
+
+msgid "The active graphics mode could not be verified."
+msgstr "无法确认当前显卡模式。"
+
+msgid "No other graphics mode is available."
+msgstr "当前没有其他可切换的显卡模式。"
+
+msgid "Connect AC power"
+msgstr "请连接电源适配器"
+
+msgid "Cannot reach systemd. Check the system bus."
+msgstr "无法连接 systemd，请检查系统总线。"
+
+msgid "Install the Owls package that includes owlsd.service."
+msgstr "请安装包含 owlsd.service 的 Owls 软件包。"
+
+msgid "owlsd.service is masked. Check the system service settings."
+msgstr "owlsd.service 已被屏蔽，请检查系统服务设置。"
+
+msgid "Authorization to start owlsd.service was denied."
+msgstr "启动 owlsd.service 的授权请求被拒绝。"
+
+msgid "Cannot start owlsd.service. Check its system log."
+msgstr "无法启动 owlsd.service，请检查系统日志。"
+
+msgid "Owls did not connect in time. Check owlsd.service and retry."
+msgstr "Owls 未能及时连接，请检查 owlsd.service 后重试。"
+
+msgid "Preparing update…"
+msgstr "正在准备更新…"
+
+msgid "Retry and restart"
+msgstr "重试并重启 Owls"
+
+msgid "Could not save preferences. Check the settings file and permissions."
+msgstr "无法保存偏好设置，请检查设置文件及权限。"
+
+msgid "Could not load preferences"
+msgstr "无法加载偏好设置"
+
+msgid "Back up the original file and reset preferences? Profiles and rules are kept."
+msgstr "备份原文件并重置偏好设置？硬件方案和规则会保留。"
+
+msgid "Default preferences are in use. Repair the file or restore defaults."
+msgstr "正在使用默认设置。可手动修复文件或恢复默认设置。"
+
+msgid "Back up and reset"
+msgstr "备份并重置"
+
+msgid "Restore preferences"
+msgstr "恢复偏好设置"
+
+msgid "Owls will stop monitoring temporary full charge. The previous charge limit may not be restored."
+msgstr "退出后，Owls 将停止监控临时充满，原充电上限可能无法恢复。"
+
+msgid "Optimized graphics will stop switching modes when power changes."
+msgstr "显卡优化模式将停止随电源状态自动切换。"
+
+msgid "Unsaved edits will be lost."
+msgstr "尚未保存的编辑内容将丢失。"
+
+msgid "A hardware operation is still running. Wait for it to finish and retry."
+msgstr "硬件操作仍在进行，请在完成后重试。"
+
+msgid "Quit Owls?"
+msgstr "退出 Owls？"
+
+msgid "Keep running"
+msgstr "继续运行"
+
+msgid "End temporary full charge and switch Optimized graphics to a manual mode before restarting Owls."
+msgstr "请先结束临时充满，并将显卡从优化模式切换到手动模式，再重启 Owls。"
+
+msgid "PNG saved"
+msgstr "已保存 PNG"
+
+msgid "Path copied"
+msgstr "已复制路径"
+
+msgid "Invalid path"
+msgstr "路径无效"
+
+msgid "File missing"
+msgstr "找不到文件"
+
+msgid "Cannot open folder"
+msgstr "无法打开文件夹"
+
+msgid "Disk full. Free up space and try again."
+msgstr "磁盘已满，请释放空间后重试。"
+
+msgid "Cannot save PNG. Try copying the image."
+msgstr "无法保存 PNG，请尝试复制图片。"
+
+msgid "Last PNG"
+msgstr "上次保存"
+
+msgid "Open folder"
+msgstr "打开文件夹"
+
+msgid "Copy path"
+msgstr "复制路径"
+
+msgid "Waiting…"
+msgstr "等待中…"
+
+msgid "End temporary full charge before restarting Owls."
+msgstr "请先结束临时充满，再重启 Owls。"
+
+msgid "Switch Optimized graphics to a manual mode before restarting Owls."
+msgstr "请先将显卡从优化模式切换到手动模式，再重启 Owls。"
+
+msgid "Red"
+msgstr "红色"
+
+msgid "Green"
+msgstr "绿色"
+
+msgid "Blue"
+msgstr "蓝色"
+
+msgid "Technical details"
+msgstr "技术详情"
+
+msgid "Hide technical details"
+msgstr "收起技术详情"
+
+msgid "Adjustable"
+msgstr "可调节"
+
+msgid "No adjustable controls detected."
+msgstr "未检测到可调节的控制项。"
+
+msgid "This leaves no enabled rules. Automation will turn off."
+msgstr "保存后将没有启用的规则，自动化会关闭。"
+
+msgid "Automation stays off until you enable it."
+msgstr "自动化当前已关闭，需手动启用。"
+
+msgid "This rule can run as soon as you save it."
+msgstr "此规则保存后即可运行。"
+
+msgid "Choose an available profile or disable this rule."
+msgstr "请选择可用的方案，或停用此规则。"
+
+msgid "OpenRGB readback"
+msgstr "OpenRGB 回读"
+
+msgid "Sent without readback"
+msgstr "已发送，无法回读"
+
+msgid "Check results"
+msgstr "请核对结果"
+
+msgid "Save or revert the proxy in App updates before reopening Owls."
+msgstr "请在应用更新中保存或还原代理设置，再重新打开 Owls。"
+
+msgid "Last change"
+msgstr "上次调节"
+
+msgid "Requested"
+msgstr "请求值"
+
+msgid "Reported"
+msgstr "回读值"
+
+msgid "Not reported"
+msgstr "无回读"
+
+msgid "Revert"
+msgstr "还原"

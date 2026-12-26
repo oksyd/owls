@@ -16,7 +16,7 @@ use windows::{
             },
         },
     },
-    core::{GUID, HRESULT, Interface, Owned, PWSTR, s, w},
+    core::{GUID, HRESULT, Interface, Owned, PCWSTR, PWSTR, s, w},
 };
 
 pub fn local_console() -> bool {
@@ -33,17 +33,50 @@ pub fn local_console() -> bool {
 /// Serialize display changes and ROG GPU transitions across desktop processes.
 pub(crate) struct DisplayGuard(Owned<HANDLE>);
 
+#[derive(Clone, Copy)]
+pub(crate) enum Driver {
+    Asus,
+    LenovoPm,
+    LenovoBios,
+    Backlight,
+    PowerPlan,
+}
+
 impl DisplayGuard {
     pub(crate) fn acquire() -> Option<Self> {
+        Self::named(w!("Local\\OwlsDisplayGuard"), 0)
+    }
+
+    /// Exclusive ownership of automatic laptop controls in this desktop
+    /// session. Separate from the short lock for each display change.
+    pub(crate) fn acquire_policy() -> Option<Self> {
+        Self::named(w!("Local\\OwlsLaptopPolicy"), 0)
+    }
+
+    /// A local reader and an elevated desktop each own a provider. Hold the
+    /// same session mutex on the calling thread for the entire driver call.
+    pub(crate) fn driver(driver: Driver) -> Option<Self> {
+        Self::named(
+            match driver {
+                Driver::Asus => w!("Local\\OwlsAsus"),
+                Driver::LenovoPm => w!("Local\\OwlsLenovoPm"),
+                Driver::LenovoBios => w!("Local\\OwlsLenovoBios"),
+                Driver::Backlight => w!("Local\\OwlsBacklight"),
+                Driver::PowerPlan => w!("Local\\OwlsPowerPlan"),
+            },
+            150,
+        )
+    }
+
+    fn named(name: PCWSTR, wait_ms: u32) -> Option<Self> {
         // SAFETY: one guard may own this per-session mutex. The same thread
         // keeps it through confirmation and any required restoration.
-        let mutex =
-            unsafe { Owned::new(CreateMutexW(None, false, w!("Local\\OwlsDisplayGuard")).ok()?) };
-        // SAFETY: zero-time wait on our live handle.
+        let mutex = unsafe { Owned::new(CreateMutexW(None, false, name).ok()?) };
+        // SAFETY: bounded wait on our live handle.
         // WAIT_ABANDONED also transfers ownership. No shared data is trusted
         // here, and the display binding is examined again under the lock.
         if matches!(
-            unsafe { WaitForSingleObject(*mutex, 0) },
+            unsafe { WaitForSingleObject(*mutex, wait_ms) },
             WAIT_OBJECT_0 | WAIT_ABANDONED
         ) {
             Some(Self(mutex))
@@ -274,6 +307,23 @@ fn basename(path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_ownership_excludes_other_threads_until_release() {
+        let acquire = || DisplayGuard::named(w!("Local\\OwlsSessionGuardTest"), 0);
+        let owner = acquire().unwrap();
+        assert!(
+            !std::thread::spawn(move || acquire().is_some())
+                .join()
+                .unwrap()
+        );
+        drop(owner);
+        assert!(
+            std::thread::spawn(move || acquire().is_some())
+                .join()
+                .unwrap()
+        );
+    }
 
     #[test]
     fn only_a_complete_empty_client_list_counts_as_idle() {

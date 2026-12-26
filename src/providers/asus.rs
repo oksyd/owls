@@ -626,7 +626,7 @@ mod tests {
             device: Some(cap(state, kind).device.clone()),
             value,
         };
-        crate::core::safety::prepare(state, &requested).map(|op| op.desired)
+        crate::core::safety::prepare(state, &requested).map(|op| op.desired())
     }
 
     #[test]

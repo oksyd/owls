@@ -39,6 +39,7 @@ export component Header inherits HorizontalLayout {
     callback rescan();
     private property <bool> home: page == "overview";
     private property <bool> completed: !busy && message != "";
+    private property <bool> soft-readback: message == "driver_readback" || message == "software_readback";
 
     spacing: 3px;
     padding-left: 7px;
@@ -94,7 +95,7 @@ export component Header inherits HorizontalLayout {
                 alignment: start;
                 cross-axis-alignment: center;
                 spacing: 3px;
-                if root.completed: Mark {
+                if root.completed && !root.soft-readback: Mark {
                     kind: "check";
                     width: 14px;
                     height: 14px;
@@ -104,7 +105,7 @@ export component Header inherits HorizontalLayout {
                     text: root.busy ? @tr("Waiting for the Owls service…")
                         : root.completed ? Words.title(root.message) : root.note;
                     font-size: 11px;
-                    color: root.completed ? Theme.success : root.busy ? Theme.subtle : root.note-ink;
+                    color: root.completed ? (root.soft-readback ? Theme.info : Theme.success) : root.busy ? Theme.subtle : root.note-ink;
                     Tooltip { text: @markdown("\{status-text.text}"); }
                 }
             }
@@ -126,19 +127,29 @@ export component Header inherits HorizontalLayout {
         Image { source: Words.icon("alerts"); width: 16px; height: 16px; colorize: Theme.warning; }
         Rectangle { x: 17px; y: 5px; width: 5px; height: 5px; background: Theme.error; border-radius: 3px; }
     }
-    if root.home && root.online && root.data.battery != "": HorizontalLayout {
-        spacing: 3px;
-        padding-right: 4px;
-        cross-axis-alignment: center;
-        if root.data.ac: Path {
-            width: 11px;
-            height: 16px;
-            viewbox-width: 11;
-            viewbox-height: 16;
-            commands: "M7 0L0 9H5L4 16L11 6H6Z";
-            fill: Theme.control;
+    if root.home && root.online && root.data.battery != "": Action {
+        accessible-id: "battery-details";
+        enabled: !root.busy;
+        height: 30px;
+        width: charge.preferred-width;
+        hint: Words.title("battery") + " · " + root.data.battery;
+        clicked => { root.navigate("battery"); }
+        Tooltip { text: @markdown("\{parent.hint}"); }
+        charge := HorizontalLayout {
+            padding-left: 4px;
+            spacing: 3px;
+            padding-right: 4px;
+            cross-axis-alignment: center;
+            if root.data.ac: Path {
+                width: 11px;
+                height: 16px;
+                viewbox-width: 11;
+                viewbox-height: 16;
+                commands: "M7 0L0 9H5L4 16L11 6H6Z";
+                fill: Theme.control;
+            }
+            Label { text: root.data.battery; width: self.preferred-width; font-weight: 550; }
         }
-        Label { text: root.data.battery; width: self.preferred-width; font-weight: 550; }
     }
     if root.page == "all": Action {
         hint: @tr("Refresh");

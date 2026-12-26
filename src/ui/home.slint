@@ -1,5 +1,5 @@
 import { ColorChoice } from "lighting.slint";
-import { Theme, Action, Button, Words, Label, NumberLabel, Caption, Metric, Row, Choice, GraphicsState } from "components.slint";
+import { HomeItem, Theme, Action, Button, LevelRail, Words, Label, NumberLabel, Caption, Metric, Row, Choice, GraphicsState } from "components.slint";
 import { Mark, Arrow, Quick, ModeBar, QuickState } from "flyout.slint";
 
 // Stay reachable while a long list of hardware controls scrolls.
@@ -108,92 +108,37 @@ component Brightness inherits HorizontalLayout {
     in property <Row> channel;
     in property <bool> busy;
     callback submit(string);
-    // Only the thumb and its label change during a drag. The service supplies
-    // the next committed level after preview, confirmation and readback.
-    private property <int> current: channel.level;
+    callback adjusting(bool);
+    // Keyboard adjustments stay local until Enter. A pointer release still
+    // opens the usual preview, without applying a change.
+    private property <float> current: channel.level;
+    private property <[Choice]> levels: channel.choices;
     private property <int> draft: -1;
-    private property <int> position: draft < 0 ? current : draft;
-    private property <int> last: max(1, channel.choices.length - 1);
+    private property <float> position: draft < 0 ? current : draft;
     changed current => { root.draft = -1; }
+    changed levels => { root.draft = -1; }
     changed busy => { root.draft = -1; }
-    function choose(n: int) {
-        let choice = root.channel.choices[clamp(n, 0, root.last)];
+    changed draft => { root.adjusting(root.draft >= 0); }
+    function review() {
+        if root.busy || root.draft < 0 || root.draft >= root.channel.choices.length { return; }
+        let choice = root.channel.choices[root.draft];
         root.draft = -1;
-        if !root.busy && !choice.selected && choice.token != "" { root.submit(choice.token); }
-    }
-    function move-thumb() {
-        root.draft = clamp(round((pointer.mouse-x - rail.x) / max(1px, rail.width) * root.last), 0, root.last);
+        if !choice.selected && choice.token != "" { root.submit(choice.token); }
     }
     cross-axis-alignment: center;
     spacing: 4px;
-    Rectangle {
-        horizontal-stretch: 1;
-        height: 34px;
+    LevelRail {
         accessible-id: "quick-brightness";
         accessible-label: Words.title("display_brightness") + " " + readout.text;
-        accessible-role: slider;
-        accessible-enabled: !root.busy;
-        accessible-orientation: horizontal;
-        accessible-value: root.position;
-        accessible-value-minimum: 0;
-        accessible-value-maximum: root.last;
-        accessible-value-step: 1;
-        accessible-action-increment => { root.choose(root.position + 1); }
-        accessible-action-decrement => { root.choose(root.position - 1); }
-        accessible-action-set-value(v) => { if v.is-float() { root.choose(round(v.to-float())); } }
-        forward-focus: keys;
-        keys := FocusScope {
-            enabled: !root.busy;
-            changed has-focus => { if !self.has-focus { root.draft = -1; } }
-            key-pressed(e) => {
-                if e.text == Key.RightArrow || e.text == Key.UpArrow { root.draft = min(root.last, root.position + 1); }
-                else if e.text == Key.LeftArrow || e.text == Key.DownArrow { root.draft = max(0, root.position - 1); }
-                else if e.text == Key.Home { root.draft = 0; }
-                else if e.text == Key.End { root.draft = root.last; }
-                else { return reject; }
-                return accept;
-            }
-            key-released(e) => {
-                if root.draft >= 0 && (e.text == Key.LeftArrow || e.text == Key.RightArrow || e.text == Key.UpArrow
-                    || e.text == Key.DownArrow || e.text == Key.Home || e.text == Key.End) {
-                    root.choose(root.draft);
-                    return accept;
-                }
-                return reject;
-            }
-        }
-        pointer := TouchArea {
-            enabled: !root.busy;
-            mouse-cursor: MouseCursor.pointer;
-            pointer-event(e) => {
-                if e.kind == PointerEventKind.cancel { root.draft = -1; }
-                if e.button != PointerEventButton.left { return; }
-                if e.kind == PointerEventKind.down { keys.focus(); root.move-thumb(); }
-                if e.kind == PointerEventKind.up && root.draft >= 0 { root.choose(root.draft); }
-            }
-            moved => { if self.pressed { root.move-thumb(); } }
-        }
-        rail := Rectangle {
-            width: parent.width - 20px;
-            height: 5px;
-            border-radius: 3px;
-            background: Theme.active-edge;
-            active := Rectangle {
-                x: 0px;
-                width: rail.width * root.position / root.last;
-                border-radius: rail.border-radius;
-                background: Theme.control;
-            }
-            Rectangle {
-                x: active.width - self.width / 2;
-                width: keys.has-focus ? 19px : 16px;
-                height: self.width;
-                border-radius: self.width / 2;
-                background: Theme.brand;
-                border-width: 2px;
-                border-color: keys.has-focus ? Theme.focus : Theme.surface;
-            }
-        }
+        count: root.channel.choices.length;
+        enabled: !root.busy && self.count > 1;
+        position: root.position;
+        cancelable: root.draft >= 0;
+        adjust(index) => { root.draft = index; }
+        released => { root.review(); }
+        accept-level => { root.review(); }
+        abandon => { root.draft = -1; }
+        leave => { root.draft = -1; }
     }
     readout := NumberLabel {
         width: 37px;
@@ -210,12 +155,13 @@ component GraphicsControl inherits VerticalLayout {
     in property <bool> busy;
     callback details();
     callback submit(string);
-    private property <bool> editable: data.choices.length > 1 && data.choices.length <= 4;
+    private property <bool> editable: data.choices.length > 0 && data.choices.length <= 4;
     private property <bool> restart: data.thinkpad || data.current == "discrete";
     private property <string> active: Quick.gpu(data.current);
     private property <string> status: data.pending != "" ? Words.title(data.status) + " · " + Quick.gpu(data.pending)
-        : data.current == "unknown" ? (data.authorize ? @tr("Enable controls") : Words.title(data.status))
-        : data.authorize ? (data.thinkpad ? active : Words.graphics(data.current))
+        : data.authorize ? @tr("Enable controls")
+        : data.hint == "gpu_connect_ac" ? Words.title("gpu_connect_ac")
+        : data.current == "unknown" ? Words.title(data.status)
         : data.status != "available" ? active + " · " + Words.title(data.status) : active;
     spacing: 2px;
     Action {
@@ -233,6 +179,9 @@ component GraphicsControl inherits VerticalLayout {
             Label { text: Words.title("gpu_switch"); font-weight: 550; horizontal-stretch: 1; }
             if !root.editable: Caption {
                 text: root.status;
+                max-width: root.width * 0.49;
+                wrap: word-wrap;
+                horizontal-alignment: right;
                 color: root.data.status == "available" ? Theme.subtle : Theme.status-ink(root.data.status);
             }
             if root.editable && root.data.policy == "auto": Caption { text: root.active; }
@@ -283,7 +232,8 @@ component Shortcut inherits Rectangle {
         : kind == "rgb_color" ? @tr("Static color")
         : kind == "battery_charge_threshold" ? @tr("Thresholds") : Words.title(kind);
     private property <string> current: channel.literal-value ? channel.value : Words.title(channel.value);
-    private property <string> note: channel.status != "available" ? Words.title(channel.status)
+    private property <bool> adjusting;
+    private property <string> note: slider && adjusting ? @tr("Enter to preview") : channel.status != "available" ? Words.title(channel.status)
         : cooling ? current : !details-only && !slider && !channel.has-preset ? current : "";
     private property <length> space: min(197px, root.width * 0.605);
     height: light ? 81px : cooling ? 69px : spacious ? 59px : 47px;
@@ -293,9 +243,9 @@ component Shortcut inherits Rectangle {
         y: 0px;
         height: root.light ? 38px : root.height - 1px;
         width: root.details-only || root.light ? root.width : root.width - (root.single ? 107px : root.space + 4px);
-        accessible-id: "quick-details-" + root.kind;
+        accessible-id: "quick-details-" + root.kind + (root.show-device || root.cooling ? "-" + root.channel.detail : "");
         enabled: !root.busy;
-        hint: root.title + " " + root.current;
+        hint: root.title + (root.show-device ? " · " + root.channel.detail : "") + " " + root.current;
         Tooltip { text: @markdown("\{parent.hint}"); }
         clicked => { root.details(); }
         HorizontalLayout {
@@ -330,6 +280,7 @@ component Shortcut inherits Rectangle {
         height: 34px;
         busy: root.busy;
         channel: root.channel;
+        adjusting(active) => { root.adjusting = active; }
         submit(token) => { root.submit(token); }
     }
     if root.colors: HorizontalLayout {
@@ -375,37 +326,42 @@ export component Home inherits VerticalLayout {
     in property <QuickState> data;
     in property <bool> busy;
     callback navigate(string);
+    callback locate(string, string);
     callback submit(string);
+    in property <[HomeItem]> items;
     private property <bool> modes: data.mode.has-preset && data.mode.choices.length <= 6;
-    if root.modes: ModeBar {
-        prominent: true;
-        channel: root.data.mode;
-        busy: root.busy;
-        submit(token) => { root.submit(token); }
-    }
-    if !root.modes && root.data.mode.name != "": Shortcut {
-        channel: root.data.mode;
-        busy: root.busy;
-        details => { root.navigate("performance"); }
-    }
-    if root.modes: Rectangle { height: root.data.mode.choices.length > 4 ? 2px : 5px; }
-    if root.data.graphics.status != "": GraphicsControl {
-        data: root.data.graphics;
-        prominent: root.data.mode.name == "";
-        busy: root.busy;
-        submit(token) => { root.submit(token); }
-        details => { root.navigate("gpu"); }
-    }
-    if root.data.graphics.choices.length > 1: Rectangle { height: 5px; }
-    for entry[i] in root.data.shortcuts: Shortcut {
-        channel: entry;
-        last: i == root.data.shortcuts.length - 1;
-        spacious: root.data.mode.name == "" && root.data.graphics.status != "" && root.data.shortcuts.length <= 4;
-        busy: root.busy;
-        show-device: entry.name != "fan_curve" && entry.name != "pump_mode" && ((i > 0 && root.data.shortcuts[i - 1].name == entry.name)
-            || (i + 1 < root.data.shortcuts.length && root.data.shortcuts[i + 1].name == entry.name));
-        submit(token) => { root.submit(token); }
-        details => { root.navigate(entry.selector); }
+    for item[i] in root.items: VerticalLayout {
+        if item.kind == "performance_profile" && root.modes: ModeBar {
+            prominent: i == 0;
+            channel: root.data.mode;
+            busy: root.busy;
+            submit(token) => { root.submit(token); }
+        }
+        if item.kind == "performance_profile" && !root.modes: Shortcut {
+            channel: root.data.mode;
+            busy: root.busy;
+            details => { root.navigate("performance"); }
+        }
+        if item.kind == "performance_profile" && root.modes: Rectangle {
+            height: root.data.mode.choices.length > 4 ? 2px : 5px;
+        }
+        if item.kind == "gpu_switch": GraphicsControl {
+            data: root.data.graphics;
+            prominent: i == 0;
+            busy: root.busy;
+            submit(token) => { root.submit(token); }
+            details => { root.navigate("gpu"); }
+        }
+        if item.kind == "gpu_switch" && root.data.graphics.choices.length > 1: Rectangle { height: 5px; }
+        if item.kind != "performance_profile" && item.kind != "gpu_switch": Shortcut {
+            channel: root.data.shortcuts[item.index];
+            last: i == root.items.length - 1;
+            spacious: root.data.mode.name == "" && root.data.graphics.status != "" && root.items.length <= 5;
+            busy: root.busy;
+            show-device: item.multiple && item.kind != "fan_curve" && item.kind != "pump_mode";
+            submit(token) => { root.submit(token); }
+            details => { root.locate(item.kind, item.device); }
+        }
     }
     if root.data.usage.length > 0: VerticalLayout {
         padding: 6px;

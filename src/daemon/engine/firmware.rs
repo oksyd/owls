@@ -79,6 +79,9 @@ impl Pending {
             return Err(unavailable());
         }
         let path = self.path.as_ref().ok_or_else(unavailable)?;
+        let crate::core::control::Control::Firmware(target) = &op.control else {
+            return Err(unavailable());
+        };
         let intent = Intent {
             boot: boot::mark().ok_or_else(unavailable)?,
             model: state.device.model.clone(),
@@ -86,7 +89,7 @@ impl Pending {
             controller: cap.controller.clone(),
             key: cap.device.clone(),
             previous: cap.current.as_str().ok_or_else(unavailable)?.into(),
-            target: op.desired.as_str().ok_or_else(unavailable)?.into(),
+            target: target.clone(),
         };
         journal::create(path, &intent).map_err(|_| unavailable())?;
         self.intent = Some(intent);

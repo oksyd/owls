@@ -18,27 +18,35 @@ Available controls depend on the model, firmware, and drivers. On Windows, STRIX
 
 ## System tray and command line
 
-- **Power profiles** — Switch performance modes or apply a saved profile when you plug in or switch to battery power.
-- **Display settings** — Adjust screen brightness and refresh rate.
+- **Quick controls** — Open **Settings → Quick controls** to reorder the tray panel or hide individual controls. Select a control’s label to open settings for that device. Hidden controls stay available in **All tools**. After a change, open **All tools → Last change** to compare requested settings with the values the controller reported. Owls keeps only the latest manual result in memory.
+- **Power profiles** — Choose which current settings to save, edit a profile, or copy its TOML. Saving a profile leaves the hardware unchanged. Apply it separately after reviewing the changes. On Linux, a ThinkPad with independently addressable batteries can store different charging thresholds for each slot.
+- **Automation** — Create rules in the tray for AC power, battery level, or CPU temperature. You can disable a rule without deleting it. Disabling the last enabled rule turns off automation. To start it again, enable a rule and then enable automation. If you manually change a setting managed by a rule, the preview warns you that automation will pause for 15 minutes. You can resume it early. Unrelated changes leave the rules running.
+- **Display and lighting** — Fine-tune brightness in the review panel on supported displays and keyboards. For RGB lighting, use the color sliders or enter a hex value. Review the result before applying it.
 - **Hardware monitoring** — Track CPU and GPU temperatures, fan speeds, and battery health. Run `owls status --json` for a snapshot you can use in scripts.
 
 ## Getting started
 
-Download the x86-64 build for your system, launch Owls, and click the owl icon in the system tray.
+Download the x86-64 build for your system, launch Owls, and click the owl icon in the system tray. Launching Owls again in the same desktop session and at the same privilege level opens the existing panel.
 
 Owls follows your system language by default. You can switch between English and Simplified Chinese under **Settings → Language**. For the command line, set `OWLS_LANG` to `en` or `zh`. Commands, flags, and `--json` output stay the same in both languages.
 
-On Windows, choose **Reopen Owls as administrator** in the tray on a supported ThinkPad or ROG laptop. Select a control and review the change before applying it. Keep the elevated tray running for temporary full charge or Optimized graphics. On Linux, enable the packaged service for hardware controls.
+On Windows, choose **Reopen Owls as administrator** in the tray on a supported ThinkPad or ROG laptop. Select a control and review the change before applying it. The elevated tray manages temporary full charge and Optimized graphics. Owls warns you before quitting and asks you to end these tasks before installing an in-app update. On Linux, install the package and choose **Start Owls service** to use hardware controls. Starting the service from the tray does not enable it at boot.
 
-Use `owls capabilities` to see what your machine exposes. On some ROG models the firmware accepts commands without reporting the result. Owls labels those controls **No readback**. XG Mobile detection does not include connecting or disconnecting the external GPU.
+Use **Settings → App updates** to check GitHub Releases or configure an HTTP proxy for updates. Daily checks are optional. Proxy edits, including clearing the address, take effect when you select **Save**. Choose **Revert** to keep the saved proxy. You can cancel a download and retry it without checking for a release again.
 
-For system-level controls and automation, see the service setup guide for [Windows](.github/packaging/windows/README.md) or [Linux](.github/packaging/linux/README.md).
+Open **All tools → Diagnostics** or run `owls doctor` to see which controls are available and how to resolve common issues. Use `owls capabilities` for individual devices. On some ROG models the firmware accepts commands without reporting the result. Owls labels those controls **No readback**. XG Mobile detection does not include connecting or disconnecting the external GPU.
+
+To share a diagnostic report, run `owls doctor --export report.zip`. The archive includes hardware models, OS information and control availability. It omits control values, custom profile names and raw event logs. Keep the more detailed `owls doctor --json` output local.
+
+For system-level controls and automation, see the service setup guide for [Windows](.github/packaging/windows/README.md) or [Linux](.github/packaging/linux/README.md). If the service disconnects while you edit a profile or rule, the tray keeps the draft in memory on the same PC. Reconnect and preview it again before saving. The service reloads configuration changes automatically. Invalid settings suspend automation until corrected. After editing active rules or their target profiles outside Owls, review the changes in the tray and resume automation.
+
+Run `owls --help` for the command list or `owls gpu --help` for graphics options. Hardware commands with `--json` include an `outcome` field. Only `verified` confirms the requested state. For `pending_reboot`, restart and check again. For `accepted_without_readback` or `uncertain`, check the device before retrying. Existing exit codes are unchanged.
 
 ## Share PC specs and DDR5 memory details
 
 Open **All tools → Share specs** to copy your system or memory specs as text or save a 1200 × 1200 PNG. Memory cards show the firmware-reported speed in MT/s. On Linux, Owls can also show XMP or EXPO timings when DDR5 SPD data is available. Manual entries such as SK hynix A-die appear as user notes.
 
-Owls generates cards locally and excludes serial numbers, hostnames, and network addresses.
+Owls generates cards locally and excludes serial numbers, hostnames, and network addresses. Switching windows keeps your notes until you leave the sharing page. From card options, use **Back** to review the card with your notes. Saved images go to **Pictures → Owls**. Use **Open folder** or **Copy path** to find the most recent PNG.
 
 ## License
 

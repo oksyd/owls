@@ -1,6 +1,7 @@
-import { TextEdit, ScrollView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+import { LevelPicker } from "editor.slint";
 import { ModeBar } from "flyout.slint";
-import { Theme, SwatchColors, Words, Button, Panel, Label, NumberLabel, Caption, Row, Reading, Graph, CurvePoint } from "components.slint";
+import { Action, HomeItem, Theme, SwatchColors, Words, Button, Panel, Label, NumberLabel, Caption, Row, Reading, Graph, CurvePoint } from "components.slint";
 
 component Legend inherits VerticalLayout {
     in property <string> label;
@@ -236,8 +237,8 @@ export component Table inherits VerticalLayout {
     }
 }
 
-// Keep every preset reachable without a horizontal scroll bar. Numeric
-// presets stay grouped, device-specific labels have room for longer names.
+// Measure the localized labels with the active font before choosing the
+// number of columns. Firmware and custom curve names vary across devices.
 component Actions inherits Rectangle {
     in property <Row> entry;
     in property <bool> busy;
@@ -245,13 +246,21 @@ component Actions inherits Rectangle {
     private property <bool> numeric: entry.name == "battery_charge_limit" || entry.name == "keyboard_backlight"
         || entry.name == "trackpoint_speed" || entry.name == "trackpoint_sensitivity"
         || entry.name == "display_brightness" || entry.name == "display_refresh_rate";
-    private property <int> capacity: entry.name.starts-with("AdaptiveThermalManagement") ? 1
-        : entry.selector == "firmware" || entry.name == "battery_charge_threshold" ? 2
-        : numeric ? (self.width >= 445px ? 6 : 4)
-        : entry.selector == "light" && self.width < 410px ? 2 : 3;
+    private property <length> label-margin: entry.selector == "" ? 30px : 24px;
+    private property <length> min-choice: max(60px, measure.preferred-width + label-margin);
+    private property <int> capacity: clamp(floor((self.width - 2px) / min-choice), 1, numeric ? 6 : 3);
     private property <int> count: entry.choices.length;
     private property <int> columns: max(1, ceil(count / max(1, ceil(count / capacity))));
-    height: 4px + ceil(count / columns) * 34px;
+    private property <int> lines: clamp(ceil(measure.preferred-width / max(1px, root.width - label-margin)), 1, 3);
+    private property <length> step-y: 34px + (lines - 1) * 16px;
+    height: 4px + ceil(count / columns) * step-y;
+    measure := VerticalLayout {
+        visible: false;
+        for option in root.entry.choices: Label {
+            text: option.literal ? option.label : Words.title(option.label);
+            font-weight: 650;
+        }
+    }
     border-radius: 11px;
     background: entry.selector == "" ? transparent : Theme.background;
     for action[i] in root.entry.choices: Button {
@@ -259,16 +268,18 @@ component Actions inherits Rectangle {
         private property <int> items: min(root.columns, root.count - line * root.columns);
         private property <length> step: (root.width - 2px) / max(1, items);
         x: 3px + mod(i, root.columns) * self.step;
-        y: 3px + self.line * 34px;
+        y: 3px + self.line * root.step-y;
         width: self.step - 4px;
-        height: 32px;
+        height: root.step-y - 2px;
+        lines: root.lines;
+        accessible-id: "setting-" + root.entry.name + "-" + i;
         label: action.literal ? action.label : Words.title(action.label);
         segment: root.entry.selector != "";
         selected: action.selected;
         accessible-checkable: root.entry.selector != "";
         accessible-checked: self.selected;
         enabled: !root.busy && action.token != "";
-        clicked => { root.submit(action.token); }
+        clicked => { if !action.selected { root.submit(action.token); } }
     }
 }
 
@@ -329,7 +340,6 @@ export component Rows inherits VerticalLayout {
 }
 
 export component EmptyActivity inherits VerticalLayout {
-    in property <bool> alerts;
     spacing: 9px;
     padding-top: 58px;
     padding-left: 14px;
@@ -340,24 +350,23 @@ export component EmptyActivity inherits VerticalLayout {
             width: 56px;
             height: 56px;
             border-radius: 28px;
-            background: (root.alerts ? Theme.success : Theme.control).with-alpha(0.09);
+            background: Theme.success.with-alpha(0.09);
             Image {
                 width: 25px;
                 height: 25px;
-                source: Words.icon(root.alerts ? "alerts" : "automation");
-                colorize: root.alerts ? Theme.success : Theme.control;
+                source: Words.icon("alerts");
+                colorize: Theme.success;
             }
         }
     }
     Label {
-        text: root.alerts ? @tr("No active alerts") : @tr("No automation rules");
+        text: @tr("No active alerts");
         horizontal-alignment: center;
         font-size: 15px;
         font-weight: 600;
     }
     Caption {
-        text: root.alerts ? @tr("New alerts and recent events appear here.")
-            : @tr("Add a trigger and a profile to the service configuration.");
+        text: @tr("New alerts and recent events appear here.");
         horizontal-alignment: center;
         wrap: word-wrap;
     }
@@ -459,7 +468,7 @@ export component Preference inherits Button {
         padding-right: 2px;
         spacing: 10px;
         cross-axis-alignment: center;
-        Label { text: root.hint; font-weight: 550; }
+        Label { text: root.hint; font-weight: 550; wrap: word-wrap; }
         Rectangle {
             width: 39px;
             height: 22px;
@@ -477,7 +486,78 @@ export component Preference inherits Button {
     }
 }
 
+component MoveControl inherits Action {
+    in property <bool> up;
+    width: 32px;
+    height: 32px;
+    opacity: self.enabled ? 1 : 0.3;
+    Tooltip { text: @markdown("\{root.hint}"); }
+    Path {
+        width: 16px;
+        height: 16px;
+        viewbox-width: 20;
+        viewbox-height: 20;
+        stroke: Theme.subtle;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        stroke-width: 2px;
+        commands: root.up ? "M4 13L10 7L16 13" : "M4 7L10 13L16 7";
+    }
+}
+
+export component ShortcutEditor inherits VerticalLayout {
+    in property <[HomeItem]> items;
+    in property <bool> modified;
+    callback edit(string, string);
+    spacing: 8px;
+    Caption {
+        text: @tr("Choose what appears on the tray panel. Hidden controls stay in All tools.");
+        wrap: word-wrap;
+    }
+    for item[i] in root.items: VerticalLayout {
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 4px;
+            cross-axis-alignment: center;
+            toggle := Preference {
+                accessible-id: "shortcut-toggle-" + item.key;
+                hint: Words.title(item.kind) + (item.multiple || item.kind == "fan_curve" || item.kind == "pump_mode" ? " · " + Words.title(item.device) : "");
+                horizontal-stretch: 1;
+                selected: !item.hidden;
+                clicked => { root.edit(item.key, "toggle"); }
+            }
+            MoveControl {
+                accessible-id: "shortcut-up-" + item.key;
+                hint: @tr("Move up") + " · " + toggle.hint;
+                up: true;
+                enabled: i > 0;
+                clicked => { root.edit(item.key, "up"); }
+            }
+            MoveControl {
+                accessible-id: "shortcut-down-" + item.key;
+                hint: @tr("Move down") + " · " + toggle.hint;
+                enabled: i + 1 < root.items.length;
+                clicked => { root.edit(item.key, "down"); }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.border; }
+    }
+    Button {
+        height: 36px;
+        accessible-id: "shortcut-reset";
+        label: @tr("Restore default layout");
+        enabled: root.modified;
+        clicked => { root.edit("", "reset"); }
+    }
+}
+
 export component Settings inherits VerticalLayout {
+    in property <bool> shortcuts;
+    in property <bool> failed;
+    private property <bool> confirm-reset;
+    callback recover();
+    in property <string> update-badge;
+    callback navigate(string);
     in property <string> theme;
     in property <string> language;
     in property <bool> tray;
@@ -485,6 +565,57 @@ export component Settings inherits VerticalLayout {
     in property <bool> start-minimized;
     callback save(string, string);
     spacing: 12px;
+    if root.failed: VerticalLayout {
+        spacing: 6px;
+        Label { text: @tr("Could not load preferences"); color: Theme.error; font-weight: 600; }
+        Caption {
+            text: root.confirm-reset ? @tr("Back up the original file and reset preferences? Profiles and rules are kept.")
+                : @tr("Default preferences are in use. Repair the file or restore defaults.");
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            if root.confirm-reset: Button {
+                horizontal-stretch: 1;
+                label: @tr("Cancel");
+                clicked => { root.confirm-reset = false; }
+            }
+            Button {
+                accessible-id: "settings-recover";
+                height: 37px;
+                horizontal-stretch: 1;
+                label: root.confirm-reset ? @tr("Back up and reset") : @tr("Restore preferences");
+                clicked => {
+                    if root.confirm-reset { root.recover(); root.confirm-reset = false; }
+                    else { root.confirm-reset = true; }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        if root.shortcuts: Button {
+            accessible-id: "settings-shortcuts";
+            height: 38px;
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            symbol: @image-url("assets/icons/layout-dashboard.svg");
+            label: Words.title("shortcuts");
+            clicked => { root.navigate("shortcuts"); }
+        }
+        Button {
+            accessible-id: "settings-updates";
+            height: 38px;
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            symbol: @image-url("assets/icons/refresh-cw.svg");
+            label: Words.title("updates");
+            hint: self.label + (root.update-badge == "" ? "" : " · " + root.update-badge);
+            Tooltip { text: @markdown("\{parent.hint}"); }
+            selected: root.update-badge != "";
+            clicked => { root.navigate("updates"); }
+        }
+    }
     Label { text: @tr("Appearance"); font-size: 14px; font-weight: 600; }
     HorizontalLayout {
         spacing: 8px;
@@ -607,11 +738,21 @@ component StepButton inherits Button {
     horizontal-stretch: 1;
 }
 
+export struct LevelReview {
+    title: string, previous: string, labels: [string], checked: int, selection: int,
+}
+
 export component Preview inherits Rectangle {
+    in property <LevelReview> levels;
+    callback tune(int, bool);
+    private property <bool> tuning: levels.labels.length > 1;
+    private property <bool> actionable: confirmable || tuning;
     in property <string> details;
     in property <string> curve;
     in property <[CurvePoint]> points;
     in property <bool> confirmable;
+    in property <string> confirmation;
+    in property <bool> can-edit;
     in property <bool> risky;
     in property <bool> gpu-warning;
     in property <bool> busy;
@@ -620,9 +761,23 @@ export component Preview inherits Rectangle {
     in property <string> error;
     callback accept();
     callback cancel();
-    public function cycle-focus() {
-        if cancel-button.focused && accept-button.enabled { accept-button.focus(); }
-        else { cancel-button.focus(); }
+    private property <bool> quitting: confirmation == "quit" || confirmation == "wait";
+    private property <int> rail-request;
+    private property <bool> rail-active;
+    public function cycle-focus(reverse: bool) {
+        if root.tuning && !root.busy {
+            if reverse ? cancel-button.focused : !root.rail-active && !cancel-button.focused {
+                root.rail-request += 1;
+                return;
+            }
+            if reverse && accept-button.focused {
+                cancel-button.focus();
+                return;
+            }
+        }
+        if accept-button.enabled && (reverse ? !accept-button.focused : cancel-button.focused) {
+            accept-button.focus();
+        } else { cancel-button.focus(); }
     }
     changed details => { review.content-y = 0px; }
     VerticalLayout {
@@ -632,7 +787,7 @@ export component Preview inherits Rectangle {
             spacing: 6px;
             cross-axis-alignment: center;
             Label {
-                text: root.confirmable ? @tr("Review changes") : root.curve != "" ? @tr("Fan curve") : @tr("Details");
+                text: root.tuning ? root.levels.title : root.quitting ? @tr("Quit Owls?") : root.confirmable ? @tr("Review changes") : root.curve != "" ? @tr("Fan curve") : @tr("Details");
                 font-weight: 650;
                 font-size: 16px;
                 horizontal-stretch: 1;
@@ -667,7 +822,19 @@ export component Preview inherits Rectangle {
                     curve: root.curve;
                     points: root.points;
                 }
-                TextInput {
+                if root.tuning: LevelPicker {
+                    autofocus: root.rail-request;
+                    changed rail-focused => { root.rail-active = self.rail-focused; }
+                    reviewing: true;
+                    enabled: root.tuning && !root.busy;
+                    label: root.levels.title;
+                    levels: root.levels.labels;
+                    initial: root.levels.checked;
+                    previous: root.levels.previous;
+                    selection: root.levels.selection;
+                    settle(index, ready) => { root.tune(index, ready); }
+                }
+                if !root.tuning: TextInput {
                     read-only: true;
                     single-line: false;
                     color: Theme.text;
@@ -684,86 +851,25 @@ export component Preview inherits Rectangle {
             }
         }
         HorizontalLayout {
-            spacing: root.confirmable ? 8px : 0px;
+            spacing: root.actionable ? 8px : 0px;
             cancel-button := StepButton {
-                label: root.confirmable ? @tr("Cancel") : @tr("Close");
+                accessible-id: "review-cancel";
+                solid: root.quitting;
+                label: root.quitting ? @tr("Keep running") : root.can-edit ? @tr("Back to editor") : root.actionable ? @tr("Cancel") : @tr("Close");
                 clicked => { root.cancel(); }
             }
             accept-button := StepButton {
-                label: @tr("Confirm changes");
-                visible: root.confirmable;
-                max-width: root.confirmable ? root.width : 0px;
+                accessible-id: "review-confirm";
+                label: root.tuning ? (root.busy ? @tr("Waiting…") : Words.title("apply"))
+                    : root.confirmation == "quit" ? @tr("Quit") : root.confirmation == "wait" ? @tr("Retry")
+                    : root.confirmation == "save" ? @tr("Save")
+                    : root.confirmation == "delete" ? @tr("Delete") : @tr("Confirm changes");
+                visible: root.actionable;
+                max-width: root.actionable ? root.width : 0px;
                 enabled: root.confirmable && !root.busy;
-                solid: true;
+                solid: !root.quitting;
                 clicked => { root.accept(); }
             }
-        }
-    }
-}
-
-export component Editor inherits FocusScope {
-    in property <string> name;
-    in property <string> value;
-    in property <string> error;
-    in property <string> prompt;
-    callback next(string);
-    callback cancel();
-    forward-focus: input;
-    init => { input.focus(); }
-    capture-key-pressed(event) => {
-        if event.text == Key.Tab || event.text == Key.Backtab {
-            if event.modifiers.shift || event.text == Key.Backtab {
-                if next-button.focused { cancel-button.focus(); }
-                else if cancel-button.focused { input.focus(); }
-                else { next-button.focus(); }
-            } else {
-                if cancel-button.focused { next-button.focus(); }
-                else if next-button.focused { input.focus(); }
-                else { cancel-button.focus(); }
-            }
-            return accept;
-        }
-        return reject;
-    }
-    VerticalLayout {
-        padding: 18px;
-        spacing: 12px;
-        Label { text: Words.title(root.name); font-weight: 650; font-size: 17px; height: 26px; }
-        Rectangle { height: 1px; background: Theme.border; }
-        editor := ScrollView {
-            horizontal-scrollbar-policy: always-off;
-            content-width: self.visible-width;
-            content-height: fields.preferred-height;
-            fields := VerticalLayout {
-                width: editor.visible-width;
-                padding-right: 7px;
-                spacing: 10px;
-                Caption {
-                    text: root.prompt != "" ? root.prompt
-                        : root.name == "import" ? @tr("Paste the TOML of a new profile.")
-                        : root.name == "battery_charge_threshold" ? @tr("Enter a pair of thresholds, e.g. [40, 80].")
-                        : root.name == "rgb_color" ? @tr("Enter a color such as #66C8BA.")
-                        : @tr("Enter a whole number.");
-                    wrap: word-wrap;
-                }
-                input := TextEdit {
-                    height: root.name == "import" ? max(110px, editor.visible-height - 80px) : 52px;
-                    text: root.value;
-                    font-size: 14px;
-                    wrap: word-wrap;
-                }
-                if root.error != "": Label {
-                    text: Words.title(root.error);
-                    color: Theme.error;
-                    wrap: word-wrap;
-                    overflow: clip;
-                }
-            }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            cancel-button := StepButton { label: @tr("Cancel"); clicked => { root.cancel(); } }
-            next-button := StepButton { label: @tr("Preview"); solid: true; clicked => { root.next(input.text); } }
         }
     }
 }

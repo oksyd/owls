@@ -8,6 +8,67 @@ use zip::{ZipWriter, write::SimpleFileOptions};
 
 use crate::cli::args::{Command, Firmware, Profile};
 
+// The local JSON view includes driver messages, custom names and readings.
+// Build the shareable report from known fields so new local details remain
+// private by default. Neither raw events nor device identifiers belong here.
+fn redacted(local: &Value) -> Value {
+    fn fields(value: &Value, keys: &[&str]) -> Value {
+        let mut result = json!({});
+        for key in keys {
+            if let Some(item) = value.get(*key).filter(|v| !v.is_array() && !v.is_object()) {
+                result[*key] = item.clone();
+            }
+        }
+        result
+    }
+
+    let mut report = fields(
+        local,
+        &[
+            "schema_version",
+            "owls_version",
+            "code",
+            "success",
+            "simulated",
+            "service",
+            "os",
+            "ac_connected",
+        ],
+    );
+    for (name, keys) in [
+        ("device", &["type", "vendor", "model", "os", "kernel"][..]),
+        ("motherboard", &["vendor", "model", "revision", "bios"]),
+        (
+            "configuration",
+            &[
+                "profile_count",
+                "rule_count",
+                "automation_enabled",
+                "automation_paused",
+            ],
+        ),
+    ] {
+        if local[name].is_object() {
+            report[name] = fields(&local[name], keys);
+        }
+    }
+    for (name, keys) in [
+        (
+            "capabilities",
+            &[
+                "kind", "status", "readable", "writable", "verified", "reboot", "access",
+                "guidance",
+            ][..],
+        ),
+        ("sensors", &["type", "status"]),
+    ] {
+        if let Some(items) = local[name].as_array() {
+            report[name] = Value::Array(items.iter().map(|item| fields(item, keys)).collect());
+        }
+    }
+    report
+}
+
 fn archive(report: &[u8]) -> Result<Vec<u8>, zip::result::ZipError> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     zip.start_file("diagnostic.json", SimpleFileOptions::default())?;
@@ -16,15 +77,18 @@ fn archive(report: &[u8]) -> Result<Vec<u8>, zip::result::ZipError> {
 }
 
 pub fn save(cmd: &Command, result: &mut Value) -> Result<(), Failure> {
-    let render = || serde_json::to_vec_pretty(result).map_err(|e| Failure::new(1, e.to_string()));
+    let render = |value: &Value| {
+        serde_json::to_vec_pretty(value).map_err(|e| Failure::new(1, e.to_string()))
+    };
     let (path, bytes) = match cmd {
         Command::Doctor { export: Some(path) } => {
-            let bytes = archive(&render()?).map_err(|e| Failure::new(1, e.to_string()))?;
+            let bytes =
+                archive(&render(&redacted(result))?).map_err(|e| Failure::new(1, e.to_string()))?;
             (path, bytes)
         }
         Command::Firmware {
             action: Some(Firmware::Export { output }),
-        } => (output, render()?),
+        } => (output, render(result)?),
         Command::Profile {
             action: Some(Profile::Export { output, .. }),
         } => {
@@ -52,6 +116,32 @@ mod tests {
     use super::*;
     use std::io::Read;
     use zip::ZipArchive;
+
+    #[test]
+    fn exported_report_excludes_paths_messages_custom_names_and_values() {
+        let local = json!({
+            "schema_version": 1, "message": "private", "alerts": ["private"],
+            "controllers": ["private"], "conflicts": ["private"],
+            "device": {"model": "Laptop", "serial": "private"},
+            "configuration": {"profile_count": 1, "future_field": "private"},
+            "capabilities": [{
+                "kind": "fan_curve", "access": "blocked", "status": "conflict",
+                "id": "private", "device": "private", "condition": "private",
+                "source": "private", "controller": "private",
+                "current": "private", "default": "private", "choices": ["private"]
+            }],
+            "sensors": [{"type": "fan", "name": "private", "source": "private"}],
+            "cooling": {"fans": [{"curve": "private"}]},
+            "gpu": [{"id": "private"}], "batteries": [{"model": "private"}],
+        });
+        let report = redacted(&local);
+        assert!(!report.to_string().contains("private"));
+        assert_eq!(report["configuration"]["profile_count"], 1);
+        assert_eq!(report["device"]["model"], "Laptop");
+        assert_eq!(report["capabilities"][0]["access"], "blocked");
+        assert_eq!(report["sensors"][0]["type"], "fan");
+        assert_eq!(local["capabilities"][0]["condition"], "private");
+    }
 
     #[test]
     fn diagnostic_is_a_single_readable_local_file() {

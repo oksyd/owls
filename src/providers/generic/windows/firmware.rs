@@ -66,6 +66,7 @@ pub(super) fn publish(
     bios: &Result<lenovo::Bios, lenovo::Error>,
     enabled: bool,
     console: bool,
+    sampled_at: u64,
 ) -> Option<Control> {
     let template = Capability {
         id: "lenovo.bios".into(),
@@ -73,7 +74,7 @@ pub(super) fn publish(
         kind: "firmware".into(),
         controller: CONTROLLER.into(),
         source: SOURCE.into(),
-        updated_at: state.timestamp,
+        updated_at: sampled_at,
         ..Default::default()
     };
     let data = match bios {
@@ -294,7 +295,7 @@ mod tests {
     #[test]
     fn only_confirmed_firmware_controls_and_guarded_mux_are_exposed() {
         let mut state = laptop();
-        assert!(publish(&mut state, &Ok(settings()), true, true).is_some());
+        assert!(publish(&mut state, &Ok(settings()), true, true, 1).is_some());
         let writable: Vec<_> = state.capabilities.iter().filter(|c| c.writable).collect();
         assert_eq!(writable.len(), 3);
         assert!(
@@ -331,7 +332,7 @@ mod tests {
                 3 => bios.methods = false,
                 _ => (),
             }
-            publish(&mut state, &Ok(bios), case != 4, true);
+            publish(&mut state, &Ok(bios), case != 4, true, 1);
             assert!(state.capabilities.iter().all(|c| !c.writable));
         }
     }
@@ -345,7 +346,7 @@ mod tests {
                     .insert("BootDisplayDevice".into(), "ExternalDisplay".into());
             }
             let mut state = laptop();
-            publish(&mut state, &Ok(bios), true, console);
+            publish(&mut state, &Ok(bios), true, console, 1);
             assert!(
                 state.capabilities.iter().all(
                     |c| !c.writable || (c.kind != "gpu_switch" && c.device != "GraphicsDevice")

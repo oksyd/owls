@@ -69,19 +69,35 @@ async fn regular(request: Request, timeout: Duration) -> Response {
 }
 
 async fn status(request: &Request, timeout: Duration) -> Response {
-    let started = Instant::now();
+    let deadline = Instant::now() + timeout;
     let mut reply = machine(request, timeout).await;
+    append_session(&mut reply, deadline).await;
+    reply
+}
+
+async fn append_session(reply: &mut Response, deadline: Instant) {
     if reply.success
         && let Some(snapshot) = &mut reply.snapshot
     {
         #[cfg(target_os = "linux")]
         if scroll::eligible() {
-            scroll::append(snapshot, timeout.saturating_sub(started.elapsed())).await;
+            scroll::append(snapshot, deadline.saturating_duration_since(Instant::now())).await;
         }
-        refresh::append(snapshot, timeout.saturating_sub(started.elapsed())).await;
-        aura::append(snapshot, timeout.saturating_sub(started.elapsed())).await;
+        refresh::append(snapshot, deadline.saturating_duration_since(Instant::now())).await;
+        aura::append(snapshot, deadline.saturating_duration_since(Instant::now())).await;
     }
-    reply
+}
+
+async fn local_read(probe: bool, remaining: Duration) -> Response {
+    if remaining.is_zero() {
+        return Response::new(9, "Local hardware query timed out");
+    }
+    let read = tokio::task::spawn_blocking(move || daemon::local_status(probe));
+    match tokio::time::timeout(remaining, read).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(_)) => Response::new(8, "Local reader stopped"),
+        Err(_) => Response::new(9, "Local hardware query timed out"),
+    }
 }
 
 async fn machine(request: &Request, timeout: Duration) -> Response {
@@ -91,12 +107,7 @@ async fn machine(request: &Request, timeout: Duration) -> Response {
         Err(_) if !ipc::session() && matches!(request.action, Action::Status | Action::Probe) => {
             let remaining = timeout.saturating_sub(started.elapsed());
             let probe = !request.dry_run && matches!(request.action, Action::Probe);
-            let read = tokio::task::spawn_blocking(move || daemon::local_status(probe));
-            match tokio::time::timeout(remaining, read).await {
-                Ok(Ok(response)) => response,
-                Ok(Err(_)) => Response::new(8, "Local reader stopped"),
-                Err(_) => Response::new(9, "Local hardware query timed out"),
-            }
+            local_read(probe, remaining).await
         }
         Err(error) => unavailable(error),
     }

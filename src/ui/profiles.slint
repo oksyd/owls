@@ -1,0 +1,129 @@
+import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { Button, Caption, Label, Theme, Words } from "components.slint";
+import { Field } from "editor.slint";
+
+export struct ProfileField {
+    label: string, choices: [string], selected: int,
+    custom: int, pair: bool, start: string, stop: string,
+}
+
+export component ProfileEditor inherits FocusScope {
+    in-out property <string> name;
+    in property <string> original;
+    in property <[ProfileField]> fields;
+    in property <bool> online;
+    in property <bool> can-start;
+    in property <bool> busy;
+    in property <bool> copied;
+    in property <string> error;
+    callback next();
+    callback retry();
+    callback cancel();
+    callback copy();
+    changed has-focus => { if self.has-focus { preview.focus(); } }
+    capture-key-pressed(event) => {
+        if event.text == Key.Tab && !event.modifiers.shift && preview.focused {
+            name-input.focus();
+            return accept;
+        }
+        return reject;
+    }
+    VerticalLayout {
+        padding: 16px;
+        spacing: 9px;
+        HorizontalLayout {
+            spacing: 6px;
+            Label {
+                text: root.original == "" ? Words.title("capture") : Words.title("profiles");
+                font-size: 17px;
+                font-weight: 650;
+                horizontal-stretch: 1;
+            }
+            Button {
+                label: root.copied ? @tr("Copied") : @tr("Copy TOML");
+                accessible-id: "profile-copy";
+                enabled: !root.busy;
+                clicked => { root.copy(); }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.border; }
+        area := ScrollView {
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            content-height: form.preferred-height;
+            form := VerticalLayout {
+                width: area.visible-width;
+                padding-right: 6px;
+                spacing: 9px;
+                name-input := LineEdit {
+                    accessible-id: "profile-name";
+                    accessible-label: @tr("Profile name");
+                    placeholder-text: @tr("Profile name");
+                    enabled: !root.busy;
+                    text <=> root.name;
+                    init => { self.focus(); }
+                }
+                Caption {
+                    wrap: word-wrap;
+                    text: root.original == "" ? @tr("Choose which current settings to save. Saving leaves hardware unchanged.") :
+                        @tr("Use a new name to save a copy. Built-in profiles can only be copied.");
+                }
+                for field[i] in root.fields: VerticalLayout {
+                    spacing: 4px;
+                    Caption { text: field.label; wrap: word-wrap; }
+                    ComboBox {
+                        accessible-id: "profile-field-" + i;
+                        accessible-label: field.label;
+                        min-width: 0px;
+                        enabled: !root.busy;
+                        model: field.choices;
+                        current-index: field.selected;
+                        selected(_) => { field.selected = self.current-index; }
+                    }
+                    if field.custom > 0 && field.selected == field.custom: HorizontalLayout {
+                        spacing: 10px;
+                        if field.pair: Field {
+                            key: "profile-start-" + i;
+                            label: @tr("Start below (%)");
+                            value: field.start;
+                            enabled: !root.busy;
+                            edit(value) => { field.start = value; }
+                        }
+                        Field {
+                            key: "profile-stop-" + i;
+                            label: @tr("Stop at (%)");
+                            value: field.stop;
+                            enabled: !root.busy;
+                            edit(value) => { field.stop = value; }
+                        }
+                    }
+                }
+            }
+        }
+        if root.error != "" || !root.online: Label {
+            wrap: word-wrap;
+            max-lines: 3;
+            text: root.error != "" ? Words.title(root.error) : @tr("Reconnect to preview this draft.");
+            color: Theme.error;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Button {
+                height: 37px;
+                horizontal-stretch: 1;
+                label: @tr("Cancel");
+                enabled: !root.busy;
+                clicked => { root.cancel(); }
+            }
+            preview := Button {
+                height: 37px;
+                horizontal-stretch: 1;
+                accessible-id: "profile-preview";
+                enabled: !root.busy;
+                solid: true;
+                label: root.busy ? @tr("Waiting…") : root.can-start ? Words.title("start_service") : root.online ? @tr("Preview") : @tr("Retry");
+                clicked => { if root.online { root.next(); } else { root.retry(); } }
+            }
+        }
+    }
+}

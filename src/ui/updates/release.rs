@@ -94,10 +94,18 @@ fn client(proxy: &str) -> Result<Client> {
 
 // Validate each GitHub redirect before connecting. All hops and the streamed
 // response body share the original deadline.
-fn get(client: &Client, address: &str, timeout: Duration) -> Result<ResponseStream> {
+fn get(
+    client: &Client,
+    address: &str,
+    timeout: Duration,
+    canceled: &dyn Fn() -> bool,
+) -> Result<ResponseStream> {
     let started = Instant::now();
     let mut url = release_url(None, address)?;
     for _ in 0..5 {
+        if canceled() {
+            return Err("network");
+        }
         let remaining = timeout.checked_sub(started.elapsed()).ok_or("network")?;
         let mut request = client
             .get(url.as_str())
@@ -109,6 +117,9 @@ fn get(client: &Client, address: &str, timeout: Duration) -> Result<ResponseStre
                 .map_err(|_| "network")?;
         }
         let response = request.send_stream().map_err(|_| "network")?;
+        if canceled() {
+            return Err("network");
+        }
         if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             return Ok(response);
         }
@@ -150,7 +161,7 @@ pub(super) enum Check {
     },
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Binary {
     url: String,
     name: String,
@@ -247,15 +258,16 @@ pub(super) async fn check(proxy: String) -> Result<Check> {
     let (tx, rx) = oneshot::channel();
     thread::Builder::new()
         .spawn(move || {
-            let _ = tx.send(check_release(&proxy));
+            let result = check_release(&proxy, &|| tx.is_closed());
+            let _ = tx.send(result);
         })
         .map_err(|_| "network")?;
     rx.await.map_err(|_| "network")?
 }
 
-fn check_release(proxy: &str) -> Result<Check> {
+fn check_release(proxy: &str, canceled: &dyn Fn() -> bool) -> Result<Check> {
     let client = client(proxy)?;
-    let response = get(&client, LATEST, METADATA_TIMEOUT)?;
+    let response = get(&client, LATEST, METADATA_TIMEOUT, canceled)?;
     let update = latest(response, super::install::managed(), PUBLIC_KEY.is_some())?;
     // Pin the signed name and digest before offering the user an installation.
     if let (
@@ -266,7 +278,12 @@ fn check_release(proxy: &str) -> Result<Check> {
         },
     ) = (PUBLIC_KEY, &update)
     {
-        let response = get(&client, &format!("{}.sig", binary.url), METADATA_TIMEOUT)?;
+        let response = get(
+            &client,
+            &format!("{}.sig", binary.url),
+            METADATA_TIMEOUT,
+            canceled,
+        )?;
         if response.status() != 200 {
             return Err("signature");
         }
@@ -304,7 +321,7 @@ pub(super) async fn download(
     transfer(
         &download.file,
         binary,
-        move |url| get(&client(&proxy)?, url, Duration::from_secs(600)),
+        move |url, canceled| get(&client(&proxy)?, url, Duration::from_secs(600), canceled),
         progress,
     )
     .await?;
@@ -314,7 +331,7 @@ pub(super) async fn download(
 async fn transfer(
     file: &std::fs::File,
     binary: Binary,
-    fetch: impl FnOnce(&str) -> Result<ResponseStream> + Send + 'static,
+    fetch: impl FnOnce(&str, &dyn Fn() -> bool) -> Result<ResponseStream> + Send + 'static,
     progress: impl Fn(i32),
 ) -> Result<()> {
     enum Event {
@@ -322,14 +339,15 @@ async fn transfer(
         Finished(Result<()>),
     }
 
-    // The task owns the path so cancellation removes the partial file even
-    // if the worker is still waiting for the socket.
-    let output = file.try_clone().map_err(|_| "install")?;
+    // Keep every open file handle in the cancelable task while the network
+    // thread is blocked. A late response must not write into a canceled stage.
+    let output = std::sync::Arc::new(file.try_clone().map_err(|_| "install")?);
+    let writer = DownloadWriter(std::sync::Arc::downgrade(&output));
     let (tx, mut rx) = mpsc::channel(1);
     thread::Builder::new()
         .spawn(move || {
-            let result = fetch(&binary.url).and_then(|response| {
-                save(response, &binary, output, |percent| {
+            let result = fetch(&binary.url, &|| tx.is_closed()).and_then(|response| {
+                save(response, &binary, writer, |percent| {
                     tx.blocking_send(Event::Progress(percent))
                         .map_err(|_| "network")
                 })
@@ -352,6 +370,20 @@ async fn transfer(
             Ok(Some(Event::Finished(result))) => return result,
             _ => return Err("network"),
         }
+    }
+}
+
+struct DownloadWriter(std::sync::Weak<std::fs::File>);
+
+impl Write for DownloadWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let file = self.0.upgrade().ok_or(std::io::ErrorKind::BrokenPipe)?;
+        (&*file).write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let file = self.0.upgrade().ok_or(std::io::ErrorKind::BrokenPipe)?;
+        (&*file).flush()
     }
 }
 

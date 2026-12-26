@@ -2,8 +2,13 @@
 //! Only providers perform hardware I/O. Auto never moves the MUX or kills clients.
 mod pending;
 
-use super::{Engine, Failure, Operation, Response, Result, Snapshot, Value, json, note, safety};
-use crate::core::{Capability, Change, Status};
+use super::{
+    Engine, Failure, Operation, Receipt, Response, Result, Snapshot, Value, json, note, safety,
+};
+use crate::core::{
+    Capability, Change, Status,
+    control::{Control, GraphicsMode},
+};
 use pending::Pending;
 use std::{
     path::Path,
@@ -12,8 +17,12 @@ use std::{
 
 struct Auto {
     controller: String,
+    source: String,
+    id: String,
+    device: String,
+    vendor: String,
     model: String,
-    board: String,
+    board: crate::core::Board,
     last: Value,
     power: Option<bool>,
     since: Instant,
@@ -103,13 +112,16 @@ impl Engine {
         confirmed: bool,
     ) -> Result<Response> {
         let cap = &op.capability;
-        let target = safety::graphics_target(self.state.ac_connected, &op.desired)?;
+        let Control::Graphics(mode) = op.control else {
+            return Err(Failure::new(3, "No verified graphics control path"));
+        };
+        let target = json!(mode.target(self.state.ac_connected)?);
         let reboot = !self.state.simulated && safety::mux_change(&cap.current, &target);
-        let auto = op.desired == "auto";
+        let auto = mode == GraphicsMode::Auto;
         let prior_auto = self.graphics.enabled();
         let mut row = json!({
             "kind": "gpu_switch", "device": cap.device, "previous": cap.current,
-            "desired": op.desired, "target": target, "actual": cap.current, "reboot": reboot,
+            "desired": op.desired(), "target": target, "actual": cap.current, "reboot": reboot,
             "policy": if prior_auto {"auto"} else {"manual"}, "status": "preview"
         });
         if safety::thinkpad_graphics(cap) {
@@ -141,15 +153,19 @@ impl Engine {
         let outcome = if changed {
             self.apply_graphics(cap, &target, reboot)
         } else {
-            Ok(())
+            Ok(Receipt::Verified)
         };
         let mut reply = match outcome {
-            Ok(()) => {
+            Ok(Receipt::Verified) => {
                 if auto {
                     self.graphics.auto = Some(Auto {
                         controller: cap.controller.clone(),
+                        source: cap.source.clone(),
+                        id: cap.id.clone(),
+                        device: cap.device.clone(),
+                        vendor: self.state.device.vendor.clone(),
                         model: self.state.device.model.clone(),
-                        board: self.state.motherboard.model.clone(),
+                        board: self.state.motherboard.clone(),
                         last: target.clone(),
                         power: self.state.ac_connected,
                         since: Instant::now(),
@@ -164,9 +180,12 @@ impl Engine {
                 });
                 Response::new(0, "Verified")
             }
+            Ok(pending) => {
+                row["status"] = json!("pending_reboot");
+                pending.report()
+            }
             Err(failure) => {
                 row["status"] = json!(match failure.code {
-                    7 => "pending_reboot",
                     9 | 12 => "unverified",
                     _ => "failed",
                 });
@@ -185,12 +204,17 @@ impl Engine {
         reply.data = json!([row]);
         note(
             &mut self.history,
-            &format!("GPU {} → {target} — {}", op.desired, reply.message),
+            &format!("GPU {} → {target} — {}", op.desired(), reply.message),
         );
         Ok(reply)
     }
 
-    fn apply_graphics(&mut self, cap: &Capability, target: &Value, reboot: bool) -> Result<()> {
+    fn apply_graphics(
+        &mut self,
+        cap: &Capability,
+        target: &Value,
+        reboot: bool,
+    ) -> Result<Receipt> {
         let result = self.provider.write(cap, target);
         if reboot
             && result
@@ -202,11 +226,12 @@ impl Engine {
             self.graphics.pending.clear();
         }
         let probe = self.refresh(true);
-        result?;
+        if let Some(receipt) = Receipt::from_driver(result)? {
+            return Ok(receipt);
+        }
         if reboot {
-            return Err(Failure::new(
-                7,
-                "Restart to verify the requested graphics mode",
+            return Ok(Receipt::PendingReboot(
+                "Restart to verify the requested graphics mode".into(),
             ));
         }
         probe.map_err(|_| Failure::new(12, "GPU mode readback unavailable"))?;
@@ -225,7 +250,7 @@ impl Engine {
                 "GPU mode readback mismatch. Check graphics status before retrying",
             ));
         }
-        Ok(())
+        Ok(Receipt::Verified)
     }
 
     pub(super) fn graphics_tick(&mut self, now: Instant) {
@@ -243,25 +268,46 @@ impl Engine {
     }
 
     fn follow_power(&mut self, auto: &mut Auto, now: Instant) -> Result<()> {
-        let cap = self
+        let changed = || {
+            Failure::new(
+                6,
+                "Graphics controller, permissions or mode changed externally",
+            )
+        };
+        let mut channels = self
             .state
             .capabilities
             .iter()
-            .find(|cap| cap.kind == "gpu_switch");
-        if self.state.device.model != auto.model
-            || self.state.motherboard.model != auto.board
-            || cap.is_none_or(|c| {
-                c.controller != auto.controller
-                    || c.current != auto.last
-                    || !c.writable
-                    || !c.verified
-                    || !safety::supports_auto(c)
-            })
+            .filter(|cap| cap.kind == "gpu_switch");
+        let cap = channels.next().ok_or_else(changed)?;
+        if channels.next().is_some()
+            || self.state.device.vendor != auto.vendor
+            || self.state.device.model != auto.model
+            || self.state.motherboard != auto.board
+            || cap.controller != auto.controller
+            || cap.source != auto.source
+            || cap.id != auto.id
+            || cap.device != auto.device
         {
-            return Err(Failure::new(
-                6,
-                "Graphics controller, permissions or mode changed externally",
-            ));
+            return Err(changed());
+        }
+        if self.state.deferred.contains(&"gpu_switch")
+            && cap.status == Status::Unavailable
+            && !cap.verified
+            && !cap.writable
+            && !cap.readable
+            && cap.current.is_null()
+        {
+            // Restart the AC debounce after a successful probe. No command
+            // is scheduled until the mode and authorization match again.
+            auto.power = None;
+            auto.retry_after = None;
+            auto.reason = cap.condition.clone();
+            return Ok(());
+        }
+        if cap.current != auto.last || !cap.writable || !cap.verified || !safety::supports_auto(cap)
+        {
+            return Err(changed());
         }
         if auto.power != self.state.ac_connected {
             auto.since = now;
@@ -285,7 +331,7 @@ impl Engine {
                 value: json!("auto"),
             },
         )?;
-        let target = safety::graphics_target(auto.power, &op.desired)?;
+        let target = json!(GraphicsMode::Auto.target(auto.power)?);
         if target == auto.last {
             return Ok(());
         }

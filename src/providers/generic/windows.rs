@@ -1,8 +1,11 @@
-use super::{base, is_rog_notebook, monitor, reading};
+use super::{
+    base, is_rog_notebook, monitor, reading,
+    source::{self, Source},
+};
 use crate::core::{Battery, Capability, Failure, Gpu, Provider, Snapshot, Status, now_ms};
 use crate::hal::{
     CpuTime, Identity,
-    win32::{self, battery, devices, lenovo, storage},
+    win32::{self, battery, devices, graphics::Driver, lenovo, storage},
 };
 use serde_json::{Value, json};
 use std::{
@@ -23,30 +26,102 @@ pub(crate) fn supported_laptop(state: &Snapshot) -> bool {
     is_rog_notebook(state) || firmware::thinkpad(state)
 }
 
-pub(crate) fn matches_laptop(device: &crate::core::Device, board: &crate::core::Board) -> bool {
+/// Discovery without querying the power, graphics, battery or WMI providers.
+pub(crate) fn local_laptop() -> Option<(crate::core::Device, crate::core::Board)> {
     let live = base(win32::identity(), None);
-    supported_laptop(&live)
-        && live.device.vendor == device.vendor
-        && live.device.model == device.model
-        && &live.motherboard == board
+    supported_laptop(&live).then_some((live.device, live.motherboard))
+}
+
+pub(crate) fn matches_laptop(device: &crate::core::Device, board: &crate::core::Board) -> bool {
+    local_laptop().is_some_and(|(live, motherboard)| {
+        live.vendor == device.vendor && live.model == device.model && &motherboard == board
+    })
+}
+
+#[derive(Default)]
+struct Asus {
+    gpu: Option<graphics::Control>,
+    rog: Option<rog::Control>,
+}
+
+fn rog_input(state: &Snapshot) -> Snapshot {
+    // Command discovery requires a single physical battery and checks for
+    // an active NVIDIA driver. A missing dependency never authorizes a write.
+    let mut input = source::context(state);
+    input.batteries.clone_from(&state.batteries);
+    input.gpu.clone_from(&state.gpu);
+    input
+}
+
+#[derive(Default)]
+struct LenovoPm {
+    light: Option<keyboard::Control>,
+    charge: Option<thinkpad::Control>,
+}
+
+// Sample control data on the owning driver thread. Keep the original time
+// across status queries so a cached value cannot confirm a later write.
+struct Sample<T> {
+    started: Instant,
+    timestamp: u64,
+    data: T,
+}
+
+impl<T> Sample<T> {
+    fn read(
+        slot: &mut Option<Self>,
+        seconds: u64,
+        timestamp: u64,
+        read: impl FnOnce() -> T,
+    ) -> &Self {
+        if slot
+            .as_ref()
+            .is_some_and(|sample| sample.started.elapsed() >= Duration::from_secs(seconds))
+        {
+            *slot = None;
+        }
+        slot.get_or_insert_with(|| Self {
+            started: Instant::now(),
+            timestamp,
+            data: read(),
+        })
+    }
+}
+
+#[derive(Default)]
+struct Bios {
+    sample: Option<Sample<Result<lenovo::Bios, lenovo::Error>>>,
+    firmware: Option<firmware::Control>,
+}
+
+impl Bios {
+    fn publish(&mut self, state: &mut Snapshot, allow: bool) {
+        let sample = Sample::read(&mut self.sample, 15, state.timestamp, || {
+            lenovo::read(firmware::thinkpad(state))
+        });
+        self.firmware = firmware::publish(
+            state,
+            &sample.data,
+            allow,
+            win32::graphics::local_console(),
+            sample.timestamp,
+        );
+    }
 }
 
 pub struct Generic {
     allow_writes: bool,
     firmware_identity: Option<Identity>,
-    gpu: Option<graphics::Control>,
-    rog: Option<rog::Control>,
-    panel: brightness::Panel,
+    asus: Source<Asus>,
+    pm: Source<LenovoPm>,
+    bios: Source<Bios>,
+    panel: Source<brightness::Panel>,
+    power: Source<power::Control>,
     previous: Option<CpuTime>,
     devices: Inventory<Snapshot>,
     machine: Inventory<storage::Inventory>,
     thermal: Inventory<Vec<(String, f64)>>,
     board: Inventory<strix::Sample>,
-    bios: Inventory<Result<lenovo::Bios, lenovo::Error>>,
-    firmware: Option<firmware::Control>,
-    power: power::Control,
-    light: Option<keyboard::Control>,
-    charge: Option<thinkpad::Control>,
 }
 
 impl Generic {
@@ -54,20 +129,39 @@ impl Generic {
         Self {
             allow_writes,
             firmware_identity: None,
-            gpu: None,
-            rog: None,
-            panel: Default::default(),
+            asus: Source::guarded(Driver::Asus),
+            pm: Source::guarded(Driver::LenovoPm),
+            bios: Source::guarded(Driver::LenovoBios),
+            power: Source::guarded(Driver::PowerPlan),
+            panel: Source::guarded(Driver::Backlight),
             previous: None,
             devices: Inventory::default(),
             machine: Inventory::default(),
             thermal: Inventory::default(),
             board: Inventory::default(),
-            bios: Inventory::default(),
-            firmware: None,
-            power: power::Control::default(),
-            light: None,
-            charge: None,
         }
+    }
+}
+
+impl<T: Default + Send + 'static> Source<T> {
+    fn write(
+        &mut self,
+        cap: &Capability,
+        write: impl FnOnce(&mut T, &Capability) -> Result<(), Failure> + Send + 'static,
+    ) -> Result<(), Failure> {
+        // A timeout returns control to the caller before the driver finishes.
+        // Keep this operation alive on the thread that touches the hardware.
+        #[cfg(feature = "desktop")]
+        let write = {
+            let activity = crate::desktop_policy::DESKTOP
+                .begin()
+                .ok_or_else(|| Failure::new(6, "Another controller owns this channel"))?;
+            move |driver: &mut T, cap: &Capability| {
+                let _activity = activity;
+                write(driver, cap)
+            }
+        };
+        self.control(cap, write)
     }
 }
 
@@ -96,53 +190,71 @@ impl Provider for Generic {
                 Some(mhz),
             ));
         }
-        batteries(&mut state, win32::power(), battery::enumerate());
-        self.power.publish(&mut state, self.allow_writes);
+        let power = win32::power();
+        state.ac_connected = power.ac;
+        let allow = self.allow_writes;
+        let deadline = source::deadline();
         let vendor = state.device.vendor.to_ascii_lowercase();
         let is_lenovo = vendor.contains("lenovo");
         let management = is_lenovo || vendor.starts_with("asus");
-        if let Some(data) = self.devices.refresh(60, move || {
-            let mut data = Snapshot {
-                timestamp: now_ms(),
-                ..Default::default()
-            };
-            for gpu in devices::graphics() {
-                driver(&mut data, gpu, true);
-            }
-            for panel in win32::display::active() {
-                let size = panel
-                    .resolution
-                    .map(|(w, h)| format!("{w}×{h}"))
-                    .unwrap_or_default();
-                data.capabilities.push(Capability {
-                    id: format!("{}.refresh", panel.id),
-                    kind: "display_refresh_rate".into(),
-                    device: panel.id,
-                    controller: format!("{} {} {size}", panel.name, panel.connector)
-                        .trim()
-                        .into(),
-                    source: "QueryDisplayConfig".into(),
-                    current: json!((panel.hz * 1000.).round() / 1000.),
-                    unit: "Hz".into(),
-                    status: Status::ReadOnly,
-                    readable: true,
-                    verified: true,
-                    updated_at: data.timestamp,
-                    ..Default::default()
-                });
-            }
-            if management {
-                for device in devices::management() {
-                    driver(&mut data, device, false);
-                }
-            }
-            data
-        }) {
-            state.gpu.extend_from_slice(&data.gpu);
-            state.controllers.extend_from_slice(&data.controllers);
-            state.capabilities.extend_from_slice(&data.capabilities);
+        let plan = self
+            .power
+            .begin(source::context(&state), move |power, state| {
+                power.publish(state, allow)
+            });
+        let panel = (state.device.kind == "laptop").then(|| {
+            self.panel
+                .begin(source::context(&state), move |panel, state| {
+                    panel.publish(state, allow)
+                })
+        });
+        let bios = is_lenovo.then(|| {
+            self.bios
+                .begin(source::context(&state), move |bios, state| {
+                    bios.publish(state, allow)
+                })
+        });
+        self.machine.start(300, storage::inventory);
+        self.thermal.start(5, win32::thermal_zones);
+        self.devices.start(60, move || device_inventory(management));
+        // Only ThinkPad PM depends on the driver registry. Use one generation
+        // for both the driver rows and the associated controls.
+        let mut pm_input = source::context(&state);
+        if is_lenovo {
+            self.devices.append_devices(&mut state);
+            pm_input.capabilities.extend(
+                state
+                    .capabilities
+                    .iter()
+                    .filter(|cap| cap.kind == "system_driver")
+                    .cloned(),
+            );
         }
-        if let Some(data) = self.machine.refresh(300, storage::inventory) {
+        let pm = self.pm.begin(pm_input, move |pm, state| {
+            batteries(state, power, battery::enumerate());
+            if is_lenovo {
+                pm.light = keyboard::publish(state, allow);
+                pm.charge = thinkpad::publish(state, allow);
+            }
+        });
+        if !is_lenovo {
+            self.devices.append_devices(&mut state);
+        }
+        pm.finish(&mut state, deadline);
+        // SCI settings share a driver with GPU mode. Start one serial scan
+        // after the battery and graphics inputs, even when one timed out.
+        let asus = is_rog_notebook(&state).then(|| {
+            let until = source::deadline();
+            let scan = self.asus.begin(rog_input(&state), move |asus, state| {
+                *asus = Asus::default();
+                if let Some(sci) = graphics::Sci::open(state, allow) {
+                    asus.gpu = graphics::probe(state, &sci);
+                    asus.rog = rog::publish(state, sci);
+                }
+            });
+            (scan, until)
+        });
+        if let Some(data) = self.machine.latest(300) {
             state.storage.clone_from(&data.disks);
             if let Some(os) = &data.os {
                 state.device.os.clone_from(os);
@@ -151,21 +263,11 @@ impl Provider for Generic {
                 state.device.kernel.clone_from(version);
             }
         }
-        self.light = keyboard::publish(&mut state, self.allow_writes);
-        self.charge = thinkpad::publish(&mut state, self.allow_writes);
-        self.firmware = None;
-        if is_lenovo {
-            let thinkpad = firmware::thinkpad(&state);
-            if let Some(bios) = self.bios.refresh(15, move || lenovo::read(thinkpad)) {
-                self.firmware = firmware::publish(
-                    &mut state,
-                    bios,
-                    self.allow_writes,
-                    win32::graphics::local_console(),
-                );
-            }
+        plan.finish(&mut state, deadline);
+        if let Some(bios) = bios {
+            bios.finish(&mut state, deadline);
         }
-        if let Some(zones) = self.thermal.refresh(5, win32::thermal_zones) {
+        if let Some(zones) = self.thermal.latest(5) {
             for (i, (id, celsius)) in zones.iter().enumerate() {
                 state.sensors.push(reading(
                     &format!("zone.{id}.temperature"),
@@ -178,23 +280,24 @@ impl Provider for Generic {
                 ));
             }
         }
-        self.panel.publish(&mut state, self.allow_writes);
+        if let Some(panel) = panel {
+            panel.finish(&mut state, deadline);
+        }
         strix::publish(&mut state, &mut self.board);
-        self.gpu = None;
-        self.rog = None;
-        if let Some(sci) = graphics::Sci::open(&mut state, self.allow_writes) {
-            self.gpu = graphics::probe(&mut state, &sci);
-            self.rog = rog::publish(&mut state, sci);
+        if let Some((scan, until)) = asus {
+            scan.finish(&mut state, until);
         }
         monitor(&mut state, "win32");
         Ok(state)
     }
 
     fn battery_identity(&mut self, cap: &Capability) -> Result<String, Failure> {
-        self.charge
-            .as_ref()
-            .ok_or_else(graphics::unsupported)?
-            .battery_identity(cap)
+        self.pm.control(cap, |pm, cap| {
+            pm.charge
+                .as_ref()
+                .ok_or_else(graphics::unsupported)?
+                .battery_identity(cap)
+        })
     }
 
     fn begin_full(&mut self, cap: &Capability, value: &Value) -> Result<(), Failure> {
@@ -209,31 +312,38 @@ impl Provider for Generic {
     }
 
     fn check_gpu(&mut self, cap: &Capability, value: &Value) -> Result<(), Failure> {
+        let value = value.clone();
         if cap.id == firmware::GPU {
-            return self
-                .firmware
+            return self.bios.control(cap, move |bios, cap| {
+                bios.firmware
+                    .as_ref()
+                    .ok_or_else(graphics::unsupported)?
+                    .apply(cap, &value, true)
+            });
+        }
+        self.asus.control(cap, move |asus, cap| {
+            asus.gpu
                 .as_ref()
                 .ok_or_else(graphics::unsupported)?
-                .apply(cap, value, true);
-        }
-        self.gpu
-            .as_ref()
-            .ok_or_else(graphics::unsupported)?
-            .check(cap, value)
+                .check(cap, &value)
+        })
     }
 
     fn verify_gpu_route(&mut self, cap: &Capability) -> Result<(), Failure> {
         if cap.id == firmware::GPU {
-            return self
-                .firmware
+            return self.bios.control(cap, |bios, cap| {
+                bios.firmware
+                    .as_ref()
+                    .ok_or_else(graphics::unsupported)?
+                    .route(cap)
+            });
+        }
+        self.asus.control(cap, |asus, cap| {
+            asus.gpu
                 .as_ref()
                 .ok_or_else(graphics::unsupported)?
-                .route(cap);
-        }
-        self.gpu
-            .as_ref()
-            .ok_or_else(graphics::unsupported)?
-            .verify_route(cap)
+                .verify_route(cap)
+        })
     }
 
     fn gpu_processes(&mut self) -> Result<Value, Failure> {
@@ -244,51 +354,62 @@ impl Provider for Generic {
         if !self.allow_writes {
             return Err(graphics::unsupported());
         }
+        let value = value.clone();
         if cap.controller == "Lenovo PM Device"
             && matches!(
                 cap.kind.as_str(),
                 "battery_charge_threshold" | "battery_charge_limit"
             )
         {
-            return self
-                .charge
-                .take()
-                .ok_or_else(graphics::unsupported)?
-                .write(cap, value);
+            return self.pm.write(cap, move |pm, cap| {
+                pm.charge
+                    .take()
+                    .ok_or_else(graphics::unsupported)?
+                    .write(cap, &value)
+            });
         }
         if cap.kind == "display_brightness" {
-            return self.panel.write(cap, value);
+            return self
+                .panel
+                .write(cap, move |panel, cap| panel.write(cap, &value));
         }
         if cap.controller == "asus-sci" && cap.kind != "gpu_switch" {
-            return self
-                .rog
-                .take()
-                .ok_or_else(graphics::unsupported)?
-                .write(cap, value);
+            return self.asus.write(cap, move |asus, cap| {
+                asus.rog
+                    .take()
+                    .ok_or_else(graphics::unsupported)?
+                    .write(cap, &value)
+            });
         }
         if cap.kind == "keyboard_backlight" {
-            return self
-                .light
-                .take()
-                .ok_or_else(graphics::unsupported)?
-                .write(cap, value);
+            return self.pm.write(cap, move |pm, cap| {
+                pm.light
+                    .take()
+                    .ok_or_else(graphics::unsupported)?
+                    .write(cap, &value)
+            });
         }
         if matches!(cap.kind.as_str(), "performance_profile" | "cpu_boost") {
-            return self.power.write(cap, value);
+            return self
+                .power
+                .write(cap, move |power, cap| power.write(cap, &value));
         }
         if cap.kind == "firmware" || cap.id == firmware::GPU {
-            let control = self.firmware.take().ok_or_else(graphics::unsupported)?;
-            self.bios.invalidate();
-            return control.apply(cap, value, false);
+            return self.bios.write(cap, move |bios, cap| {
+                let control = bios.firmware.take().ok_or_else(graphics::unsupported)?;
+                bios.sample = None;
+                control.apply(cap, &value, false)
+            });
         }
         if cap.kind != "gpu_switch" {
             return Err(graphics::unsupported());
         }
-        let result = self
-            .gpu
-            .take()
-            .ok_or_else(graphics::unsupported)?
-            .write(cap, value);
+        let result = self.asus.write(cap, move |asus, cap| {
+            asus.gpu
+                .take()
+                .ok_or_else(graphics::unsupported)?
+                .write(cap, &value)
+        });
         // The set of present adapters changes when Eco is toggled.
         self.devices.invalidate();
         result
@@ -375,38 +496,20 @@ impl<T: Send + 'static> Inventory<T> {
         self.started = None;
     }
     fn refresh(&mut self, seconds: u64, scan: impl FnOnce() -> T + Send + 'static) -> Option<&T> {
-        self.refresh_with_grace(seconds, Duration::ZERO, scan)
-            .map(|(_, value)| value)
+        self.start(seconds, scan);
+        self.latest(seconds)
     }
 
-    fn refresh_with_grace(
-        &mut self,
-        seconds: u64,
-        grace: Duration,
-        scan: impl FnOnce() -> T + Send + 'static,
-    ) -> Option<(Instant, &T)> {
+    fn start(&mut self, seconds: u64, scan: impl FnOnce() -> T + Send + 'static) {
         // A completed scan can already be due for renewal when the tray
         // polls. Collect it before deciding whether to start another one.
         self.collect_sample(Duration::ZERO);
-        let lifetime = Duration::from_secs(seconds + 2);
-        let mut wait = Duration::ZERO;
         if self.pending.is_none()
             && self
                 .started
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(seconds))
         {
             let (tx, rx) = mpsc::sync_channel(1);
-            if self.started.is_none() {
-                wait = Duration::from_millis(if seconds <= 5 { 80 } else { 350 });
-            } else if self
-                .data
-                .as_ref()
-                .is_none_or(|(t, _)| t.elapsed() > lifetime)
-            {
-                // After sleep or a long tray interval, give the new scan a
-                // bounded chance to finish without extending the old sample.
-                wait = grace;
-            }
             self.started = Some(Instant::now());
             if std::thread::Builder::new()
                 .name("owls-inventory".into())
@@ -418,9 +521,19 @@ impl<T: Send + 'static> Inventory<T> {
                 self.pending = Some(rx);
             }
         }
+    }
+
+    fn latest(&mut self, seconds: u64) -> Option<&T> {
+        let lifetime = Duration::from_secs(seconds + 2);
+        let wait = if self.data.is_none() {
+            Duration::from_millis(if seconds <= 5 { 80 } else { 350 })
+                .saturating_sub(self.started?.elapsed())
+        } else {
+            Duration::ZERO
+        };
         self.collect_sample(wait);
         let (sampled, data) = self.data.as_ref()?;
-        (sampled.elapsed() <= lifetime).then_some((*sampled, data))
+        (sampled.elapsed() <= lifetime).then_some(data)
     }
 
     fn collect_sample(&mut self, wait: Duration) {
@@ -437,6 +550,54 @@ impl<T: Send + 'static> Inventory<T> {
             }
         }
     }
+}
+
+impl Inventory<Snapshot> {
+    fn append_devices(&mut self, state: &mut Snapshot) {
+        if let Some(data) = self.latest(60) {
+            state.gpu.extend_from_slice(&data.gpu);
+            state.controllers.extend_from_slice(&data.controllers);
+            state.capabilities.extend_from_slice(&data.capabilities);
+        }
+    }
+}
+
+fn device_inventory(management: bool) -> Snapshot {
+    let mut data = Snapshot {
+        timestamp: now_ms(),
+        ..Default::default()
+    };
+    for gpu in devices::graphics() {
+        driver(&mut data, gpu, true);
+    }
+    for panel in win32::display::active() {
+        let size = panel
+            .resolution
+            .map(|(w, h)| format!("{w}×{h}"))
+            .unwrap_or_default();
+        data.capabilities.push(Capability {
+            id: format!("{}.refresh", panel.id),
+            kind: "display_refresh_rate".into(),
+            device: panel.id,
+            controller: format!("{} {} {size}", panel.name, panel.connector)
+                .trim()
+                .into(),
+            source: "QueryDisplayConfig".into(),
+            current: json!((panel.hz * 1000.).round() / 1000.),
+            unit: "Hz".into(),
+            status: Status::ReadOnly,
+            readable: true,
+            verified: true,
+            updated_at: data.timestamp,
+            ..Default::default()
+        });
+    }
+    if management {
+        for device in devices::management() {
+            driver(&mut data, device, false);
+        }
+    }
+    data
 }
 
 fn driver(state: &mut Snapshot, device: devices::Device, graphics: bool) {

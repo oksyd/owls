@@ -275,7 +275,7 @@ fn fan_only_returns_manual_non_emergency_level_to_automatic_control() {
     };
     assert!(crate::core::safety::prepare(&snapshot, &request(json!("custom"))).is_err());
     let op = crate::core::safety::prepare(&snapshot, &request(json!("auto"))).unwrap();
-    provider.write(&op.capability, &op.desired).unwrap();
+    provider.write(&op.capability, &op.desired()).unwrap();
     assert_eq!(cap(&mut provider, id).current, "auto");
     assert_eq!(tree.get(WATCHDOG), "0");
     assert_eq!(tree.get(&format!("{FAN}/pwm1")), "145");

@@ -42,6 +42,32 @@ fn fixture() -> serde_json::Value {
 }
 
 #[test]
+fn retry_keeps_the_same_release_and_digest_without_a_metadata_request() {
+    use super::super::{Action, Updater};
+
+    let updater = Updater::default();
+    let release = select(
+        serde_json::from_value(fixture()).unwrap(),
+        &Version::new(99, 9, 0),
+        false,
+        false,
+    )
+    .unwrap();
+    updater.result.replace(Some(release));
+    let offered = updater.binary().unwrap();
+    for error in ["network", "install", "busy", "integrity"] {
+        assert_eq!(updater.failure(Action::Download, error), error);
+        assert_eq!(updater.failure(Action::Automatic, "network"), "");
+        let retry = updater.binary().unwrap();
+        assert_eq!(retry.url, offered.url);
+        assert_eq!(retry.sha, offered.sha);
+        assert_eq!(retry.size, offered.size);
+    }
+    assert_eq!(updater.failure(Action::Check, "signature"), "signature");
+    assert!(updater.binary().is_none());
+}
+
+#[test]
 fn proxy_and_redirect_boundaries() {
     for proxy in [
         "",
@@ -317,7 +343,7 @@ async fn chunked_download_verifies_the_entire_stream_and_enforces_the_size_limit
     transfer(
         file.as_file(),
         binary,
-        move |_| Ok(stream(body)),
+        move |_, _| Ok(stream(body)),
         |percent| {
             assert!(percent > progress.get());
             progress.set(percent);
@@ -331,12 +357,22 @@ async fn chunked_download_verifies_the_entire_stream_and_enforces_the_size_limit
 
 #[test]
 fn exiting_during_a_stalled_download_does_not_wait_for_the_network() {
+    stalled_download(false);
+}
+
+#[test]
+fn canceling_a_stalled_download_removes_the_partial_file_before_the_worker_returns() {
+    stalled_download(true);
+}
+
+fn stalled_download(cancel: bool) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
         .unwrap();
     let (started, ready) = oneshot::channel();
     let (resume, wait) = std::sync::mpsc::channel();
+    let (done, stopped) = std::sync::mpsc::channel();
     let binary = Binary {
         url: DOWNLOAD.into(),
         name: "owls".into(),
@@ -344,15 +380,15 @@ fn exiting_during_a_stalled_download_does_not_wait_for_the_network() {
         sha: String::new(),
     };
     let file = tempfile::NamedTempFile::new().unwrap();
-    #[cfg(target_os = "linux")]
     let partial = file.path().to_owned();
-    runtime.spawn(async move {
+    let task = runtime.spawn(async move {
         transfer(
             file.as_file(),
             binary,
-            move |_| {
+            move |_, canceled| {
                 started.send(()).unwrap();
                 let _ = wait.recv_timeout(Duration::from_secs(5));
+                let _ = done.send(canceled());
                 Err("network")
             },
             |_| {},
@@ -360,9 +396,14 @@ fn exiting_during_a_stalled_download_does_not_wait_for_the_network() {
         .await
     });
     runtime.block_on(ready).unwrap();
-    drop(runtime);
-    #[cfg(target_os = "linux")]
+    if cancel {
+        task.abort();
+        assert!(runtime.block_on(task).unwrap_err().is_cancelled());
+    } else {
+        drop(runtime);
+    }
     assert!(!partial.exists());
-    // The worker must still be waiting when the UI runtime has shut down.
+    // Cancellation and shutdown both finish before the socket unblocks.
     resume.send(()).unwrap();
+    assert!(stopped.recv_timeout(Duration::from_secs(2)).unwrap());
 }

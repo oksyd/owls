@@ -41,6 +41,17 @@ pub(crate) fn text<'a>(english: &'a str, chinese: &'a str) -> &'a str {
     if is_zh() { chinese } else { english }
 }
 
+pub(crate) fn override_notice(change: &serde_json::Value) -> Option<String> {
+    let minutes = change.get("override_minutes")?.as_u64()?;
+    Some(if is_zh() {
+        format!("应用后，自动化将暂停 {minutes} 分钟，可提前恢复。")
+    } else {
+        format!(
+            "Applying these changes pauses automation for {minutes} minutes. You can resume it early."
+        )
+    })
+}
+
 pub(crate) fn message(source: &str) -> Cow<'_, str> {
     translate(source, is_zh())
 }

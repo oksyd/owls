@@ -1,3 +1,5 @@
+mod rules;
+
 use super::*;
 use crate::core::Capability;
 use crate::providers::mock::Mock;
@@ -48,6 +50,7 @@ fn stale_previews_and_firmware_confirmation() {
     req.expected_revision = Some(snapshot(&mut service).revision);
     let pending = service.handle(req);
     assert_eq!(pending.code, 7);
+    assert_eq!(pending.outcome(), Outcome::PendingReboot);
     assert_eq!(pending.data[0]["actual"]["pending"], "enabled");
     assert_eq!(pending.data[0]["actual"]["current"], "disabled");
 }
@@ -674,6 +677,16 @@ fn write_only_controls_require_an_individual_preview_and_never_claim_readback() 
     assert_eq!(writes.load(Ordering::Relaxed), 1);
     assert_eq!(result.code, 12);
     assert!(!result.success);
+    assert_eq!(result.outcome(), Outcome::AcceptedWithoutReadback);
+    assert!(
+        !result
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .alerts
+            .iter()
+            .any(|s| s.contains("Request accepted"))
+    );
     assert_eq!(result.data[0]["status"], "unverified");
     assert!(result.data[0]["actual"].is_null());
     assert!(result.snapshot.unwrap().capabilities[0].current.is_null());

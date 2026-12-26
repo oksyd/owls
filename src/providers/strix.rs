@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub(crate) use linux::{Control, Settings, probe};
+pub(crate) use linux::{Control, probe};
 
 pub(super) fn offers(
     temperatures: [u8; 5],

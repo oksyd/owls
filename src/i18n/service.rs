@@ -10,6 +10,32 @@ pub(super) fn translate(source: &str) -> Option<Cow<'_, str>> {
 
 fn fixed(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Use either battery or batteries in a profile" => {
+            "同一方案中不能同时使用 battery 和 batteries"
+        }
+        "Specify a device for each battery in the profile" => "请在方案中为每块电池指定设备",
+        // Shared hardware recovery guidance
+        "Restart the computer to finish the pending change." => "重启电脑以完成待生效的更改。",
+        "Reopen Owls as administrator on the active Windows desktop." => {
+            "在当前 Windows 桌面上以管理员身份重新打开 Owls。"
+        }
+        "Start the Owls service and refresh." => "启动 Owls 服务并刷新。",
+        "Check access permissions for the hardware controller." => "检查硬件控制器的访问权限。",
+        "Check the device driver and scan again." => "检查设备驱动并重新检测。",
+        "Check external displays, GPU activity and pending restarts." => {
+            "检查外接显示器、显卡占用及待重启的更改。"
+        }
+        "Check which other application controls this device." => {
+            "检查是否有其他应用正在控制此设备。"
+        }
+        "Connect AC power and refresh." => "接通交流电源并刷新。",
+        "Check the power source and refresh." => "检查供电状态并刷新。",
+        "Refresh to retry the hardware query." => "刷新以重新读取硬件状态。",
+        "Check the current setting and scan again." => "确认当前设置后重新检测。",
+        "Review the device requirements before retrying." => "检查设备的操作要求后重试。",
+        "The device exposes no supported control for this setting." => {
+            "设备没有提供受支持的调节接口。"
+        }
         // Service control and IPC
         "OK" => "成功",
         "Verified" => "已验证",
@@ -127,11 +153,15 @@ fn fixed(source: &str) -> Option<&'static str> {
         "Invalid profile TOML or unknown fields" => "配置方案的 TOML 格式无效或包含未知字段",
         "Expected a readable profile file" => "请提供可读取的配置方案文件",
         "Missing profile data" => "缺少配置方案数据",
+        "Profile is unchanged" => "配置方案没有变化",
         "Empty profile" => "配置方案为空",
         "Profile exceeds 64 KiB" => "配置方案超过 64 KiB",
         "Profile name already exists" => "配置方案名称已存在",
         "Profile unavailable for this device" => "此设备无法使用该配置方案",
         "Only user profiles can be deleted" => "只能删除用户创建的配置方案",
+        "Remove rules that use this profile before deleting it" => {
+            "请先移除使用该配置方案的规则，再删除此方案"
+        }
         "Apply STRIX headers and desktop lighting separately from profiles" => {
             "STRIX 接口和桌面灯效需在配置方案之外单独设置"
         }
@@ -139,6 +169,20 @@ fn fixed(source: &str) -> Option<&'static str> {
             "无法通过配置方案更改 ThinkPad BIOS 设置"
         }
         "Unknown automation command" => "未知的自动化命令",
+        "Add a rule before enabling automation" => "请先添加规则，再启用自动化",
+        "Enable a rule before enabling automation" => "请先启用至少一条规则，再启用自动化。",
+        "Enable automation before pausing or resuming" => "请先启用自动化，再暂停或恢复运行",
+        "Rule not found" => "找不到该规则",
+        "Preview and confirm the rule change" => "请预览并确认规则更改",
+        "Service settings changed. Reopen the rule and review it again" => {
+            "服务设置已更改，请重新打开规则并检查"
+        }
+        "Service configuration changed on disk. Review the current settings" => {
+            "服务配置文件已更改，请检查当前设置"
+        }
+        "Automation settings changed. Review the rules before resuming" => {
+            "自动化设置已更改，请检查规则后恢复运行"
+        }
         "Applied settings changed externally. Automation paused." => {
             "已应用的设置被外部修改。自动化已暂停。"
         }

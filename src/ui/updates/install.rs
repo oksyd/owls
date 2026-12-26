@@ -3,12 +3,63 @@
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, Command, Stdio},
+    time::Duration,
 };
 
 use tempfile::TempDir;
 
 const RELEASE: &str = "https://github.com/oksyd/owls/releases/latest";
+const UPDATE_CHILD: &str = "OWLS_UPDATE_CHILD";
+
+pub(crate) fn replacement() -> bool {
+    env::var_os(UPDATE_CHILD).as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
+// The replacement sends a single acknowledgement over its inherited pipe.
+// Neither process creates a marker on the desktop or accepts a path from IPC.
+pub(super) fn acknowledge_startup() {
+    use std::io::Write;
+
+    if replacement() {
+        let mut out = io::stdout().lock();
+        let _ = writeln!(out, "Owls ready {}", std::process::id()).and_then(|_| out.flush());
+    }
+}
+
+fn wait_until_ready(mut child: Child, timeout: Duration) -> io::Result<Child> {
+    use std::{
+        io::{BufRead, BufReader, Read},
+        sync::mpsc,
+        thread,
+    };
+
+    let result = (|| {
+        let pipe = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
+        let expected = format!("Owls ready {}", child.id());
+        let (tx, rx) = mpsc::sync_channel(1);
+        thread::Builder::new()
+            .name("owls-startup".into())
+            .spawn(move || {
+                let valid = BufReader::new(pipe.take(4096))
+                    .lines()
+                    .map_while(Result::ok)
+                    .any(|line| line == expected);
+                let _ = tx.send(valid);
+            })?;
+        match rx.recv_timeout(timeout) {
+            Ok(true) if child.try_wait()?.is_none() => Ok(()),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(io::ErrorKind::TimedOut.into()),
+            _ => Err(io::ErrorKind::BrokenPipe.into()),
+        }
+    })();
+    if result.is_err() {
+        // Release the replacement's executable mapping before restoring the old path.
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result.map(|()| child)
+}
 
 pub(super) fn managed() -> bool {
     portable_executable()
@@ -280,11 +331,14 @@ impl Prepared {
             .filter(|p| p.is_absolute())
             .ok_or(io::ErrorKind::NotFound)?;
         self.replace(|exe| {
-            Command::new(exe)
+            let child = Command::new(exe)
                 .current_dir(home)
                 .arg("ui")
-                .spawn()
-                .map(|_| ())
+                .env(UPDATE_CHILD, "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .spawn()?;
+            wait_until_ready(child, Duration::from_secs(20)).map(drop)
         })
     }
 
@@ -366,6 +420,64 @@ mod tests {
         let mut download = stage(exe.to_owned(), cache)?;
         download.file.write_all(b"replacement")?;
         prepare(download)
+    }
+
+    #[test]
+    fn replacement_must_reach_the_event_loop() -> io::Result<()> {
+        const SCENARIO: &str = "OWLS_TEST_UPDATE_STARTUP";
+        if let Ok(scenario) = env::var(SCENARIO) {
+            if scenario == "exit" {
+                std::process::exit(37);
+            }
+            if scenario == "ready" {
+                acknowledge_startup();
+            }
+            // The parent keeps the pipe open until it accepts or stops this child.
+            io::stdin().read_line(&mut String::new())?;
+            std::process::exit(0);
+        }
+        for scenario in ["exit", "timeout", "ready"] {
+            let (_root, exe, cache) = layout()?;
+            fs::write(&exe, b"old")?;
+            let result = staged(&exe, &cache)?.replace(|_| {
+                let child = Command::new(env::current_exe()?)
+                    .arg("--exact")
+                    .arg("ui::updates::install::tests::replacement_must_reach_the_event_loop")
+                    .env(SCENARIO, scenario)
+                    .env(UPDATE_CHILD, "1")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()?;
+                let mut started = wait_until_ready(
+                    child,
+                    if scenario == "timeout" {
+                        Duration::from_millis(250)
+                    } else {
+                        Duration::from_secs(10)
+                    },
+                )?;
+                assert!(started.wait()?.success());
+                Ok(())
+            });
+            if scenario == "ready" {
+                result?;
+                assert_eq!(fs::read(&exe)?, b"replacement");
+            } else {
+                let reason = result.unwrap_err().kind();
+                assert_eq!(
+                    reason,
+                    if scenario == "timeout" {
+                        io::ErrorKind::TimedOut
+                    } else {
+                        io::ErrorKind::BrokenPipe
+                    }
+                );
+                assert_eq!(fs::read(&exe)?, b"old");
+            }
+            assert_eq!(fs::read_dir(directory(&exe)?)?.count(), 1);
+            assert_eq!(fs::read_dir(&cache)?.count(), 0);
+        }
+        Ok(())
     }
 
     // Exercise the platform's real mapped-file semantics in native CI. Only

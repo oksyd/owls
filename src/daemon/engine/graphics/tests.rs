@@ -247,6 +247,57 @@ fn optimized_debounces_unplug_checks_clients_and_can_exit_without_a_write() {
 }
 
 #[test]
+fn optimized_resumes_after_a_read_timeout_only_after_a_fresh_debounce() {
+    let device = Fixture::new();
+    let mut engine = device.engine(None);
+    assert_eq!(change(&mut engine, "auto").code, 0);
+    let now = Instant::now();
+    device.0.lock().unwrap().ac = Some(false);
+    engine.refresh(true).unwrap();
+    engine.graphics_tick(now);
+    engine.state.deferred.push("gpu_switch");
+    engine.state.capabilities[0] =
+        engine.state.capabilities[0].unavailable("Local hardware query timed out");
+    engine.graphics_tick(now + Duration::from_secs(5));
+    assert!(engine.graphics.enabled());
+    engine.refresh(true).unwrap();
+    engine.graphics_tick(now + Duration::from_secs(10));
+    assert_eq!(device.0.lock().unwrap().writes, 0);
+    engine.graphics_tick(now + Duration::from_secs(14));
+    assert_eq!(device.0.lock().unwrap().writes, 1);
+}
+
+#[test]
+fn optimized_stops_on_unconfirmed_loss_rebinding_or_permissions_change() {
+    for cause in ["unmarked", "board", "source", "permissions", "mode"] {
+        let device = Fixture::new();
+        let mut engine = device.engine(None);
+        assert_eq!(change(&mut engine, "auto").code, 0);
+        let now = Instant::now();
+        if cause != "unmarked" {
+            engine.state.deferred.push("gpu_switch");
+        }
+        engine.state.capabilities[0] =
+            engine.state.capabilities[0].unavailable("Local hardware query timed out");
+        engine.graphics_tick(now);
+        if cause != "unmarked" {
+            assert!(engine.graphics.enabled());
+            engine.refresh(true).unwrap();
+            match cause {
+                "board" => engine.state.motherboard.bios = "changed".into(),
+                "source" => engine.state.capabilities[0].source = "other".into(),
+                "permissions" => engine.state.capabilities[0].writable = false,
+                "mode" => engine.state.capabilities[0].current = json!("eco"),
+                _ => unreachable!(),
+            }
+            engine.graphics_tick(now + Duration::from_secs(4));
+        }
+        assert!(!engine.graphics.enabled(), "{cause}");
+        assert_eq!(device.0.lock().unwrap().writes, 0);
+    }
+}
+
+#[test]
 fn optimized_never_retries_a_failed_write_or_overrides_an_external_change() {
     let device = Fixture::new();
     let mut engine = device.engine(None);
@@ -280,6 +331,9 @@ fn mux_survives_service_restart_until_boot_change_and_readback() {
     assert!(!file.exists());
     let reply = change(&mut engine, "discrete");
     assert_eq!(reply.code, 7);
+    assert_eq!(reply.outcome(), crate::core::Outcome::PendingReboot);
+    assert_eq!(reply.data[0]["status"], "pending_reboot");
+    assert!(reply.data[0].get("error").is_none());
     assert_eq!(reply.data[0]["actual"], "hybrid");
     assert!(
         reply

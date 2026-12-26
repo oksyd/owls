@@ -200,10 +200,11 @@ async fn execute<S: AsyncRead + AsyncWrite + Unpin>(
     if op.capability.source != SOURCE || op.capability.device != DEVICE {
         return Err(Failure::new(3, UNSUPPORTED));
     }
-    let desired = op
-        .desired
-        .as_str()
-        .ok_or_else(|| Failure::new(2, "Invalid RGB value"))?;
+    use crate::core::control::Control;
+    let (Control::Color(desired) | Control::Effect(desired)) = &op.control else {
+        return Err(Failure::new(2, "Invalid RGB value"));
+    };
+    let desired = desired.as_str();
     let target = initial.target(&change.kind, desired)?;
     static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
     let board = &state.motherboard;

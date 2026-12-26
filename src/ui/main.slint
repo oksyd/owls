@@ -1,18 +1,28 @@
 import { BatteryPanel, BatteryState } from "battery.slint";
-import { LightingPanel } from "lighting.slint";
+import { LightingPanel, RgbCodec } from "lighting.slint";
+export { RgbCodec }
 import { BoardPanel, BoardState, ChipPanel, CoolingPanel } from "instruments.slint";
 import { Home, Readouts } from "home.slint";
 import { GraphicsModes, QuickState } from "flyout.slint";
 import { Header, Footer, Directory } from "navigation.slint";
 import { Palette, ScrollView } from "std-widgets.slint";
-import { Theme, Words, Label, Caption, Button, Choice, Group, Section, Metric, Row, Reading, Graph, CurvePoint } from "components.slint";
+import { Theme, Words, Label, Caption, Button, Choice, Group, Section, HomeItem, Metric, Row, Reading, Graph, CurvePoint } from "components.slint";
 import { GraphicsState } from "components.slint";
-import { Trends, Table, Rows, EmptyActivity, Settings, Preview, Editor } from "panels.slint";
+import { Trends, Table, Rows, EmptyActivity, Settings, ShortcutEditor, Preview, LevelReview } from "panels.slint";
+export { LevelReview }
+import { Editor, EditFields } from "editor.slint";
+export { EditFields }
+import { ProfileEditor, ProfileField } from "profiles.slint";
+export { ProfileField }
 import { Updates } from "updates.slint";
+import { ChangeLine, ChangeReport, ResultSheet } from "receipt.slint";
+export { ChangeLine, ChangeReport }
 import { Share, ShareOptions } from "share.slint";
 export { ShareOptions }
+export struct Target { kind: string, device: string }
+export struct ExitWarning { gpu: bool, charging: bool, draft: bool, busy: bool }
 export struct LightState { data: Row, tone: color, known: bool }
-export { QuickState, BoardState, BatteryState, Choice, Group, Section, Metric, Row, Reading, Graph, CurvePoint, Words, GraphicsState }
+export { QuickState, BoardState, BatteryState, Choice, Group, Section, HomeItem, Metric, Row, Reading, Graph, CurvePoint, Words, GraphicsState }
 
 export component Tray inherits SystemTrayIcon {
     // Slint can create the native icon before the Rust theme override arrives.
@@ -20,6 +30,7 @@ export component Tray inherits SystemTrayIcon {
     in property <[Group]> shortcuts;
     in property <string> summary;
     in property <bool> local;
+    in property <bool> shortcuts-locked;
     private property <string> status: summary == "" ? @tr("Owls service unavailable") : local ? Words.title("local") + "   ·   " + summary : summary;
     callback quick();
     callback submit(string);
@@ -35,12 +46,47 @@ export component Tray inherits SystemTrayIcon {
             title: Words.title(group.title) + group.detail;
             for action in group.actions: MenuItem {
                 title: action.literal ? action.label : Words.title(action.label);
-                enabled: !action.selected;
+                enabled: !action.selected && !root.shortcuts-locked;
                 activated => { root.submit(action.token); }
             }
         }
         MenuSeparator {}
         MenuItem { title: @tr("Quit"); activated => { root.quit(); } }
+    }
+}
+
+// Keep failures visible even when a control is at the end of a long page.
+component Notice inherits Rectangle {
+    in property <string> message;
+    callback dismiss();
+    background: Theme.error.with-alpha(0.09);
+    border-radius: 9px;
+    height: min(76px, max(38px, reason.preferred-height + 16px));
+    changed message => { body.content-y = 0px; }
+    body := ScrollView {
+        x: 10px;
+        width: root.width - 51px;
+        height: root.height - 12px;
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        content-height: reason.preferred-height;
+        reason := Label {
+            width: body.visible-width - 8px;
+            height: self.preferred-height;
+            color: Theme.error;
+            wrap: word-wrap;
+            text: root.message;
+        }
+    }
+    Button {
+        accessible-id: "dismiss-error";
+        hint: @tr("Close");
+        segment: true;
+        label: "×";
+        x: root.width - 36px;
+        width: 30px;
+        height: 30px;
+        clicked => { root.dismiss(); }
     }
 }
 
@@ -56,10 +102,21 @@ export component Flyout inherits Window {
     in property <bool> connecting;
     in property <bool> can-inspect;
     in property <bool> can-elevate-controls;
+    in property <bool> can-start-service;
+    in property <bool> settings-failed;
+    callback recover-settings();
+    callback start-service();
+    in property <[HomeItem]> home-items;
+    in property <[HomeItem]> home-visible;
+    in property <[HomeItem]> home-order;
+    callback arrange(string,string);
+    private property <bool> preferences: page == "settings" || page == "updates" || page == "shortcuts";
     in property <bool> start-minimized;
     in-out property <bool> expanded;
     in-out property <bool> pinned;
     in property <bool> returning;
+    out property <length> scroll-offset: -scroll.content-y;
+    in-out property <length> resume-offset;
     in property <bool> transitions;
     callback back();
     callback dismiss();
@@ -73,14 +130,19 @@ export component Flyout inherits Window {
     in property <string> app-version;
     in property <bool> check-updates;
     in property <string> http-proxy;
+    in-out property <string> proxy-draft;
+    out property <bool> unsaved-proxy: proxy-draft != http-proxy;
     in property <string> update-state: "idle";
     in property <string> update-version;
     in property <string> update-notes;
     in property <string> update-sha;
-    in property <string> update-error;
+    in-out property <string> update-error;
     in property <int> update-progress;
     callback update-action(string);
     in-out property <ShareOptions> share-options;
+    in-out property <bool> share-editing;
+    in property <ChangeReport> last-change;
+    in-out property <bool> showing-result;
     out property <bool> share-dark: Theme.dark != share-options.invert;
     in property <image> share-picture;
     in property <string> share-status;
@@ -103,25 +165,53 @@ export component Flyout inherits Window {
     in property <bool> online;
     in property <bool> local;
     in property <bool> busy;
-    in property <string> error;
+    in-out property <string> error;
+    in property <string> connection-error;
+    in property <bool> draft-blocked;
+    out property <bool> offer-draft-start: draft-blocked && can-start-service && !quitting && !simulated && (local || !online);
+    private property <string> draft-error: !draft-blocked ? validation-error
+        : error != "" ? error : connection-error;
+    in property <ExitWarning> exit-warning;
+    out property <bool> quitting: exit-warning.gpu || exit-warning.charging || exit-warning.draft || exit-warning.busy;
+    private property <bool> reviewing: quitting || preview != "";
+    private property <string> exit-details: exit-warning.busy
+        ? @tr("A hardware operation is still running. Wait for it to finish and retry.")
+        : (exit-warning.charging ? @tr("Owls will stop monitoring temporary full charge. The previous charge limit may not be restored.") : "")
+        + (exit-warning.gpu && exit-warning.charging ? "\n\n" : "")
+        + (exit-warning.gpu ? @tr("Optimized graphics will stop switching modes when power changes.") : "")
+        + (exit-warning.draft && (exit-warning.charging || exit-warning.gpu) ? "\n\n" : "")
+        + (exit-warning.draft ? @tr("Unsaved edits will be lost.") : "");
     in property <string> message;
     in property <BoardState> board;
     in property <[Metric]> instruments;
     in property <[BatteryState]> packs;
     in property <[LightState]> lights;
     in property <[Row]> rows;
+    in property <[Row]> selected-rows;
+    in property <[Row]> guidance;
+    out property <bool> technical;
+    in property <Target> target;
+    in property <bool> missing-target;
+    callback locate(string, string);
     in property <[Reading]> readings;
     in property <Graph> graph;
     in property <int> minutes: 1;
     in property <string> preview;
+    in property <LevelReview> levels;
+    callback tune(int, bool);
     in property <string> curve;
     in property <[CurvePoint]> points;
     in property <bool> confirmable;
+    in property <string> confirmation;
     in property <bool> risky;
     in property <bool> gpu-warning;
     in property <string> editor;
     in property <string> editor-prompt;
-    in property <string> initial-value;
+    in property <[ProfileField]> profile-fields;
+    callback copy-profile();
+    in property <bool> profile-copied;
+    in-out property <EditFields> edit-fields;
+    in property <[string]> edit-options;
     in property <string> validation-error;
     callback navigate(string);
     callback configure(string, string);
@@ -129,22 +219,26 @@ export component Flyout inherits Window {
     callback authorize-controls();
     callback submit(string);
     callback answer(bool);
-    callback finish-edit(string);
+    callback finish-edit();
     callback range(int);
     callback select(string);
 
     private property <bool> home: page == "overview";
-    private property <bool> modal: preview != "" || editor != "";
+    out property <bool> modal: reviewing || showing-result || editor != "";
+    callback shortcuts-locked(bool);
+    private property <bool> lock-shortcuts: modal || busy;
+    changed lock-shortcuts => { root.shortcuts-locked(root.lock-shortcuts); }
     private property <string> note: !online ? "" : local ? @tr("Local mode") : simulated ? @tr("Simulation") : degraded ? Words.title("degraded") : "";
     private property <color> note-ink: local || simulated ? Theme.info : Theme.warning;
-    private property <length> top: home ? 54px : 60px;
+    private property <length> heading: home ? 54px : 60px;
+    private property <length> top: heading + (notice.visible ? notice.height + 6px : 0px);
     private property <length> bottom: !home ? 16px : online ? 100px : 58px;
     in property <length> available-width: 520px;
     in property <length> available-height: 642px;
     out property <length> panel-width: min(available-width, expanded ? 520px : 360px);
     out property <length> panel-height: min(available-height, desired-height);
     // Reserve the same space through navigation, preview and confirmation.
-    private property <length> desired-height: !online && !connecting && home ? 280px : expanded ? 594px : 498px;
+    private property <length> desired-height: !online && !connecting && home && !modal ? 316px : expanded ? 594px : 498px;
     width: panel-width;
     height: panel-height;
 
@@ -156,26 +250,39 @@ export component Flyout inherits Window {
         triggered => { root.entering = false; root.opening = false; }
     }
     changed page => {
-        scroll.content-y = 0px;
+        root.technical = false;
+        scroll.content-y = -clamp(root.resume-offset, 0px, max(0px, scroll.content-height - scroll.visible-height));
+        root.resume-offset = 0px;
         focus.focus();
         root.entering = root.transitions;
     }
     changed modal => {
-        if root.editor == "" { focus.focus(); }
+        if root.editor == "" || root.reviewing { focus.focus(); }
         root.opening = root.modal && root.transitions;
     }
+    changed reviewing => { if root.reviewing { focus.focus(); } }
     changed theme => {
         Palette.color-scheme = root.theme == "dark" ? ColorScheme.dark : root.theme == "light" ? ColorScheme.light : ColorScheme.unknown;
     }
     forward-focus: focus;
     focus := FocusScope {
-        capture-key-pressed(event) => {
-            if event.text == Key.Escape {
+        key-pressed(event) => {
+            if event.text == Key.Escape && !root.modal {
                 if !event.repeat { root.back(); }
                 return accept;
             }
-            if root.preview != "" && (event.text == Key.Tab || event.text == Key.Backtab) {
-                review.cycle-focus();
+            return reject;
+        }
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape && root.modal {
+                if !event.repeat { root.back(); }
+                return accept;
+            }
+            if root.showing-result && (event.text == Key.Tab || event.text == Key.Backtab) {
+                return accept;
+            }
+            if root.reviewing && (event.text == Key.Tab || event.text == Key.Backtab) {
+                review.cycle-focus(event.text == Key.Backtab || event.modifiers.shift);
                 return accept;
             }
             return reject;
@@ -219,6 +326,14 @@ export component Flyout inherits Window {
                     height: 1px;
                     background: Theme.border;
                 }
+                notice := Notice {
+                    visible: root.error != "" && !root.modal && (root.online || root.preferences || root.error != root.connection-error);
+                    x: 12px;
+                    y: root.heading - 3px;
+                    width: frame.width - 24px;
+                    message: Words.title(root.error);
+                    dismiss => { root.error = ""; }
+                }
                 scroll := ScrollView {
                     x: 12px + (root.entering ? (root.returning ? -18px : 18px) : 0px);
                     opacity: root.entering ? 0.25 : 1;
@@ -235,15 +350,16 @@ export component Flyout inherits Window {
                         width: scroll.visible-width - 11px;
                         height: self.preferred-height;
                         spacing: 10px;
-                        if root.error != "" && (root.online || root.page == "settings"): Label {
-                            text: Words.title(root.error);
-                            color: Theme.error;
-                            wrap: word-wrap;
-                        }
-                        if root.page == "settings": Updates {
+                        if root.page == "updates": Updates {
                             app-version: root.app-version;
                             check-updates: root.check-updates;
                             http-proxy: root.http-proxy;
+                            proxy-text <=> root.proxy-draft;
+                            revert => {
+                                root.proxy-draft = root.http-proxy;
+                                if root.update-error == "proxy" || root.update-error == "config" { root.update-error = ""; }
+                                if root.error == "proxy_first" { root.error = ""; }
+                            }
                             state: root.update-state;
                             version: root.update-version;
                             notes: root.update-notes;
@@ -253,7 +369,18 @@ export component Flyout inherits Window {
                             action(name) => { root.update-action(name); }
                             save(k, v) => { root.configure(k, v); }
                         }
+                        if root.page == "shortcuts": ShortcutEditor {
+                            items: root.home-items;
+                            modified: root.home-order.length > 0;
+                            edit(key, action) => { root.arrange(key, action); }
+                        }
                         if root.page == "settings": Settings {
+                            failed: root.settings-failed;
+                            recover => {root.recover-settings();}
+                            shortcuts: root.home-items.length > 0 || root.home-order.length > 0;
+                            update-badge: root.update-state == "available" || root.update-state == "managed" ? root.update-version
+                                : root.update-state == "downloading" ? root.update-progress + "%" : "";
+                            navigate(name) => { root.navigate(name); }
                             theme: root.theme;
                             language: root.language;
                             tray: root.tray;
@@ -261,7 +388,7 @@ export component Flyout inherits Window {
                             close-to-tray: root.close-to-tray;
                             save(k, v) => { root.configure(k, v); }
                         }
-                        if !root.online && root.page != "settings": VerticalLayout {
+                        if !root.online && !root.preferences: VerticalLayout {
                             min-height: 150px;
                             spacing: 12px;
                             alignment: center;
@@ -274,7 +401,7 @@ export component Flyout inherits Window {
                                 font-weight: 600;
                                 horizontal-alignment: center;
                             }
-                            if root.error != "": Caption { text: Words.title(root.error); wrap: word-wrap; horizontal-alignment: center; }
+                            if root.connection-error != "": Caption { text: Words.title(root.connection-error); wrap: word-wrap; horizontal-alignment: center; }
                             if !root.connecting: Button {
                                 height: 37px;
                                 horizontal-stretch: 1;
@@ -284,7 +411,7 @@ export component Flyout inherits Window {
                                 clicked => { root.rescan(); }
                             }
                         }
-                        if root.online && root.can-elevate-controls && (root.home || root.page == "all"): Button {
+                        if root.online && root.can-elevate-controls && (root.home || root.page == "all" || root.page == "diagnostics"): Button {
                             accessible-id: "authorize-controls";
                             label: @tr("Reopen Owls as administrator");
                             height: 38px;
@@ -293,17 +420,36 @@ export component Flyout inherits Window {
                             enabled: !root.busy;
                             clicked => { root.authorize-controls(); }
                         }
+                        if root.can-start-service && !root.connecting && ((root.local && (root.home || root.page == "all" || root.page == "diagnostics")) || (!root.online && root.home)): Button {
+                            label: Words.title("start_service");
+                            accessible-id: "start-service";
+                            enabled: !root.busy;
+                            height: 37px;
+                            horizontal-stretch: 1;
+                            clicked => { root.start-service(); }
+                        }
                         if root.online && root.home: Home {
+                            locate(kind, device) => { root.locate(kind, device); }
+                            items: root.home-visible;
                             data: root.data;
                             busy: root.busy;
                             submit(token) => { root.submit(token); }
                             navigate(name) => { root.navigate(name); }
+                        }
+                        if root.last-change.status != "" && (root.page == "diagnostics" || root.page == "all" || (root.home && !root.online)): Button {
+                            accessible-id: "last-change";
+                            label: @tr("Last change") + "  ·  " + Words.title(root.last-change.status);
+                            enabled: !root.busy;
+                            height: 36px;
+                            horizontal-stretch: 1;
+                            clicked => { root.showing-result = true; }
                         }
                         if root.online && root.page == "all": Directory {
                             sections: root.sections;
                             navigate(name) => { root.navigate(name); }
                         }
                         if root.online && root.page == "share": Share {
+                            editing <=> root.share-editing;
                             options <=> root.share-options;
                             picture: root.share-picture;
                             ready: root.share-picture.width > 0;
@@ -329,9 +475,32 @@ export component Flyout inherits Window {
                                 clicked => { root.rescan(); }
                             }
                         }
+                        if root.online && root.page == "diagnostics": VerticalLayout {
+                            spacing: 12px;
+                            Rows { rows: root.guidance; }
+                            Button {
+                                accessible-id: "diagnostics-details";
+                                label: root.technical ? @tr("Hide technical details") : @tr("Technical details");
+                                accessible-checkable: true;
+                                accessible-checked: root.technical;
+                                height: 35px;
+                                horizontal-stretch: 1;
+                                clicked => { root.technical = !root.technical; }
+                            }
+                        }
                         if root.online && root.page == "all" && root.local && !root.can-elevate-controls && root.data.graphics.choices.length == 0 && !root.data.graphics.authorize: Caption {
                             text: @tr("Monitoring locally. Start the Owls service to enable hardware controls.");
                             wrap: word-wrap;
+                        }
+                        if root.online && root.missing-target: Caption {
+                            text: Words.title(root.target.device) + " · " + Words.title(root.target.kind) + " · " + Words.title("unavailable");
+                            wrap: word-wrap;
+                            color: Theme.warning;
+                        }
+                        if root.online && root.selected-rows.length > 0: Rows {
+                            rows: root.selected-rows;
+                            busy: root.busy;
+                            submit(token) => { root.submit(token); }
                         }
                         if root.online && root.page == "monitoring" && root.graph.primary != "": Trends {
                             data: root.graph;
@@ -350,6 +519,9 @@ export component Flyout inherits Window {
                             clicked => { root.processes(); }
                         }
                         if root.online && root.page == "gpu" && root.data.graphics.status != "": GraphicsModes {
+                            can-start-service: root.can-start-service;
+                            retry => { root.rescan(); }
+                            start-service => { root.start-service(); }
                             data: root.data.graphics;
                             busy: root.busy;
                             submit(token) => { root.submit(token); }
@@ -375,15 +547,12 @@ export component Flyout inherits Window {
                             busy: root.busy;
                             submit(token) => { root.submit(token); }
                         }
-                        if root.online && root.rows.length > 0: Rows {
+                        if root.online && root.rows.length > 0 && (root.page != "diagnostics" || root.technical): Rows {
                             rows: root.rows;
                             busy: root.busy;
                             submit(token) => { root.submit(token); }
                         }
-                        if root.online && root.rows.length == 1 &&
-                            (root.page == "automation" || (root.page == "alerts" && root.data.alerts == 0)): EmptyActivity {
-                            alerts: root.page == "alerts";
-                        }
+                        if root.online && root.rows.length == 1 && root.page == "alerts" && root.data.alerts == 0: EmptyActivity { }
                         if root.online && root.readings.length > 0: Table {
                             readings: root.readings;
                             show-hint: root.page == "monitoring";
@@ -392,8 +561,8 @@ export component Flyout inherits Window {
                                 scroll.content-y = 0px;
                             }
                         }
-                        if root.online && !root.home && root.page != "all" && root.page != "settings" && root.page != "board" && root.page != "share"
-                            && root.rows.length + root.readings.length + root.packs.length + root.lights.length + root.instruments.length == 0
+                        if root.online && !root.home && root.page != "all" && !root.preferences && root.page != "board" && root.page != "share"
+                            && !root.missing-target && root.selected-rows.length + root.rows.length + root.readings.length + root.packs.length + root.lights.length + root.instruments.length == 0
                             && !(root.page == "gpu" && root.data.graphics.status != ""): Caption {
                             text: @tr("No readings available.");
                         }
@@ -426,14 +595,15 @@ export component Flyout inherits Window {
                 animate opacity { duration: 145ms; easing: ease-out; }
                 TouchArea {
                     scroll-event(event) => { return accept; }
-                    clicked => { if root.editor == "" { root.answer(false); } }
+                    clicked => { if root.reviewing || root.showing-result { root.answer(false); } }
                 }
             }
             sheet := Rectangle {
                 visible: root.modal;
                 width: frame.width;
-                height: min(frame.height, root.editor == "import" ? frame.height
-                    : root.editor != "" ? 272px : max(190px, review.preferred-height + 6px));
+                height: min(frame.height, root.showing-result ? result.preferred-height + 6px
+                    : root.reviewing ? max(190px, review.preferred-height + 6px)
+                    : root.editor == "import" || root.editor == "rule" || root.editor == "profile" ? frame.height : root.editor == "rgb_color" ? 337px : 272px);
                 y: frame.height - (root.modal && !root.opening ? self.height : 0px);
                 animate y { duration: root.transitions && root.modal && !root.opening ? 180ms : 0ms; easing: ease-out; }
                 background: Theme.dark ? Theme.raised : Theme.surface;
@@ -444,28 +614,56 @@ export component Flyout inherits Window {
                 drop-shadow-offset-y: -2px;
                 drop-shadow-color: #0000002B;
                 TouchArea { scroll-event(event) => { return accept; } }
+                result := ResultSheet {
+                    visible: root.showing-result;
+                    report: root.last-change;
+                    close => { root.answer(false); }
+                }
                 review := Preview {
-                    visible: root.preview != "";
-                    details: root.preview;
+                    visible: root.reviewing;
+                    details: root.quitting ? root.exit-details : root.preview;
+                    levels: root.levels;
+                    tune(index, settled) => { root.tune(index, settled); }
                     curve: root.curve;
                     points: root.points;
-                    confirmable: root.confirmable;
-                    risky: root.risky;
-                    gpu-warning: root.gpu-warning;
+                    confirmable: root.quitting || root.confirmable;
+                    confirmation: root.quitting ? (root.exit-warning.busy ? "wait" : "quit") : root.confirmation;
+                    can-edit: !root.quitting && root.editor != "";
+                    risky: !root.quitting && root.risky;
+                    gpu-warning: !root.quitting && root.gpu-warning;
                     note: root.note;
                     note-ink: root.note-ink;
-                    busy: root.busy || !root.online;
-                    error: root.error;
+                    busy: root.busy || (!root.quitting && !root.online);
+                    error: root.quitting ? "" : root.error;
                     accept => { root.answer(true); }
                     cancel => { root.answer(false); }
                 }
-                if root.editor != "": Editor {
+                if root.editor == "profile" && !root.reviewing && !root.showing-result: ProfileEditor {
+                    name <=> root.edit-fields.value;
+                    original: root.editor-prompt;
+                    fields: root.profile-fields;
+                    busy: root.busy;
+                    online: root.online && !root.draft-blocked;
+                    can-start: root.offer-draft-start;
+                    retry => { if root.offer-draft-start { root.start-service(); } else { root.rescan(); } }
+                    error: root.draft-error;
+                    copied: root.profile-copied;
+                    cancel => { root.answer(false); }
+                    next => { root.finish-edit(); }
+                    copy => { root.copy-profile(); }
+                }
+                if root.editor != "" && root.editor != "profile" && !root.reviewing && !root.showing-result: Editor {
                     name: root.editor;
                     prompt: root.editor-prompt;
-                    value: root.initial-value;
-                    error: root.validation-error;
+                    fields <=> root.edit-fields;
+                    options: root.edit-options;
+                    busy: root.busy;
+                    online: root.online && !root.draft-blocked;
+                    can-start: root.offer-draft-start;
+                    retry => { if root.offer-draft-start { root.start-service(); } else { root.rescan(); } }
+                    error: root.draft-error;
                     cancel => { root.answer(false); }
-                    next(data) => { root.finish-edit(data); }
+                    next => { root.finish-edit(); }
                 }
             }
             Rectangle {

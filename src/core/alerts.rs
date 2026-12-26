@@ -3,7 +3,7 @@
 use crate::core::{Failure, Sensor, profile::invalid};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct AlertRule {
     pub sensor: String,

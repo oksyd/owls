@@ -23,8 +23,8 @@ const CLIENT: &[Row] = &[
         "verbose",
         "",
         (
-            "Include request timing on stderr",
-            "在标准错误流中显示请求耗时",
+            "Include total elapsed time on stderr",
+            "在标准错误流中显示总耗时",
         ),
     ),
     ("no-color", "", ("Disable terminal colors", "禁用终端颜色")),
@@ -56,8 +56,8 @@ const CLIENT: &[Row] = &[
         "yes",
         "",
         (
-            "Accept optional prompts after preflight. Cannot grant access or confirm firmware changes",
-            "预检后自动接受可选提示，不能代替授权或固件更改确认",
+            "Accept optional prompts. Firmware and manual-only controls still require a terminal",
+            "自动接受可选提示。固件及仅限手动调节的项目仍需在终端确认",
         ),
     ),
 ];
@@ -129,8 +129,8 @@ pub(super) fn options(path: &str) -> impl Iterator<Item = Row> {
             "export",
             "<FILE>",
             (
-                "Destination ZIP file (must not exist)",
-                "输出 ZIP 文件（须使用新文件名）",
+                "New ZIP with hardware models and control status. Local --json output includes details",
+                "将硬件型号与调节状态保存到新 ZIP 文件。本地 --json 输出包含完整详情",
             ),
         )],
         _ => &[],
@@ -161,14 +161,40 @@ fn split(path: &str) -> (&str, &str) {
     path.rsplit_once(' ').unwrap_or(("", path))
 }
 
-pub(super) fn children(path: &str) -> impl Iterator<Item = (&'static str, Description)> {
-    COMMANDS.iter().filter_map(move |&(key, _, about)| {
-        let (parent, word) = split(key);
-        (path == parent).then_some((word, about))
+pub(super) fn children(path: &str) -> impl Iterator<Item = (&'static str, Row)> {
+    COMMANDS.iter().filter_map(move |&row| {
+        let (parent, word) = split(row.0);
+        (path == parent).then_some((word, row))
     })
 }
 
-pub(super) const GPU_ALIASES: &[(&str, &str)] = &[
+pub(super) fn command_names(path: &str) -> impl Iterator<Item = &'static str> {
+    let aliases = if path == "gpu" { GPU_ALIASES } else { &[] };
+    children(path)
+        .map(|(name, _)| name)
+        .chain(aliases.iter().map(|a| a.0))
+}
+
+// Suggest a single edit or a transposed pair only when the match is unique.
+// Suggestions never affect argument decoding or execute a different command.
+pub(super) fn suggestion(path: &str, word: &str) -> Option<&'static str> {
+    if !word.is_ascii() || word.len() < 2 {
+        return None;
+    }
+    let mut matches = command_names(path).filter(|candidate| {
+        let prefix = word.bytes().zip(candidate.bytes()).take_while(|(a, b)| a == b).count();
+        let a = &word.as_bytes()[prefix..];
+        let b = &candidate.as_bytes()[prefix..];
+        a.get(1..) == Some(b)
+            || b.get(1..) == Some(a)
+            || (!a.is_empty() && a.get(1..) == b.get(1..))
+            || matches!((a,b), ([x,y,tail @ ..], [v,w,rest @ ..]) if x == w && y == v && tail == rest)
+    });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+const GPU_ALIASES: &[(&str, &str)] = &[
     ("standard", "hybrid"),
     ("ultimate", "discrete"),
     ("optimized", "auto"),
@@ -195,44 +221,130 @@ pub(super) fn choices(path: &str) -> &'static [&'static str] {
         "monitor" => &["cpu", "gpu", "memory"],
         "pump" => &["list", "status", "boost", "auto"],
         "mode" => super::MODES,
+        "system thermal" => &["silent", "balanced", "turbo"],
+        "display mini-led" => &["0", "1", "2"],
         _ if entry(path).1 == "<ACTION>" => &["status", "enable", "disable"],
+        _ => &[],
+    }
+}
+
+fn invocation(path: &str) -> String {
+    format!("owls {path}").trim_end().to_owned()
+}
+
+fn operands(path: &str) -> String {
+    let mut args = String::new();
+    if matches!(path, "profile export" | "firmware export") {
+        args.push_str(" --output <FILE>");
+    }
+    let operand = entry(path).1;
+    if !operand.is_empty() {
+        write!(args, " {operand}").unwrap();
+    }
+    args
+}
+
+fn synopsis(path: &str, chinese: bool) -> String {
+    let mut args = operands(path);
+    if args.is_empty() && children(path).next().is_some() {
+        args.push_str(if chinese { " [命令]" } else { " [COMMAND]" });
+    }
+    let name = invocation(path);
+    if chinese {
+        format!("用法：{name} [选项]{args}")
+    } else {
+        format!("Usage: {name} [OPTIONS]{args}")
+    }
+}
+
+pub(super) fn diagnostic(path: &str, reason: &str, chinese: bool) -> String {
+    let mut out = reason.replace(char::is_control, " ");
+    if !path.is_empty() {
+        write!(out, "\n\n{}", synopsis(path, chinese)).unwrap();
+        let choices = choices(path);
+        if !choices.is_empty() {
+            write!(out, "\n{}  {}", entry(path).1, choices.join(", ")).unwrap();
+        } else {
+            let commands = command_names(path).collect::<Vec<_>>();
+            if !commands.is_empty() {
+                let label = if chinese { "子命令" } else { "Commands" };
+                write!(out, "\n{label}  {}", commands.join(", ")).unwrap();
+            }
+        }
+    }
+    let name = invocation(path);
+    if chinese {
+        write!(out, "\n\n运行 '{name} --help' 查看用法。").unwrap();
+    } else {
+        write!(out, "\n\nRun '{name} --help' for usage.").unwrap();
+    }
+    out
+}
+
+fn examples(path: &str) -> &'static [&'static str] {
+    match path {
+        "" => &[
+            "owls status",
+            "owls capabilities",
+            "owls doctor",
+            "owls help gpu",
+            "owls mode balanced --dry-run",
+        ],
+        "doctor" => &["owls doctor", "owls doctor --export owls-diagnostic.zip"],
+        "capabilities" => &["owls devices", "owls capabilities --device system"],
+        "gpu" => &[
+            "owls gpu status",
+            "owls gpu processes",
+            "owls gpu eco --dry-run",
+        ],
+        "battery" => &[
+            "owls battery list",
+            "owls battery threshold 40 80 --device BAT0 --dry-run",
+        ],
+        "fan" | "fan curve" => &[
+            "owls fan list",
+            "owls fan curve list",
+            "owls fan auto --device cpu-fan --dry-run",
+        ],
+        "display" => &["owls display list", "owls display refresh 60 --dry-run"],
+        "firmware" => &["owls firmware list", "owls firmware pending"],
+        "profile" => &["owls profile list", "owls profile apply balanced --dry-run"],
         _ => &[],
     }
 }
 
 pub(super) fn help(path: &str, chinese: bool) -> String {
     let tr = |(en, zh): Description| if chinese { zh } else { en };
-    let (_, operands, about) = entry(path);
-    let mut out = format!("{}\n\n{}owls", tr(about), tr(("Usage: ", "用法：")));
-    if !path.is_empty() {
-        write!(out, " {path}").unwrap();
-    }
-    out.push_str(tr((" [OPTIONS]", " [选项]")));
-    if matches!(path, "profile export" | "firmware export") {
-        out.push_str(" --output <FILE>");
-    }
-    if !operands.is_empty() {
-        write!(out, " {operands}").unwrap();
-    }
+    let (_, label, about) = entry(path);
+    let mut out = format!("{}\n\n{}", tr(about), synopsis(path, chinese));
     if children(path).next().is_some() {
-        if operands.is_empty() {
-            out.push_str(tr((" [COMMAND]", " [命令]")));
-        }
         out.push_str(tr(("\n\nCommands:\n", "\n\n命令：\n")));
-        for (word, about) in children(path) {
-            writeln!(out, "  {word:16} {}", tr(about)).unwrap();
+        let mut rows = children(path)
+            .map(|(word, (key, _, about))| (format!("{word}{}", operands(key)), tr(about)))
+            .collect::<Vec<_>>();
+        rows.push((
+            "help [COMMAND]".into(),
+            tr(("Show help for a command", "查看指定命令的帮助")),
+        ));
+        let width = rows
+            .iter()
+            .map(|(command, _)| command.len())
+            .max()
+            .unwrap_or_default();
+        for (command, description) in rows {
+            writeln!(out, "  {command:width$}  {description}").unwrap();
         }
-        writeln!(
-            out,
-            "  help             {}",
-            tr(("Show help for a command", "查看指定命令的帮助"))
-        )
-        .unwrap();
     } else {
         out.push('\n');
     }
     if !choices(path).is_empty() {
-        writeln!(out, "\n{operands}  {}", choices(path).join(", ")).unwrap();
+        writeln!(out, "\n{label}  {}", choices(path).join(", ")).unwrap();
+    }
+    if !examples(path).is_empty() {
+        out.push_str(tr(("\nExamples:\n", "\n示例：\n")));
+        for example in examples(path) {
+            writeln!(out, "  {example}").unwrap();
+        }
     }
     out.push_str(tr(("\nOptions:\n", "\n选项：\n")));
     for (name, label, help) in options(path) {

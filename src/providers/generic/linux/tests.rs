@@ -594,8 +594,22 @@ fn panel_brightness_checks_device_binding_supported_steps_and_actual_output() {
         assert!(cap.writable);
         assert_eq!(cap.current, 50);
         assert_eq!(provider.write(&cap, &json!(0)).unwrap_err().code, 2);
+        // A stalled embedded controller does not own procfs or the
+        // graphics driver's backlight. Keep both paths usable.
+        tree.write("proc/meminfo", "MemTotal: 4000 kB\nMemAvailable: 2000 kB\n");
+        let (release, wait) = std::sync::mpsc::channel();
+        provider.platform.sample(
+            &mut Snapshot::default(),
+            Duration::from_millis(10),
+            move |_, _| wait.recv().unwrap(),
+        );
+        let state = provider.probe().unwrap();
+        assert!(state.capabilities.iter().any(|cap| {
+            cap.id == "monitor.memory.utilization" && cap.verified && cap.current == json!(50.0)
+        }));
         let cap = capability(&mut provider, kind);
         provider.write(&cap, &json!(75)).unwrap();
+        release.send(()).unwrap();
         assert_eq!(fs::read_to_string(&actual).unwrap(), "150\n");
         let cap = capability(&mut provider, kind);
         fs::write(&requested, "120\n").unwrap();
@@ -861,7 +875,7 @@ fn unmatched_boards_do_not_poll_legacy_asus_wmi() {
             &[("fan1_input", "1500")],
         );
         let mut provider = tree.provider(false);
-        provider.legacy = Legacy::fixture();
+        provider.legacy = Arc::new(Legacy::fixture());
         assert!(
             provider
                 .probe()
@@ -908,7 +922,7 @@ fn strix_legacy_wmi_is_opt_in_single_sample_and_never_reused_after_rebind() {
         initial.sensors.iter().filter(|s| s.kind == "pump").count(),
         2
     );
-    provider.legacy = Legacy::fixture();
+    provider.legacy = Arc::new(Legacy::fixture());
     let first = provider.probe().unwrap();
     let find = |s: &Snapshot| {
         s.sensors

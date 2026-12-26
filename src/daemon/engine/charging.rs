@@ -442,15 +442,15 @@ impl Engine {
             None
         };
         if preview {
-            return Ok(operation.desired);
+            return Ok(operation.desired());
         }
         let result = if let Some(task) = planned {
             journal::create(&slot.path, &task).map_err(|_| storage())?;
             slot.task = Some(task);
             slot.stopped = false;
-            self.provider.begin_full(channel, &operation.desired)
+            self.provider.begin_full(channel, &operation.desired())
         } else {
-            self.provider.write(channel, &operation.desired)
+            self.provider.write(channel, &operation.desired())
         };
         let readback = self.refresh(true);
         result?;
@@ -461,7 +461,7 @@ impl Engine {
             .iter()
             .find(|c| supported(c) && c.device == cap.device)
             .ok_or_else(conflict)?;
-        if actual.current != operation.desired
+        if actual.current != operation.desired()
             || self.provider.battery_identity(actual)? != identity
             || !self.state.capabilities.iter().any(|c| {
                 c.kind == "battery_full"
@@ -475,7 +475,7 @@ impl Engine {
                 "Battery or temporary charge readback mismatch",
             ));
         }
-        Ok(operation.desired)
+        Ok(operation.desired())
     }
 
     pub(super) fn charge_tick(&mut self, now: u64) {

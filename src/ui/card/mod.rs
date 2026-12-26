@@ -49,6 +49,30 @@ pub struct Card {
     bios: String,
 }
 
+// Pin the inventory for the lifetime of an edit. Refreshes can omit an
+// adapter or a DIMM while the user is looking up a die revision elsewhere.
+// Keep the local adapter key for selection only. It never reaches Card.
+struct Adapter {
+    id: String,
+    model: String,
+    discrete: bool,
+    vram_bytes: Option<u64>,
+}
+
+pub struct Specs {
+    cpu: String,
+    cores: Option<u32>,
+    threads: Option<u32>,
+    gpu: Vec<Adapter>,
+    modules: Vec<MemoryModule>,
+    total_bytes: Option<u64>,
+    board: String,
+    bios: String,
+    storage: String,
+    os: String,
+    simulated: bool,
+}
+
 fn clean(value: &str) -> String {
     let value: String = value.chars().take(128)
         .filter(|c| !c.is_control() && !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FFFE}' | '\u{FFFF}'))
@@ -184,7 +208,7 @@ fn storage(s: &Snapshot) -> String {
 }
 
 // Do not rely on enumeration order or wake an adapter to decide which GPU to show.
-fn adapter_index(s: &Snapshot, selected: &str) -> Option<usize> {
+fn adapter_index(s: &Specs, selected: &str) -> Option<usize> {
     if !selected.is_empty()
         && let Some(index) = s.gpu.iter().position(|g| g.id == selected)
     {
@@ -193,12 +217,7 @@ fn adapter_index(s: &Snapshot, selected: &str) -> Option<usize> {
     s.gpu
         .iter()
         .enumerate()
-        .max_by_key(|(_, g)| {
-            (
-                g.id.starts_with("dgpu") || g.vendor.eq_ignore_ascii_case("NVIDIA"),
-                g.vram_bytes.unwrap_or(0),
-            )
-        })
+        .max_by_key(|(_, g)| (g.discrete, g.vram_bytes.unwrap_or(0)))
         .map(|(i, _)| i)
 }
 
@@ -267,44 +286,71 @@ fn slot_map(modules: &[MemoryModule]) -> Vec<(String, bool)> {
     slots
 }
 
-impl Card {
-    pub fn from_ui(ui: &Flyout, snapshot: &Snapshot) -> Self {
+impl Specs {
+    pub fn capture(s: &Snapshot) -> Self {
+        Self {
+            cpu: clean(&s.cpu.model)
+                .replace("(R)", "")
+                .replace("(TM)", "")
+                .replace("(tm)", ""),
+            cores: s.cpu.cores,
+            threads: s.cpu.threads,
+            gpu: s
+                .gpu
+                .iter()
+                .map(|gpu| Adapter {
+                    id: gpu.id.clone(),
+                    model: clean(&gpu.model),
+                    discrete: gpu.id.starts_with("dgpu")
+                        || gpu.vendor.eq_ignore_ascii_case("NVIDIA"),
+                    vram_bytes: gpu.vram_bytes,
+                })
+                .collect(),
+            modules: s.memory.modules.clone(),
+            total_bytes: s.memory.total_bytes,
+            board: clean(&s.motherboard.model),
+            bios: clean(&s.motherboard.bios),
+            storage: storage(s),
+            os: clean(&s.device.os),
+            simulated: s.simulated,
+        }
+    }
+
+    pub fn card(&self, ui: &Flyout) -> Card {
         let options = ui.get_share_options();
-        if snapshot.gpu.len() > 1
-            && let Some(i) = adapter_index(snapshot, &options.gpu)
+        if self.gpu.len() > 1
+            && let Some(i) = adapter_index(self, &options.gpu)
         {
-            let next = &snapshot.gpu[(i + 1) % snapshot.gpu.len()];
+            let next = &self.gpu[(i + 1) % self.gpu.len()];
             ui.set_share_adapter(
-                format!(
-                    "{} / {}   {}",
-                    i + 1,
-                    snapshot.gpu.len(),
-                    clean(&snapshot.gpu[i].model)
-                )
-                .into(),
+                format!("{} / {}   {}", i + 1, self.gpu.len(), self.gpu[i].model).into(),
             );
             ui.set_share_next_adapter(next.id.as_str().into());
         } else {
             ui.set_share_adapter(Default::default());
             ui.set_share_next_adapter(Default::default());
         }
-        Self::new(
-            snapshot,
+        Card::compose(
+            self,
             &options,
             ui.get_system_language() == "zh",
             ui.get_share_dark(),
         )
     }
+}
 
+impl Card {
+    #[cfg(test)]
     fn new(s: &Snapshot, options: &ShareOptions, zh: bool, dark: bool) -> Self {
+        Self::compose(&Specs::capture(s), options, zh, dark)
+    }
+
+    fn compose(s: &Specs, options: &ShareOptions, zh: bool, dark: bool) -> Self {
         let tr = |cn: &'static str, en: &'static str| if zh { cn } else { en };
         let memory = options.memory;
-        let cpu = clean(&s.cpu.model)
-            .replace("(R)", "")
-            .replace("(TM)", "")
-            .replace("(tm)", "");
-        let board = clean(&s.motherboard.model);
-        let modules = &s.memory.modules;
+        let cpu = &s.cpu;
+        let board = &s.board;
+        let modules = &s.modules;
         // An unknown size is not an empty slot. Do not infer a kit from a partial table.
         let mut sticks: Vec<_> = modules.iter().filter(|m| m.size_bytes != Some(0)).collect();
         let mut installed = sticks
@@ -314,14 +360,14 @@ impl Card {
         // Missing rows can leave a plausible single DIMM even though the OS
         // has more usable RAM than all reported DIMMs combined.
         let incomplete = installed
-            .zip(s.memory.total_bytes)
+            .zip(s.total_bytes)
             .is_some_and(|(sum, usable)| sum < usable);
         if incomplete {
             sticks.clear();
             installed = None;
         }
         let total = installed
-            .or(s.memory.total_bytes)
+            .or(s.total_bytes)
             .filter(|n| *n > 0)
             .map(memory_size)
             .unwrap_or_default();
@@ -415,9 +461,9 @@ impl Card {
             )
         } else {
             let gpu = adapter_index(s, &options.gpu).map(|i| &s.gpu[i]);
-            let gpu_name = gpu.map(|g| clean(&g.model)).unwrap_or_default();
-            let graphics = gpu_name.strip_prefix("NVIDIA ").unwrap_or(&gpu_name);
-            let cpu_info = match (s.cpu.cores, s.cpu.threads) {
+            let gpu_name = gpu.map(|g| g.model.as_str()).unwrap_or_default();
+            let graphics = gpu_name.strip_prefix("NVIDIA ").unwrap_or(gpu_name);
+            let cpu_info = match (s.cores, s.threads) {
                 (Some(c), Some(t)) if zh => format!("{c} 核 {t} 线程"),
                 (Some(c), Some(t)) => format!("{c} cores / {t} threads"),
                 _ => String::new(),
@@ -443,7 +489,7 @@ impl Card {
                     Stat {
                         title: "CPU".into(),
                         detail: cpu_info,
-                        value: present(cpu),
+                        value: present(cpu.clone()),
                     },
                     Stat {
                         title: "GPU".into(),
@@ -452,15 +498,15 @@ impl Card {
                     },
                 ],
                 [
-                    Row::new("board", tr("主板", "Board"), board),
+                    Row::new("board", tr("主板", "Board"), board.clone()),
                     Row::new("memory", tr("内存", "Memory"), ram),
                     chips,
-                    Row::new("ssd", tr("存储", "Storage"), storage(s)),
-                    Row::new("monitor", tr("系统", "OS"), clean(&s.device.os)),
+                    Row::new("ssd", tr("存储", "Storage"), s.storage.clone()),
+                    Row::new("monitor", tr("系统", "OS"), s.os.clone()),
                 ],
             )
         };
-        let bios = clean(&s.motherboard.bios);
+        let bios = &s.bios;
         Self {
             title,
             dark,

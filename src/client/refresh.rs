@@ -101,11 +101,14 @@ fn supported(s: &Snapshot) -> bool {
 }
 
 pub(super) async fn append(state: &mut Snapshot, remaining: Duration) {
-    if supported(state)
-        && let Ok(Some(panel)) =
-            tokio::time::timeout(remaining.min(Duration::from_millis(250)), desktop::probe()).await
-    {
-        panel.attach(state);
+    if supported(state) {
+        match tokio::time::timeout(remaining.min(Duration::from_millis(250)), desktop::probe())
+            .await
+        {
+            Ok(Some(panel)) => panel.attach(state),
+            Ok(None) => (),
+            Err(_) => state.deferred.push(KIND),
+        }
     }
 }
 
@@ -114,7 +117,7 @@ pub(super) async fn change(request: &Request, timeout: Duration) -> Response {
         return Response::new(3, UNSUPPORTED);
     }
     #[cfg(windows)]
-    let mut initial = super::laptop::dispatch(Request::new(Action::Status), timeout, true).await;
+    let mut initial = super::laptop::dispatch(Request::new(Action::Status), timeout, false).await;
     #[cfg(not(windows))]
     let mut initial = machine(&Request::new(Action::Status), timeout).await;
     if !initial.success {
@@ -152,14 +155,12 @@ async fn execute(
         Ok(_) => return Response::new(3, UNSUPPORTED),
         Err(e) => return Response::new(e.code, e.message),
     };
-    let Some(hz) = operation
-        .desired
-        .as_u64()
-        .and_then(|n| u32::try_from(n).ok())
-        .filter(|hz| panel.rates.contains(hz))
-    else {
+    let crate::core::control::Control::RefreshRate(hz) = operation.control else {
         return Response::new(2, "Unsupported refresh rate");
     };
+    if !panel.rates.contains(&hz) {
+        return Response::new(2, "Unsupported refresh rate");
+    }
     let revision = panel.revision(hz);
     if request.expected_revision.is_some_and(|r| r != revision) {
         return Response::new(6, CHANGED);

@@ -1,13 +1,17 @@
 //! A single worker owns the registry, configuration, and all hardware operations.
+mod automation;
+mod batch;
 mod charging;
 mod firmware;
 mod graphics;
+mod profiles;
 use crate::core::{
-    Action, Change, Failure, Provider, Request, Response, Snapshot,
+    Action, Change, Failure, Outcome, Provider, Request, Response, Snapshot,
+    control::Control,
     cooling::Curve,
     now_ms,
     policy::{Config, Policy},
-    profile::{BUILTINS, Profile, invalid},
+    profile::Profile,
     safety::{self, Operation},
 };
 use crate::daemon::config;
@@ -19,7 +23,38 @@ use std::{
     time::{Duration, Instant},
 };
 
-const COMMAND_ACCEPTED: &str = "Request accepted. Hardware readback unavailable.";
+enum Receipt {
+    Verified,
+    PendingReboot(String),
+    AcceptedWithoutReadback,
+}
+
+impl Receipt {
+    // Platform drivers also serve preflight requests. Convert their legacy
+    // restart acknowledgement at the write boundary, before failure handling.
+    fn from_driver(result: Result<()>) -> Result<Option<Self>> {
+        match result {
+            Ok(()) => Ok(None),
+            Err(Failure { code: 7, message }) => Ok(Some(Self::PendingReboot(message))),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn report(self) -> Response {
+        let (outcome, code, message) = match self {
+            Self::Verified => (Outcome::Verified, 0, "Verified".into()),
+            Self::PendingReboot(message) => (Outcome::PendingReboot, 7, message),
+            Self::AcceptedWithoutReadback => (
+                Outcome::AcceptedWithoutReadback,
+                12,
+                "Request accepted. Hardware readback unavailable.".into(),
+            ),
+        };
+        let mut response = Response::new(code, message);
+        response.outcome = Some(outcome);
+        response
+    }
+}
 
 type Result<T> = std::result::Result<T, Failure>;
 
@@ -37,10 +72,12 @@ pub struct Engine {
     alert_states: Vec<crate::core::alerts::AlertState>,
     alert_history: VecDeque<String>,
     config: Config,
+    document: Option<config::Document>,
+    config_revision: u64,
     path: Option<PathBuf>,
     config_error: Option<Failure>,
     policy: Policy,
-    applied: Option<(String, Vec<Operation>)>,
+    applied: profiles::Applied,
 }
 
 fn note(log: &mut VecDeque<String>, message: &str) {
@@ -51,11 +88,31 @@ fn note(log: &mut VecDeque<String>, message: &str) {
 }
 
 impl Engine {
+    #[cfg(windows)]
+    pub(super) fn desktop_tasks(&self) -> (bool, bool) {
+        (self.graphics.enabled(), self.charging_active())
+    }
+
     #[cfg(any(windows, test))]
     pub(super) fn desktop_controls(provider: Box<dyn Provider>, path: &std::path::Path) -> Self {
         // Share hardware journals across the CLI, tray and service. The
         // desktop must never load or run the machine's automation policy.
         Self::new(provider, Some(path.to_path_buf()), Ok(Config::default()))
+    }
+
+    pub fn from_file(mut provider: Box<dyn Provider>, path: Option<PathBuf>) -> Self {
+        let mut document = path.as_ref().map(|_| config::Document::default());
+        let loaded = document
+            .as_mut()
+            .zip(path.as_deref())
+            .and_then(|(file, path)| file.poll(path, true))
+            .unwrap_or_else(|| Ok(Config::default()));
+        if let Ok(config) = &loaded {
+            provider.set_cooling(config.cooling(path.as_deref()));
+        }
+        let mut service = Self::new(provider, path, loaded);
+        service.document = document;
+        service
     }
 
     pub fn new(provider: Box<dyn Provider>, path: Option<PathBuf>, loaded: Result<Config>) -> Self {
@@ -80,10 +137,12 @@ impl Engine {
             alert_states: Vec::new(),
             alert_history: VecDeque::new(),
             config,
+            document: None,
+            config_revision: now_ms().max(1),
             path,
             config_error,
             policy: Policy::default(),
-            applied: None,
+            applied: profiles::Applied::default(),
         }
     }
 
@@ -144,22 +203,6 @@ impl Engine {
                 s.average = Some(h.iter().sum::<f64>() / h.len() as f64);
             }
         }
-        if let Some((_, ops)) = &self.applied
-            && ops.iter().any(|op| {
-                !state.capabilities.iter().any(|c| {
-                    c.id == op.capability.id
-                        && c.controller == op.capability.controller
-                        && c.current == op.desired
-                })
-            })
-        {
-            self.applied = None;
-            self.policy.paused = true;
-            note(
-                &mut self.alerts,
-                "Applied settings changed externally. Automation paused.",
-            );
-        }
         self.alert_states
             .resize_with(self.config.alerts.len(), Default::default);
         for (rule, alarm) in self.config.alerts.iter().zip(&mut self.alert_states) {
@@ -180,6 +223,7 @@ impl Engine {
             }
         }
         self.state = state;
+        self.reconcile_profiles(false);
         self.sampled = Some(Instant::now());
         Ok(())
     }
@@ -215,12 +259,13 @@ impl Engine {
             "ready"
         }
         .into();
-        s.profile = self.applied.as_ref().map(|p| p.0.clone());
-        s.profiles = BUILTINS
-            .iter()
-            .filter_map(|name| Profile::builtin(&s, name).map(|p| p.name))
-            .chain(self.config.profiles.iter().map(|p| p.name.clone()))
-            .collect();
+        s.profile = self
+            .applied
+            .selected(&self.state)
+            .filter(|name| {
+                self.config_error.is_none() || crate::core::profile::BUILTINS.contains(name)
+            })
+            .map(str::to_owned);
         s.history = self.history.iter().cloned().collect();
         s.alerts.extend(self.alerts.iter().cloned());
         s.alert_history = self
@@ -233,14 +278,7 @@ impl Engine {
         if let Some(error) = &self.config_error {
             s.alerts.push(error.to_string())
         }
-        s.automation.enabled = self.config.automation.enabled;
-        s.automation.paused = self.policy.paused;
-        s.automation.active_rule = self
-            .policy
-            .active
-            .map(|i| self.config.rules[i].name.clone());
-        s.automation.rules = self.config.rules.iter().map(|r| r.name.clone()).collect();
-        s.automation.override_until = self.policy.manual_until.filter(|t| *t > now_ms());
+        self.describe_profiles(&mut s);
         s
     }
 
@@ -256,18 +294,86 @@ impl Engine {
             .ok_or_else(|| Failure::new(3, "Profile unavailable for this device"))
     }
 
-    fn update(&mut self, config: Config, preview: bool) -> Result<()> {
-        config.validate()?;
-        if !preview {
-            if let Some(error) = &self.config_error {
-                return Err(error.clone());
-            }
-            if let Some(path) = &self.path {
-                config::save(path, &config)?
-            }
-            self.state.revision = self.state.revision.saturating_add(1);
-            self.config = config;
+    fn revise(&mut self) {
+        self.config_revision = self.config_revision.saturating_add(1);
+        self.state.revision = self.state.revision.saturating_add(1);
+    }
+
+    fn install_config(&mut self, next: Config, external: bool) {
+        self.revise();
+        let old = &self.config;
+        if self.config_error.take().is_some()
+            || old.curves != next.curves
+            || old.strix_pump != next.strix_pump
+        {
+            self.provider
+                .set_cooling(next.cooling(self.path.as_deref()));
+            self.sampled = None;
         }
+        if old.alerts != next.alerts {
+            self.alert_states.clear();
+            self.sampled = None;
+        }
+        self.applied.retain_unchanged(old, &next);
+        let targets_changed = next
+            .enabled_rules()
+            .any(|r| !old.same_profile(&next, &r.profile));
+        let policy_changed = old.rules != next.rules || old.automation != next.automation;
+        if targets_changed || policy_changed {
+            self.policy.reconcile(old, &next);
+            if !next.automation.enabled {
+                self.policy = Policy::default();
+            } else if targets_changed
+                || external
+                    && (old.automation != next.automation
+                        || old.enabled_rules().ne(next.enabled_rules()))
+            {
+                self.policy.paused = true;
+                note(
+                    &mut self.history,
+                    "Automation settings changed. Review the rules before resuming",
+                );
+            }
+        }
+        self.config = next;
+    }
+
+    fn reload(&mut self, force: bool) -> bool {
+        let Some(result) = self
+            .document
+            .as_mut()
+            .zip(self.path.as_deref())
+            .and_then(|(file, path)| file.poll(path, force))
+        else {
+            return false;
+        };
+        match result {
+            Ok(next) => self.install_config(next, true),
+            Err(error) => {
+                self.revise();
+                self.config_error = Some(error);
+                self.provider.set_cooling(Default::default());
+                self.sampled = None;
+            }
+        }
+        true
+    }
+
+    fn update(&mut self, config: Config, preview: bool) -> Result<()> {
+        if let Some(error) = &self.config_error {
+            return Err(error.clone());
+        }
+        config.validate()?;
+        if preview {
+            return Ok(());
+        }
+        if let Some((file, path)) = self.document.as_mut().zip(self.path.as_deref())
+            && let Err(error) = file.save(path, &config)
+        {
+            self.reload(true);
+            return Err(error);
+        }
+        self.install_config(config, false);
         Ok(())
     }
 
@@ -276,13 +382,16 @@ impl Engine {
             Ok(r) => r,
             Err(e) => Response::new(e.code, e.message),
         };
+        if !request.dry_run && request.action.controls_hardware() {
+            response.outcome = Some(response.outcome());
+        }
         if self.sampled.is_some() {
             response.snapshot = Some(self.view())
         }
         response
     }
 
-    fn execute(&mut self, request: &Request) -> Result<Response> {
+    fn preflight(&mut self, request: &Request) -> Result<()> {
         let preview = request.dry_run;
         let probe = !preview
             && matches!(request.action, Action::Probe)
@@ -294,11 +403,19 @@ impl Engine {
             self.graphics.allow_route_probe();
         }
         // Preview and commit both need current power, pack and firmware state.
-        let mutation = matches!(
-            request.action,
-            Action::Set { .. } | Action::FirmwareGraphics { .. } | Action::ProfileApply { .. }
-        );
+        let mutation = request.action.controls_hardware()
+            || matches!(
+                request.action,
+                Action::RuleSave { .. } | Action::ProfileSave { .. }
+            );
+        let changed = self.reload(false);
         self.refresh(mutation || probe)?;
+        // The hardware probe can be slow. Resolve the document again after it
+        // finishes, including replacements that preserve timestamps and size.
+        let changed_during_probe = !matches!(request.action, Action::Status) && self.reload(true);
+        if changed_during_probe {
+            self.refresh(false)?;
+        }
         if !preview
             && request
                 .expected_revision
@@ -309,6 +426,45 @@ impl Engine {
                 "Settings changed after preview. Review the current values.",
             ));
         }
+        let depends_on_config = match &request.action {
+            Action::RuleSave { .. }
+            | Action::RuleDelete { .. }
+            | Action::ProfileSave { .. }
+            | Action::ProfileImport { .. }
+            | Action::ProfileDelete { .. } => true,
+            Action::Automation { command } => command != "pause",
+            Action::ProfileApply { name } | Action::ProfileShow { name } => {
+                !crate::core::profile::BUILTINS.contains(&name.as_str())
+            }
+            Action::CurveShow { name } => Curve::preset(name).is_none(),
+            Action::Set { change } => {
+                change.value != "auto"
+                    && (change.kind == "pump_mode"
+                        || (change.kind == "fan_curve"
+                            && change.value.as_str().and_then(Curve::preset).is_none()))
+            }
+            _ => false,
+        };
+        if depends_on_config {
+            if let Some(error) = &self.config_error {
+                return Err(error.clone());
+            }
+            if (changed || changed_during_probe)
+                && !preview
+                && !matches!(
+                    request.action,
+                    Action::ProfileShow { .. } | Action::CurveShow { .. }
+                )
+            {
+                return Err(config::conflict());
+            }
+        }
+        Ok(())
+    }
+
+    fn execute(&mut self, request: &Request) -> Result<Response> {
+        self.preflight(request)?;
+        let preview = request.dry_run;
         let mut response = Response::new(0, if preview { "Preview only" } else { "OK" });
         let gpu_confirmed =
             request.confirmed && (self.state.simulated || request.expected_revision.is_some());
@@ -323,22 +479,8 @@ impl Engine {
                 return self.switch_graphics(&op, preview, gpu_confirmed);
             }
             Action::Set { change } => {
-                let mut change = change.clone();
-                if change.kind == "fan_curve"
-                    && change.value == "auto"
-                    && !self.state.simulated
-                    && self.state.capabilities.iter().any(|cap| {
-                        cap.kind == "fan_mode"
-                            && matches!(
-                                cap.controller.as_str(),
-                                "thinkpad_acpi" | "asus_custom_fan_curve"
-                            )
-                    })
-                {
-                    change.kind = "fan_mode".into();
-                }
-                let op = safety::prepare(&self.state, &change)?;
-                if change.kind == "gpu_switch" {
+                let op = safety::prepare_set(&self.state, change)?;
+                if matches!(op.control, Control::Graphics(_)) {
                     if !preview && safety::thinkpad_graphics(&op.capability) {
                         return Err(Failure::new(
                             11,
@@ -354,10 +496,10 @@ impl Engine {
                         || request.expected_revision.is_some());
                 if preview
                     && !self.state.simulated
-                    && change.kind == "battery_full"
-                    && op.desired != op.capability.current
+                    && let Control::FullCharge(start) = op.control
+                    && op.desired() != op.capability.current
                 {
-                    let thresholds = self.full_charge(&op.capability, op.desired == true, true)?;
+                    let thresholds = self.full_charge(&op.capability, start, true)?;
                     let mut reply = self.apply(vec![op], None, true, false, false);
                     reply.data[0]["thresholds"] = thresholds;
                     return Ok(reply);
@@ -367,14 +509,8 @@ impl Engine {
             Action::ProfileApply { name } => {
                 let ops = self.profile(name)?.plan(&self.state)?;
                 if let [op] = ops.as_slice()
-                    && op.capability.kind == "gpu_switch"
+                    && matches!(op.control, Control::Graphics(_))
                 {
-                    if safety::thinkpad_graphics(&op.capability) {
-                        return Err(Failure::new(
-                            3,
-                            "ThinkPad BIOS changes cannot be applied through a profile",
-                        ));
-                    }
                     return self.switch_graphics(op, preview, gpu_confirmed);
                 }
                 return Ok(self.apply(ops, Some(name), preview, request.confirmed, false));
@@ -406,6 +542,13 @@ impl Engine {
                         .map_err(|_| Failure::new(1, "Cannot encode curve"))?
                 );
             }
+            Action::ProfileSave {
+                previous,
+                toml,
+                revision,
+            } => {
+                response.data = self.save_profile(request, previous.as_deref(), toml, *revision)?;
+            }
             Action::ProfileImport { toml } => {
                 let p = Profile::parse(toml)?;
                 let ops = p.plan(&self.state)?;
@@ -420,29 +563,21 @@ impl Engine {
                 if self.config.profiles.len() == config.profiles.len() {
                     return Err(Failure::new(3, "Only user profiles can be deleted"));
                 }
+                if self.config.rules.iter().any(|rule| &rule.profile == name) {
+                    return Err(Failure::new(
+                        6,
+                        "Remove rules that use this profile before deleting it",
+                    ));
+                }
                 self.update(config, preview)?;
                 response.data = json!({"name":name});
             }
             Action::Automation { command } => {
-                let mut config = self.config.clone();
-                match command.as_str() {
-                    "enable" | "disable" => {
-                        config.automation.enabled = command == "enable";
-                        self.update(config, preview)?;
-                        if !preview {
-                            self.policy = Policy::default()
-                        }
-                    }
-                    "pause" | "resume" => {
-                        if !preview {
-                            self.policy = Policy::default();
-                            self.policy.paused = command == "pause";
-                            self.state.revision = self.state.revision.saturating_add(1);
-                        }
-                    }
-                    _ => return Err(invalid("Unknown automation command")),
-                }
+                self.automation_command(command, preview)?;
                 response.data = json!({"command":command});
+            }
+            Action::RuleSave { revision, .. } | Action::RuleDelete { revision, .. } => {
+                response.data = self.edit_rule(request, *revision)?;
             }
             Action::AlertTest => {
                 if !preview {
@@ -464,13 +599,15 @@ impl Engine {
                     && c.controller == op.capability.controller
                     && c.device == op.capability.device
                     && c.kind == op.capability.kind
+                    && c.source == op.capability.source
+                    && c.verified
                     && c.readable
             })
             .map(|c| c.current.clone())
             .unwrap_or_default()
     }
 
-    fn write(&mut self, op: &Operation) -> Result<()> {
+    fn write(&mut self, op: &Operation) -> Result<Receipt> {
         // Reselect the channel after each readback. A previous write might have
         // changed the available targets, limits, or controller ownership.
         let cap = &op.capability;
@@ -479,25 +616,28 @@ impl Engine {
             &Change {
                 kind: cap.kind.clone(),
                 device: Some(cap.device.clone()),
-                value: op.desired.clone(),
+                value: op.desired(),
             },
         )?;
         if fresh.capability.id != cap.id
             || fresh.capability.current != cap.current
             || fresh.capability.controller != cap.controller
+            || fresh.capability.source != cap.source
         {
             return Err(Failure::new(6, "Device or current value changed"));
         }
-        if cap.kind == "battery_full" && !self.state.simulated {
+        if let Control::FullCharge(start) = op.control
+            && !self.state.simulated
+        {
             return self
-                .full_charge(&fresh.capability, op.desired == true, false)
-                .map(|_| ());
+                .full_charge(&fresh.capability, start, false)
+                .map(|_| Receipt::Verified);
         }
-        let firmware = cap.kind == "firmware" && !self.state.simulated;
+        let firmware = matches!(op.control, Control::Firmware(_)) && !self.state.simulated;
         if firmware {
             self.firmware.stage(&self.state, &fresh)?;
         }
-        let result = self.provider.write(&fresh.capability, &op.desired);
+        let result = self.provider.write(&fresh.capability, &op.desired());
         if firmware
             && result
                 .as_ref()
@@ -506,10 +646,12 @@ impl Engine {
             self.firmware.clear();
         }
         let readback = self.refresh(true);
-        result?;
+        if let Some(receipt) = Receipt::from_driver(result)? {
+            return Ok(receipt);
+        }
         readback.map_err(|_| Failure::new(12, "Readback unavailable"))?;
         if safety::asus_command(cap) {
-            return Err(Failure::new(12, COMMAND_ACCEPTED));
+            return Ok(Receipt::AcceptedWithoutReadback);
         }
         let actual = self.current(op);
         if cap.kind == "firmware" && cap.controller == "think-lmi" {
@@ -519,9 +661,8 @@ impl Engine {
                     && c.current == true
             });
             return if pending {
-                Err(Failure::new(
-                    7,
-                    "Firmware change pending. Check the setting after reboot",
+                Ok(Receipt::PendingReboot(
+                    "Firmware change pending. Check the setting after reboot".into(),
                 ))
             } else {
                 Err(Failure::new(
@@ -530,245 +671,21 @@ impl Engine {
                 ))
             };
         }
-        if cap.reboot && actual.get("pending") == Some(&op.desired) {
-            return Err(Failure::new(7, "Pending reboot"));
+        if cap.reboot && actual.get("pending") == Some(&op.desired()) {
+            return Ok(Receipt::PendingReboot("Pending reboot".into()));
         }
-        if actual != op.desired {
+        if !profiles::verified(&self.state, op) {
             return Err(Failure::new(12, "Readback mismatch"));
         }
-        Ok(())
-    }
-
-    fn apply(
-        &mut self,
-        ops: Vec<Operation>,
-        name: Option<&str>,
-        preview: bool,
-        confirmed: bool,
-        automatic: bool,
-    ) -> Response {
-        if ops.iter().any(|op| op.capability.kind == "gpu_switch") {
-            return Response::new(
-                6,
-                "Confirm a graphics mode separately from profiles and rules",
-            );
-        }
-        // A profile binds a slot name, not a battery generation. Never apply
-        // persisted thresholds to a replacement pack without a fresh request.
-        if !self.state.simulated
-            && automatic
-            && ops
-                .iter()
-                .any(|op| op.capability.kind.starts_with("battery_"))
-        {
-            return Response::new(
-                6,
-                "Check battery identity and apply charge settings manually",
-            );
-        }
-        let mut packs = std::collections::HashSet::new();
-        if ops.iter().any(|op| {
-            op.capability.kind.starts_with("battery_") && !packs.insert(&op.capability.device)
-        }) {
-            return Response::new(2, "Overlapping charge settings for one battery");
-        }
-        let header = ops.iter().any(|op| safety::strix_header(&op.capability));
-        if header && (automatic || name.is_some() || ops.len() != 1) {
-            return Response::new(
-                6,
-                "Confirm a STRIX header independently from profiles or rules",
-            );
-        }
-        if ops.iter().any(safety::manual_only) && (automatic || name.is_some() || ops.len() != 1) {
-            return Response::new(6, "Review this hardware control individually");
-        }
-        let risky = header
-            || ops.iter().any(safety::manual_only)
-            || ops
-                .iter()
-                .any(|op| op.capability.reboot || op.capability.kind == "firmware");
-        let cached = |op: &Operation| {
-            matches!(
-                (
-                    op.capability.controller.as_str(),
-                    op.capability.kind.as_str()
-                ),
-                ("asus-wmi", "battery_charge_limit" | "battery_full")
-                    | ("asus_custom_fan_curve", "fan_mode")
-                    | (
-                        "asus-armoury",
-                        "cpu_power_limit" | "gpu_power_limit" | "gpu_temperature_target"
-                    )
-                    | ("asus::kbd_backlight", "rgb_color")
-                    | (
-                        "psmouse",
-                        "trackpoint_sensitivity"
-                            | "trackpoint_speed"
-                            | "trackpoint_press_to_select"
-                    )
-            )
-        };
-        let mut rows: Vec<_> = ops
-            .iter()
-            .map(|op| {
-                let cap = &op.capability;
-                let mut row = json!({
-                    "kind":cap.kind, "device":cap.device,
-                    "previous":cap.current, "desired":op.desired, "actual":cap.current,
-                    "reboot":cap.reboot, "driver_cached":cached(op),
-                    "status":if preview || (risky && !confirmed) {"preview"} else {"skipped"}
-                });
-                if safety::manual_only(op) {
-                    row["manual_only"] = json!(true);
-                    row["command"] = json!(safety::asus_command(cap));
-                    row["unit"] = json!(cap.unit);
-                    row["confirmation"] = json!(cap.condition);
-                }
-                if header {
-                    row["confirmation"] = json!(cap.condition);
-                    if let Some(points) = self
-                        .state
-                        .capabilities
-                        .iter()
-                        .find(|c| {
-                            c.device == cap.device
-                                && c.kind.ends_with("_curve_points")
-                                && c.source == "nct6775"
-                        })
-                        .and_then(|c| c.current.as_array())
-                        && let Some(name) = op.desired.as_str()
-                    {
-                        row["pwm_points"] = json!(
-                            points
-                                .iter()
-                                .map(|p| json!({
-                                    "temperature_celsius":p["temperature_celsius"],
-                                    "previous":p["pwm"],"desired":p["targets"][name]
-                                }))
-                                .collect::<Vec<_>>()
-                        );
-                    }
-                }
-                if cap.kind == "firmware" && cap.controller == "Lenovo BIOS WMI" {
-                    row["save_all_bios"] = json!(true);
-                }
-                row
-            })
-            .collect();
-        let mut r = Response::new(
-            0,
-            if preview {
-                "Preview only"
-            } else if ops.iter().any(cached) {
-                "Driver cache matched"
-            } else {
-                "Verified"
-            },
-        );
-        if !preview && risky && (!confirmed || automatic) {
-            r = Response::new(
-                11,
-                if header {
-                    "Review the STRIX header and PWM points before confirming"
-                } else if ops.iter().any(safety::manual_only) {
-                    "Review this hardware control individually"
-                } else {
-                    "Explicit confirmation required for graphics or firmware changes"
-                },
-            );
-        } else if !preview {
-            let previous = self.applied.take();
-            let mut done = Vec::new();
-            for (i, op) in ops.iter().enumerate() {
-                if op.capability.current == op.desired {
-                    rows[i]["status"] = json!("unchanged");
-                    continue;
-                }
-                let result = self.write(op);
-                rows[i]["actual"] = if self.sampled.is_some() {
-                    self.current(op)
-                } else {
-                    Value::Null
-                };
-                match result {
-                    Ok(()) => {
-                        rows[i]["status"] = json!(if cached(op) {
-                            "driver_readback"
-                        } else {
-                            "verified"
-                        });
-                        done.push(i);
-                    }
-                    Err(e) => {
-                        rows[i]["status"] = json!(match e.code {
-                            7 => "pending_reboot",
-                            12 => "unverified",
-                            _ => "failed",
-                        });
-                        rows[i]["error"] = json!(e.message);
-                        r = Response::new(if done.is_empty() { e.code } else { 10 }, e.message);
-                        if e.code != 7 {
-                            for &index in done.iter().rev() {
-                                let old = &ops[index];
-                                if !old.capability.restorable
-                                    || self.sampled.is_none()
-                                    || self.current(old) != old.desired
-                                {
-                                    continue;
-                                }
-                                let mut reverse = old.clone();
-                                std::mem::swap(
-                                    &mut reverse.desired,
-                                    &mut reverse.capability.current,
-                                );
-                                let restored = self.write(&reverse).is_ok();
-                                rows[index]["status"] = json!(if restored {
-                                    "restored"
-                                } else {
-                                    "restore_failed"
-                                });
-                                rows[index]["actual"] = if self.sampled.is_some() {
-                                    self.current(old)
-                                } else {
-                                    Value::Null
-                                };
-                            }
-                            if r.message != COMMAND_ACCEPTED {
-                                note(&mut self.alerts, &r.message);
-                            }
-                        }
-                        break;
-                    }
-                }
-            }
-            let target = name.unwrap_or_else(|| {
-                ops.first()
-                    .map(|op| op.capability.kind.as_str())
-                    .unwrap_or("change")
-            });
-            let event = format!("{target} — {}", r.message);
-            tracing::info!(code = r.code, "{event}");
-            note(&mut self.history, &event);
-            if r.success {
-                if !automatic {
-                    self.policy.manual(now_ms());
-                }
-                if let Some(name) = name {
-                    self.applied = Some((name.to_owned(), ops));
-                } else if let Some((name, previous)) = previous
-                    && previous.iter().all(|op| self.current(op) == op.desired)
-                {
-                    self.applied = Some((name, previous));
-                }
-            }
-        }
-        r.data = Value::Array(rows);
-        r
+        Ok(Receipt::Verified)
     }
 
     pub fn tick(&mut self) {
-        let automate =
-            self.config.automation.enabled && !self.policy.paused && !self.config.rules.is_empty();
+        self.reload(false);
+        let automate = self.config_error.is_none()
+            && self.config.automation.enabled
+            && !self.policy.paused
+            && self.config.enabled_rules().next().is_some();
         let temporary = self.charging_active()
             || self
                 .state
@@ -790,24 +707,7 @@ impl Engine {
         if self.sampled.is_none() {
             return;
         }
-        if let Some(i) = self.policy.evaluate(&self.config, &self.state, now_ms()) {
-            let rule = &self.config.rules[i];
-            let name = rule.profile.clone();
-            note(&mut self.history, &format!("Rule {}", rule.name));
-            match self.profile(&name).and_then(|p| p.plan(&self.state)) {
-                Ok(ops) => {
-                    let r = self.apply(ops, Some(&name), false, false, true);
-                    if !r.success {
-                        self.policy.paused = true;
-                        note(&mut self.alerts, "Automation paused after failed action");
-                    }
-                }
-                Err(e) => {
-                    note(&mut self.alerts, &e.message);
-                    self.policy.paused = true;
-                }
-            }
-        }
+        self.automation_tick(now_ms());
     }
 }
 

@@ -211,10 +211,12 @@ pub(super) async fn append(state: &mut Snapshot, time: Duration) {
         return;
     }
     let read = async { KWin::connect().await.ok()?.read().await };
-    if let Ok(Some(setting)) =
-        tokio::time::timeout(time.min(Duration::from_millis(180)), read).await
-    {
-        setting.attach(state);
+    match tokio::time::timeout(time.min(Duration::from_millis(180)), read).await {
+        Ok(Some(setting)) => {
+            setting.attach(state);
+        }
+        Ok(None) => (),
+        Err(_) => state.deferred.push(KIND),
     }
 }
 
@@ -240,10 +242,9 @@ async fn execute(
         return Err(Failure::new(6, CONFLICT));
     }
     let op = safety::prepare(&state, change)?;
-    let desired = op
-        .desired
-        .as_bool()
-        .ok_or_else(|| Failure::new(2, "Expected a boolean"))?;
+    let crate::core::control::Control::TrackpointScroll(desired) = op.control else {
+        return Err(Failure::new(2, "Expected a boolean"));
+    };
     let previous = setting.current;
     let revision = setting.revision(desired);
     if request.expected_revision.is_some_and(|key| key != revision) {

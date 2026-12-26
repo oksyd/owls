@@ -14,59 +14,30 @@ use crate::core::{Action, Failure, Request, Response};
 use crate::i18n::{self, text};
 pub(crate) use args::{Cli, Command};
 use args::{Options, Sensors, Service};
-use output::envelope;
+use output::{Context, envelope};
 use serde_json::{Value, json};
 
-fn confirm(response: &Response) -> bool {
-    // Only ask in an interactive terminal. Never consume a pipe or accept --yes for firmware.
+// A non-interactive caller needs instructions. A user who declined the
+// preview already saw it and should receive an explicit cancellation.
+fn confirm(response: &Response) -> Option<bool> {
     if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
-        return false;
+        return None;
     }
-    eprintln!(
-        "{}",
-        i18n::message(&response.message).replace(char::is_control, " ")
-    );
-    if let Some([change]) = response.data.as_array().map(Vec::as_slice)
-        && change["kind"] == "gpu_switch"
-    {
-        eprintln!("{}", output::gpu_warning());
-        if output::gpu_change(&mut io::stderr().lock(), change).is_err() {
-            return false;
-        }
-    } else if response.data[0]["pwm_points"].is_array() {
-        if output::row(&mut io::stderr().lock(), "data", &response.data[0]).is_err() {
-            return false;
-        }
-    } else if !response.data.is_null() {
-        eprintln!("{:#}", response.data);
-    }
-    if response.data[0]["command"] == true {
-        eprintln!(
-            "{}",
-            text(
-                "The device cannot report the result. Check the hardware after applying.",
-                "设备无法回读结果，应用后请检查硬件。"
-            )
-        );
-    }
-    if response.data[0]["save_all_bios"] == true {
-        eprintln!(
-            "{}",
-            text(
-                "Close other BIOS tools and restart before making changes. Lenovo saves all staged BIOS changes together.",
-                "请关闭其他 BIOS 工具并重启后再修改。联想会一并保存所有待提交的 BIOS 更改。"
-            )
-        );
-    }
-    eprint!(
+    let mut out = io::stderr().lock();
+    output::review(&mut out, response).ok()?;
+    write!(
+        out,
         "{}",
         text(
-            "Apply this change? Type yes to confirm: ",
-            "应用此更改？输入 yes 确认："
+            "Type yes to apply, or press Enter to cancel: ",
+            "输入 yes 应用更改，或按回车取消："
         )
-    );
+    )
+    .ok()?;
+    out.flush().ok()?;
     let mut input = String::new();
-    io::stdin().read_line(&mut input).is_ok() && input.trim() == "yes"
+    io::stdin().read_line(&mut input).ok()?;
+    Some(input.trim() == "yes")
 }
 
 // Desktop lighting and laptop keyboards use different transports. Resolve
@@ -124,7 +95,6 @@ fn resolve_pointer(action: &mut Action, state: &crate::core::Snapshot) {
 
 async fn exchange(mut request: Request, cmd: &Command, opts: &Options) -> Response {
     let timeout = Duration::from_secs(opts.timeout);
-    let start = Instant::now();
     if !crate::ipc::session()
         && matches!(&request.action, Action::Set { change } if (change.kind == "rgb_color" && change.device.is_none())
             || (cfg!(windows) && matches!(change.kind.as_str(), "trackpoint" | "touchpad")))
@@ -165,13 +135,6 @@ async fn exchange(mut request: Request, cmd: &Command, opts: &Options) -> Respon
     } else {
         crate::client::call(first, timeout).await
     };
-    if opts.verbose {
-        eprintln!(
-            "{} {} ms",
-            text("Request completed in", "请求耗时"),
-            start.elapsed().as_millis()
-        );
-    }
     // A GPU-only profile can return the same preflight as a direct switch.
     let profile_gpu = matches!(request.action, Action::ProfileApply { .. })
         && response.code == 11
@@ -207,10 +170,25 @@ async fn exchange(mut request: Request, cmd: &Command, opts: &Options) -> Respon
         if refresh && !crate::core::safety::valid_refresh_preview(&request, &response) {
             return Response::new(12, "Display preflight did not verify this refresh rate");
         }
-        if !((gpu_change || refresh || strix) && opts.yes && !bios_gpu)
-            && (opts.json || !confirm(&response))
-        {
+        let approval = if (gpu_change || refresh || strix) && opts.yes && !bios_gpu {
+            Some(true)
+        } else if opts.json {
+            None
+        } else {
+            confirm(&response)
+        };
+        if approval == Some(false) {
+            return Response::new(
+                11,
+                text(
+                    "Cancelled. No changes were applied.",
+                    "已取消，未应用任何更改。",
+                ),
+            );
+        }
+        if approval.is_none() {
             response.success = false;
+            response.outcome = Some(crate::core::Outcome::Blocked);
             response.code = 11;
             response.message = if bios_gpu {
                 "ThinkPad graphics uses the BIOS. Review the preview and confirm in an interactive terminal"
@@ -242,20 +220,22 @@ async fn exchange(mut request: Request, cmd: &Command, opts: &Options) -> Respon
     response
 }
 
-async fn execute(cmd: &Command, opts: &Options) -> Result<Value, Failure> {
+async fn execute(cmd: &Command, opts: &Options) -> Result<(Value, Context), Failure> {
     match cmd {
         Command::Completions { shell } => {
-            return Ok(envelope(
-                json!({"script": completions::script(shell)}),
-                0,
-                "",
+            return Ok((
+                envelope(json!({"script": completions::script(shell)}), 0, ""),
+                Context::Plain,
             ));
         }
         Command::Service {
             action: Some(action @ (Service::Start | Service::Stop | Service::Restart)),
         } => {
             let message = service::manage(action, opts).await?;
-            return Ok(envelope(json!({"dry_run":opts.dry_run}), 0, &message));
+            return Ok((
+                envelope(json!({"dry_run":opts.dry_run}), 0, &message),
+                Context::Plain,
+            ));
         }
         _ => {}
     }
@@ -263,7 +243,20 @@ async fn execute(cmd: &Command, opts: &Options) -> Result<Value, Failure> {
     let query = matches!(request.action, Action::Status | Action::Probe);
     let direct_gpu =
         matches!(&request.action, Action::Set { change } if change.kind == "gpu_switch");
+    let hardware = request.action.controls_hardware();
+    let target = match &request.action {
+        Action::Set { change } if !opts.json && !opts.quiet => Some(change.kind.clone()),
+        _ => None,
+    };
+    let start = Instant::now();
     let reply = exchange(request, cmd, opts).await;
+    if opts.verbose {
+        eprintln!(
+            "{} {} ms",
+            text("Total elapsed time", "总耗时"),
+            start.elapsed().as_millis()
+        );
+    }
     let gpu_change = direct_gpu
         || matches!(reply.data.as_array().map(Vec::as_slice), Some([row]) if row["kind"] == "gpu_switch");
     if matches!(cmd, Command::Doctor { .. }) && matches!(reply.code, 5 | 9) {
@@ -279,8 +272,13 @@ async fn execute(cmd: &Command, opts: &Options) -> Result<Value, Failure> {
         if !opts.dry_run {
             export::save(cmd, &mut result)?;
         }
-        return Ok(result);
+        return Ok((result, Context::Plain));
     }
+    let context = if opts.json {
+        Context::Plain
+    } else {
+        Context::from_reply(cmd, target.as_deref(), &reply)
+    };
     let mut body = if query && reply.success {
         let snapshot = reply
             .snapshot
@@ -288,6 +286,9 @@ async fn execute(cmd: &Command, opts: &Options) -> Result<Value, Failure> {
         views::select(cmd, snapshot, opts.device.as_deref())?
     } else {
         let mut body = json!({"data": reply.data});
+        if hardware && !opts.dry_run {
+            body["outcome"] = json!(reply.outcome());
+        }
         if let Some(s) = &reply.snapshot {
             body["simulated"] = json!(s.simulated);
             body["timestamp"] = json!(s.timestamp);
@@ -300,23 +301,28 @@ async fn execute(cmd: &Command, opts: &Options) -> Result<Value, Failure> {
     if opts.dry_run {
         body["dry_run"] = json!(true);
     }
-    if gpu_change && (opts.dry_run || matches!(reply.code, 7 | 11)) {
+    if gpu_change
+        && (opts.dry_run || reply.code == 7 || (reply.code == 11 && !reply.data.is_null()))
+    {
         body["warning"] = json!(output::GPU_WARNING);
     }
     let mut result = envelope(body, reply.code, &reply.message);
     if reply.success && !opts.dry_run {
         export::save(cmd, &mut result)?;
     }
-    Ok(result)
+    Ok((result, context))
 }
 
-fn emit(result: &Value, as_json: bool, quiet: bool) -> io::Result<()> {
+fn emit(result: &Value, context: &Context, as_json: bool, quiet: bool) -> io::Result<()> {
     if as_json {
         writeln!(io::stdout().lock(), "{result}")
-    } else if result["success"] == false {
-        output::human(&mut io::stderr().lock(), result, quiet)
+    } else if result["success"] == false
+        && !serde_json::from_value::<crate::core::Outcome>(result["outcome"].clone())
+            .is_ok_and(crate::core::Outcome::is_pending)
+    {
+        output::human(&mut io::stderr().lock(), result, quiet, context)
     } else {
-        output::human(&mut io::stdout().lock(), result, quiet)
+        output::human(&mut io::stdout().lock(), result, quiet, context)
     }
 }
 
@@ -346,12 +352,12 @@ pub(crate) async fn run(cli: Cli) -> u8 {
             }
             execute(&command, &opts).await
         };
-        let result = tokio::select! {
+        let (result, context) = tokio::select! {
             _ = &mut cancelled, if sampling.is_some() => return 0,
-            sample = next_sample => sample.unwrap_or_else(|err| envelope(json!({}), err.code, &err.message)),
+            sample = next_sample => sample.unwrap_or_else(|err| (envelope(json!({}), err.code, &err.message), Context::Plain)),
         };
         let code = result["code"].as_u64().unwrap_or(1) as u8;
-        if let Err(e) = emit(&result, opts.json, opts.quiet) {
+        if let Err(e) = emit(&result, &context, opts.json, opts.quiet) {
             return if e.kind() == io::ErrorKind::BrokenPipe {
                 code
             } else {
@@ -394,17 +400,16 @@ pub(crate) fn parse() -> Result<Cli, ExitCode> {
     let prefix = if zh { "错误：" } else { "error:" };
     let (code, message) = match message.render(zh) {
         Ok(text) => (0, text),
-        Err(error) if zh => (
-            2,
-            format!("{prefix}{error}\n\n运行 'owls --help' 查看用法。\n"),
-        ),
-        Err(error) => (
-            2,
-            format!("{prefix} {error}\n\nRun 'owls --help' for usage.\n"),
-        ),
+        Err(error) if zh => (2, format!("{prefix}{error}\n")),
+        Err(error) => (2, format!("{prefix} {error}\n")),
     };
     if json {
-        let _ = emit(&envelope(json!({}), code, &message), true, false);
+        let _ = emit(
+            &envelope(json!({}), code, &message),
+            &Context::Plain,
+            true,
+            false,
+        );
     } else if code == 0 {
         let _ = write!(io::stdout().lock(), "{message}");
     } else if io::stderr().is_terminal()

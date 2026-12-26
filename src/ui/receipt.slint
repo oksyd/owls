@@ -1,0 +1,111 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Words, Label, Caption, Button } from "components.slint";
+
+export struct ChangeLine {
+    kind: string, device: string, graphics: bool, status: string,
+    requested: string, reported: string, effect: string, error: string,
+}
+
+export struct ChangeReport {
+    profile: string, timestamp: string, status: string, message: string, entries: [ChangeLine],
+}
+
+component ResultValue inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> reading;
+    in property <bool> graphics;
+    spacing: 10px;
+    Caption { width: min(102px, root.width * 0.36); text: root.label; wrap: word-wrap; }
+    Label {
+        text: root.reading == "" ? @tr("Not reported")
+              : root.graphics ? Words.graphics(root.reading) : Words.title(root.reading);
+        color: root.reading == "" ? Theme.subtle : Theme.text;
+        horizontal-alignment: right;
+        horizontal-stretch: 1;
+        wrap: word-wrap;
+    }
+}
+
+export component ResultSheet inherits VerticalLayout {
+    in property <ChangeReport> report;
+    callback close();
+    changed visible => { if self.visible { dismiss.focus(); region.content-y = 0px; } }
+    padding: 18px;
+    spacing: 12px;
+    pure function ink(status: string) -> color {
+        if status == "verified" { return Theme.success; }
+        if status == "failed" || status == "restore_failed" { return Theme.error; }
+        if status == "unchanged" || status == "skipped" { return Theme.subtle; }
+        if status == "driver_readback" || status == "software_readback" || status == "restored" { return Theme.info; }
+        return Theme.warning;
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        Label { text: @tr("Last change"); font-weight: 650; font-size: 16px; width: self.preferred-width; }
+        Label {
+            text: Words.title(root.report.status);
+            font-weight: 600;
+            horizontal-alignment: right;
+            color: root.ink(root.report.status);
+            wrap: word-wrap;
+        }
+    }
+    region := ScrollView {
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        content-height: body.preferred-height;
+        preferred-height: body.preferred-height;
+        body := VerticalLayout {
+            width: region.visible-width;
+            padding-right: 6px;
+            spacing: 11px;
+            if root.report.profile != "" || root.report.timestamp != "": HorizontalLayout {
+                spacing: 8px;
+                Label { text: root.report.profile; wrap: word-wrap; horizontal-stretch: 1; }
+                Caption { text: root.report.timestamp; width: self.preferred-width; }
+            }
+            if root.report.message != "": Label { text: Words.title(root.report.message); wrap: word-wrap; }
+            for line[i] in root.report.entries: VerticalLayout {
+                spacing: 6px;
+                Rectangle { background: Theme.border; height: 1px; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Label {
+                        text: Words.title(line.kind) + (line.device == "" || line.device == "system" ? "" : " · " + Words.title(line.device));
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                    if line.status != "" && (root.report.entries.length > 1 || line.status != root.report.status): Caption {
+                        text: Words.title(line.status);
+                        width: min(self.preferred-width,body.width*0.42);
+                        horizontal-alignment: right;
+                        wrap: word-wrap;
+                        color: root.ink(line.status);
+                    }
+                }
+                ResultValue { label: @tr("Requested"); reading: line.requested; graphics: line.graphics; }
+                if line.status != "skipped": ResultValue {
+                    label: @tr("Reported");
+                    reading: line.reported;
+                    graphics: line.graphics;
+                }
+                if line.kind == "rgb_color" && line.effect != "": ResultValue {
+                    label: Words.title("rgb_effect");
+                    reading: line.effect;
+                }
+                if line.error != "": Label {
+                    wrap: word-wrap;
+                    text: Words.title(line.error);
+                    color: Theme.error;
+                }
+            }
+        }
+    }
+    dismiss := Button {
+        accessible-id: "result-close";
+        label: @tr("Close");
+        height: 37px;
+        horizontal-stretch: 1;
+        clicked => { root.close(); }
+    }
+}

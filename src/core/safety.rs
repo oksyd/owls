@@ -1,11 +1,18 @@
 //! Convert untrusted requests into unambiguous operations against a fresh registry.
+use super::control::{Control, GraphicsMode};
 use crate::core::{Action, Capability, Change, Failure, Request, Response, Snapshot, Status};
 use serde_json::{Value, json};
 
 #[derive(Debug, Clone)]
 pub struct Operation {
     pub capability: Capability,
-    pub desired: Value,
+    pub control: Control,
+}
+
+impl Operation {
+    pub fn desired(&self) -> Value {
+        self.control.value()
+    }
 }
 
 pub fn native_graphics(cap: &Capability) -> bool {
@@ -23,6 +30,35 @@ pub fn rog_graphics(cap: &Capability) -> bool {
     native_graphics(cap)
         && cap.controller == "asus-sci"
         && matches!(cap.source.as_str(), "ATKACPI" | "AsusAtkWmi_WMNB")
+}
+
+/// Channels that the Windows laptop client can dispatch in the desktop session.
+/// The same list drives the tray and the detail views. It grants no access.
+pub(crate) fn laptop_channel(kind: &str, device: Option<&str>) -> bool {
+    match kind {
+        "rgb_color" | "rgb_effect" => device == Some("keyboard"),
+        "gpu_switch"
+        | "performance_profile"
+        | "thermal_profile"
+        | "cpu_boost"
+        | "cpu_power_limit"
+        | "gpu_power_limit"
+        | "gpu_temperature_target"
+        | "display_brightness"
+        | "keyboard_backlight"
+        | "firmware"
+        | "display_panel_overdrive"
+        | "display_auto_brightness"
+        | "display_mini_led"
+        | "rgb_lightbar"
+        | "boot_sound"
+        | "mcu_powersave"
+        | "lid_resume"
+        | "battery_charge_threshold"
+        | "battery_charge_limit"
+        | "battery_full" => true,
+        _ => false,
+    }
 }
 
 pub fn desktop_rog(state: &Snapshot) -> bool {
@@ -72,15 +108,12 @@ pub fn firmware_graphics_request(request: &mut Request, response: &Response) -> 
     false
 }
 
-fn allowed_firmware(cap: &Capability, value: &Value) -> bool {
+fn allowed_firmware(cap: &Capability, value: &str) -> bool {
     let windows = cap.controller == "Lenovo BIOS WMI" && cap.source == "Lenovo_BiosSetting";
     let linux = cap.controller == "think-lmi" && cap.source == "firmware-attributes";
     if !cap.reboot || !(windows || linux) {
         return false;
     }
-    let Some(value) = value.as_str() else {
-        return false;
-    };
     firmware_value(&cap.controller, &cap.device, value)
 }
 
@@ -119,14 +152,10 @@ pub fn supports_auto(cap: &Capability) -> bool {
 
 /// Optimized is an Owls policy. Never send "auto" to a hardware interface.
 pub fn graphics_target(power: Option<bool>, desired: &Value) -> Result<Value, Failure> {
-    if desired != "auto" {
-        return Ok(desired.clone());
-    }
-    match power {
-        Some(true) => Ok(json!("hybrid")),
-        Some(false) => Ok(json!("eco")),
-        None => Err(Failure::new(6, "Cannot verify the current power source")),
-    }
+    let Control::Graphics(mode) = Control::decode("gpu_switch", desired.clone())? else {
+        return Err(invalid());
+    };
+    Ok(json!(mode.target(power)?))
 }
 
 pub fn mux_change(current: &Value, target: &Value) -> bool {
@@ -287,25 +316,94 @@ pub fn asus_command(cap: &Capability) -> bool {
 pub fn manual_only(op: &Operation) -> bool {
     asus_command(&op.capability)
         || power_channel(&op.capability)
-        || (op.capability.kind == "fan_mode" && op.desired == "custom")
+        || (matches!(&op.control, Control::FanMode(mode) if mode == "custom"))
 }
 
-fn integer(cap: &Capability, value: &Value) -> Result<i64, Failure> {
-    let number = value.as_i64().ok_or_else(invalid)?;
+fn integer(cap: &Capability, number: i64) -> Result<(), Failure> {
     let (Some(min), Some(max), Some(step)) = (cap.min, cap.max, cap.step) else {
         return Err(Failure::new(12, "Missing hardware limits"));
     };
     if step <= 0 || !(min..=max).contains(&number) || number.abs_diff(min) % step as u64 != 0 {
         return Err(invalid());
     }
-    Ok(number)
+    Ok(())
+}
+
+fn charge_limits(
+    state: &Snapshot,
+    cap: &Capability,
+    command: bool,
+    start: Option<u8>,
+    end: u8,
+) -> Result<(), Failure> {
+    let battery = state
+        .batteries
+        .iter()
+        .find(|b| b.id == cap.device)
+        .ok_or_else(|| Failure::new(12, "Battery identity unavailable"))?;
+    integer(cap, i64::from(end))?;
+    if let Some(value) = start {
+        integer(cap, i64::from(value))?;
+    }
+    let start = start.or(battery.start);
+    if command && (state.batteries.len() != 1 || !matches!(end, 60 | 80 | 100)) {
+        return Err(invalid());
+    }
+    if !(1..=100).contains(&end) || start.is_some_and(|s| s >= end) {
+        return Err(invalid());
+    }
+    if !state.simulated
+        && cap.controller == "thinkpad_acpi"
+        && state
+            .batteries
+            .iter()
+            .any(|other| other.id != battery.id && other.start == start && other.end == Some(end))
+    {
+        return Err(Failure::new(
+            6,
+            "Cannot verify independent battery addressing with identical thresholds",
+        ));
+    }
+    if state
+        .capabilities
+        .iter()
+        .any(|c| c.device == cap.device && c.kind == "battery_full" && c.current == true)
+    {
+        return Err(Failure::new(6, "Restore temporary full charge first"));
+    }
+    Ok(())
+}
+
+/// A direct "auto" request on these laptops restores firmware fan control.
+/// The preview and the eventual write must resolve the same channel.
+pub(crate) fn prepare_set(state: &Snapshot, change: &Change) -> Result<Operation, Failure> {
+    if change.kind == "fan_curve"
+        && change.value == "auto"
+        && !state.simulated
+        && state.capabilities.iter().any(|cap| {
+            cap.kind == "fan_mode"
+                && matches!(
+                    cap.controller.as_str(),
+                    "thinkpad_acpi" | "asus_custom_fan_curve"
+                )
+        })
+    {
+        return prepare(
+            state,
+            &Change {
+                kind: "fan_mode".into(),
+                ..change.clone()
+            },
+        );
+    }
+    prepare(state, change)
 }
 
 pub fn prepare(state: &Snapshot, change: &Change) -> Result<Operation, Failure> {
-    let (capability, desired) = validate(state, change)?;
+    let (capability, control) = validate(state, change)?;
     Ok(Operation {
         capability: capability.clone(),
-        desired,
+        control,
     })
 }
 
@@ -314,7 +412,7 @@ pub fn prepare(state: &Snapshot, change: &Change) -> Result<Operation, Failure> 
 pub(crate) fn validate<'a>(
     state: &'a Snapshot,
     change: &Change,
-) -> Result<(&'a Capability, Value), Failure> {
+) -> Result<(&'a Capability, Control), Failure> {
     let mut candidates = state.capabilities.iter().filter(|cap| {
         cap.kind == change.kind && change.device.as_ref().is_none_or(|id| &cap.device == id)
     });
@@ -356,8 +454,16 @@ pub(crate) fn validate<'a>(
         }
         v = cap.default.clone();
     }
-    match cap.kind.as_str() {
-        "cpu_power_limit" | "gpu_power_limit" | "gpu_temperature_target" => {
+    if power_channel(cap) && v == "default" {
+        v = cap.default.clone();
+    }
+    if cap.kind == "keyboard_backlight" && v == "on" {
+        v = json!(cap.max);
+    }
+    use Control::*;
+    let mut control = Control::decode(&cap.kind, v)?;
+    match &mut control {
+        CpuPower(limit) | GpuPower(limit) | GpuTemperature(limit) => {
             if !power_channel(cap)
                 || state.ac_connected.is_none()
                 || if command {
@@ -368,82 +474,38 @@ pub(crate) fn validate<'a>(
             {
                 return Err(invalid());
             }
-            if v == "default" {
-                v = cap.default.clone();
-            }
-            integer(cap, &v)?;
+            integer(cap, *limit)?;
         }
-        "thermal_profile" => {
+        Thermal(mode) => {
             if !command
-                || !matches!(v.as_str(), Some("silent" | "balanced" | "turbo"))
-                || !cap.choices.iter().any(|mode| v == *mode)
-                || (v == "turbo" && state.ac_connected != Some(true))
+                || !matches!(mode.as_str(), "silent" | "balanced" | "turbo")
+                || !cap.choices.contains(mode)
+                || (mode == "turbo" && state.ac_connected != Some(true))
             {
                 return Err(invalid());
             }
         }
-        "keyboard_backlight" => {
-            if v == "on" {
-                v = json!(cap.max);
-            }
-            let level = integer(cap, &v)?;
-            if command && !(0..=3).contains(&level) {
+        Backlight(level) => {
+            integer(cap, *level)?;
+            if command && !(0..=3).contains(level) {
                 return Err(invalid());
             }
         }
-        "battery_charge_limit" | "battery_charge_threshold" => {
-            let battery = state
-                .batteries
-                .iter()
-                .find(|b| b.id == cap.device)
-                .ok_or_else(|| Failure::new(12, "Battery identity unavailable"))?;
-            let (start, end) = if cap.kind == "battery_charge_threshold" {
-                let pair = v.as_array().filter(|a| a.len() == 2).ok_or_else(invalid)?;
-                (Some(integer(cap, &pair[0])?), integer(cap, &pair[1])?)
-            } else {
-                (battery.start.map(i64::from), integer(cap, &v)?)
-            };
-            if command && (state.batteries.len() != 1 || !matches!(end, 60 | 80 | 100)) {
-                return Err(invalid());
-            }
-            if !(1..=100).contains(&end) || start.is_some_and(|s| s < 0 || s >= end) {
-                return Err(invalid());
-            }
-            if !state.simulated
-                && cap.controller == "thinkpad_acpi"
-                && state.batteries.iter().any(|other| {
-                    other.id != battery.id
-                        && other.start.map(i64::from) == start
-                        && other.end.map(i64::from) == Some(end)
-                })
-            {
-                return Err(Failure::new(
-                    6,
-                    "Cannot verify independent battery addressing with identical thresholds",
-                ));
-            }
-            if state
-                .capabilities
-                .iter()
-                .any(|c| c.device == cap.device && c.kind == "battery_full" && c.current == true)
-            {
-                return Err(Failure::new(6, "Restore temporary full charge first"));
-            }
-        }
-        "display_brightness" => {
-            if !v.as_u64().is_some_and(|p| (1..=100).contains(&p))
+        ChargeLimit(end) => charge_limits(state, cap, command, None, *end)?,
+        ChargeThresholds([start, end]) => charge_limits(state, cap, command, Some(*start), *end)?,
+        Brightness(percent) => {
+            if !(1..=100).contains(percent)
                 || cap.device != "internal"
                 || (!state.simulated
                     && cap.source != "backlight"
                     && !(cap.controller == "Windows" && cap.source == "WmiMonitorBrightness"))
-                || !cap.choices.contains(&v.to_string())
+                || !cap.choices.contains(&percent.to_string())
             {
                 return Err(invalid());
             }
         }
-        "boot_sound" | "mcu_powersave" | "lid_resume" => {
-            if !v.is_boolean()
-                || cap.device != "system"
+        BootSound(_) | McuPowersave(_) | LidResume(_) => {
+            if cap.device != "system"
                 || (!state.simulated
                     && (!matches!(
                         (cap.controller.as_str(), cap.source.as_str()),
@@ -453,21 +515,18 @@ pub(crate) fn validate<'a>(
                 return Err(invalid());
             }
         }
-        "display_refresh_rate" | "display_mini_led" => {
+        RefreshRate(value) | MiniLed(value) => {
             if cap.kind == "display_refresh_rate" && !state.simulated && !desktop_refresh(cap) {
                 return Err(invalid());
             }
-            if !v.is_u64() || !cap.choices.contains(&v.to_string()) {
+            if !cap.choices.contains(&value.to_string()) {
                 return Err(invalid());
             }
         }
-        "trackpoint_sensitivity" | "trackpoint_speed" => {
-            integer(cap, &v)?;
+        TrackpointSensitivity(value) | TrackpointSpeed(value) => {
+            integer(cap, *value)?;
         }
-        "battery_pause" | "battery_full" => {
-            if !v.is_boolean() {
-                return Err(invalid());
-            }
+        PauseCharge(enabled) | FullCharge(enabled) => {
             if !state.simulated {
                 let thinkpad = cap.controller == "thinkpad_acpi"
                     && matches!(cap.device.as_str(), "BAT0" | "BAT1")
@@ -486,7 +545,7 @@ pub(crate) fn validate<'a>(
                 if !(thinkpad || rog || lenovo) {
                     return Err(Failure::new(3, "Unsupported battery control"));
                 }
-                if v == true && state.ac_connected != Some(true) {
+                if *enabled && state.ac_connected != Some(true) {
                     return Err(Failure::new(
                         6,
                         "Connect AC power before changing charge behavior",
@@ -498,7 +557,7 @@ pub(crate) fn validate<'a>(
             } else {
                 "battery_full"
             };
-            if v == true
+            if *enabled
                 && state.capabilities.iter().any(|c| {
                     c.device == cap.device
                         && c.kind == other
@@ -511,82 +570,69 @@ pub(crate) fn validate<'a>(
                 ));
             }
         }
-        "pump_mode" | "fan_curve" if !state.simulated || strix_header(cap) => {
+        PumpMode(mode) | FanCurve(mode) if !state.simulated || strix_header(cap) => {
             if !super::strix(state) || !strix_header(cap) || change.device.is_none() {
                 return Err(Failure::new(
                     3,
                     "Select a verified STRIX header using --device",
                 ));
             }
-            if !cap.choices.iter().any(|choice| v == *choice)
-                || (cap.kind == "pump_mode" && !matches!(v.as_str(), Some("auto" | "boost")))
-                || (cap.current == "auto") == (v == "auto")
+            if !cap.choices.contains(mode)
+                || (cap.kind == "pump_mode" && !matches!(mode.as_str(), "auto" | "boost"))
+                || (cap.current == "auto") == (mode == "auto")
             {
                 return Err(invalid());
             }
         }
-        "fan_mode" => {
+        FanMode(mode) => {
             let manual =
-                cap.controller == "thinkpad_acpi" && cap.current == "manual" && v == "auto";
+                cap.controller == "thinkpad_acpi" && cap.current == "manual" && mode == "auto";
             let custom = cap.controller == "asus_custom_fan_curve"
-                && ((cap.current == "custom" && v == "auto")
-                    || (cap.current == "auto" && v == "custom"))
+                && ((cap.current == "custom" && mode == "auto")
+                    || (cap.current == "auto" && mode == "custom"))
                 && cap.id == "asus.system.fan_mode";
             if !(manual || custom)
                 || cap.source != "hwmon"
                 || cap.device != "system"
-                || !cap.choices.iter().any(|c| v == *c)
+                || !cap.choices.contains(mode)
             {
                 return Err(Failure::new(3, "Fan mode is not verified for this device"));
             }
         }
-        "trackpoint_scroll" => {
+        TrackpointScroll(_) => {
             if state.simulated
                 || cap.controller != "KWin"
                 || cap.source != "org.kde.KWin.InputDevice"
                 || cap.device != "trackpoint"
-                || !v.is_boolean()
             {
                 return Err(invalid());
             }
         }
-        "display_privacy_guard" => {
-            if !v.is_boolean()
-                || cap.device != "internal"
+        PrivacyGuard(_) => {
+            if cap.device != "internal"
                 || (!state.simulated && (cap.controller != "thinkpad_acpi" || cap.source != "drm"))
             {
                 return Err(invalid());
             }
         }
-        "cpu_boost"
-        | "trackpoint"
-        | "touchpad"
-        | "trackpoint_press_to_select"
-        | "keyboard_thinklight"
-        | "display_panel_overdrive"
-        | "display_auto_brightness"
-        | "rgb_lightbar" => {
-            if !v.is_boolean() {
-                return Err(invalid());
-            }
-        }
-        "rgb_color" => {
-            let rgb = v
-                .as_str()
-                .and_then(|s| s.strip_prefix('#'))
-                .ok_or_else(invalid)?;
+        CpuBoost(_) | Trackpoint(_) | Touchpad(_) | TrackpointPress(_) | ThinkLight(_)
+        | PanelOverdrive(_) | AutoBrightness(_) | Lightbar(_) => {}
+        Color(color) => {
+            let rgb = color.strip_prefix('#').ok_or_else(invalid)?;
             if rgb.len() != 6 || !rgb.bytes().all(|c| c.is_ascii_hexdigit()) {
                 return Err(invalid());
             }
             if cap.device == "keyboard" {
-                v = json!(format!("#{}", rgb.to_ascii_uppercase()));
+                color.make_ascii_uppercase();
             }
         }
-        "gpu_switch" => {
+        Graphics(mode) => {
             if !state.simulated && !native_graphics(cap) {
                 return Err(Failure::new(3, "No verified graphics control path"));
             }
-            if thinkpad_graphics(cap) && !matches!(v.as_str(), Some("hybrid" | "discrete")) {
+            if thinkpad_graphics(cap)
+                && !matches!(mode, GraphicsMode::Hybrid | GraphicsMode::Discrete)
+            {
                 return Err(Failure::new(
                     3,
                     "This ThinkPad firmware offers only Hybrid and Discrete modes",
@@ -595,14 +641,14 @@ pub(crate) fn validate<'a>(
             if !matches!(cap.current.as_str(), Some("eco" | "hybrid" | "discrete")) {
                 return Err(Failure::new(12, "Cannot verify the active graphics mode"));
             }
-            let target = graphics_target(state.ac_connected, &v)?;
+            let target = json!(mode.target(state.ac_connected)?);
             if !matches!(target.as_str(), Some("eco" | "hybrid" | "discrete"))
                 || !cap.choices.iter().any(|mode| target == *mode)
-                || (v == "auto" && !supports_auto(cap))
+                || (*mode == GraphicsMode::Auto && !supports_auto(cap))
             {
                 return Err(Failure::new(3, "Graphics mode unavailable on this device"));
             }
-            if (cap.current == "discrete" && (v == "auto" || target == "eco"))
+            if (cap.current == "discrete" && (*mode == GraphicsMode::Auto || target == "eco"))
                 || (cap.current == "eco" && target == "discrete")
             {
                 return Err(Failure::new(
@@ -633,21 +679,21 @@ pub(crate) fn validate<'a>(
                 }
             }
         }
-        "firmware" | "performance_profile" | "rgb_effect" | "fan_curve" => {
-            if !cap.choices.iter().any(|s| v == *s) {
+        Firmware(value) | Performance(value) | Effect(value) | FanCurve(value) => {
+            if !cap.choices.contains(value) {
                 return Err(invalid());
             }
             if !state.simulated
                 && (cap.kind == "fan_curve"
                     || (cap.kind == "firmware"
-                        && (change.device.is_none() || !allowed_firmware(cap, &v))))
+                        && (change.device.is_none() || !allowed_firmware(cap, value))))
             {
                 return Err(Failure::new(3, "No verified control path"));
             }
         }
-        _ => return Err(Failure::new(3, "Unsupported control channel")),
+        PumpMode(_) => return Err(Failure::new(3, "Unsupported control channel")),
     }
-    Ok((cap, v))
+    Ok((cap, control))
 }
 
 #[cfg(test)]
@@ -761,7 +807,10 @@ mod tests {
         state.capabilities[0].source = "sysfs".into();
         state.capabilities[0].current = json!(30);
         state.capabilities[0].default = json!(35);
-        assert_eq!(prepare_limit(&state, json!("default")).unwrap().desired, 35);
+        assert_eq!(
+            prepare_limit(&state, json!("default")).unwrap().desired(),
+            35
+        );
         state.capabilities[0].device = "nv_tgp".into();
         assert!(prepare_limit(&state, json!(35)).is_err());
     }

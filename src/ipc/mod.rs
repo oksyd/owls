@@ -35,9 +35,12 @@ fn access(request: &Request) -> Option<&'static str> {
         }
         Action::Set { change } if change.kind == "firmware" => Some("org.owls.firmware"),
         Action::FirmwareGraphics { .. } => Some("org.owls.firmware"),
-        Action::Automation { .. } | Action::ProfileImport { .. } | Action::ProfileDelete { .. } => {
-            Some("org.owls.policy")
-        }
+        Action::Automation { .. }
+        | Action::RuleSave { .. }
+        | Action::RuleDelete { .. }
+        | Action::ProfileImport { .. }
+        | Action::ProfileSave { .. }
+        | Action::ProfileDelete { .. } => Some("org.owls.policy"),
         _ => Some("org.owls.control"),
     }
 }
@@ -126,6 +129,21 @@ mod tests {
         });
         request.confirmed = true;
         assert_eq!(access(&request), Some("org.owls.policy"));
+        let mut save = Request::new(Action::ProfileSave {
+            previous: None,
+            toml: String::new(),
+            revision: 1,
+        });
+        assert_eq!(access(&save), Some("org.owls.policy"));
+        save.dry_run = true;
+        assert_eq!(access(&save), None);
+        let mut rule = Request::new(Action::RuleDelete {
+            name: "On battery".into(),
+            revision: 1,
+        });
+        assert_eq!(access(&rule), Some("org.owls.policy"));
+        rule.dry_run = true;
+        assert_eq!(access(&rule), None);
         request.action = Action::Set {
             change: crate::core::Change {
                 kind: "firmware".into(),

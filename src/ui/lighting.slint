@@ -1,13 +1,94 @@
-import { Theme, Words, Label, Caption, Button, Panel, Choice, Row } from "components.slint";
+import { LineEdit } from "std-widgets.slint";
+import { Theme, Words, Label, Caption, Button, Panel, Choice, Row, LevelRail } from "components.slint";
+
+export global RgbCodec {
+    // Transparent means missing or incomplete. Actual RGB colors are opaque.
+    pure callback decode(string) -> color;
+    pure callback hex(color) -> string;
+}
+
+export component ColorEditor inherits VerticalLayout {
+    in-out property <string> value;
+    in property <bool> enabled;
+    in property <int> autofocus;
+    callback preview();
+    private property <color> tone: RgbCodec.decode(value);
+    private property <bool> known: tone.alpha > 0;
+    pure function with-channel(index: int, n: int) -> color {
+        return rgb(index == 0 ? n : root.tone.red, index == 1 ? n : root.tone.green,
+            index == 2 ? n : root.tone.blue);
+    }
+    spacing: 5px;
+    HorizontalLayout {
+        spacing: 10px;
+        cross-axis-alignment: center;
+        Rectangle {
+            height: 36px;
+            width: 34%;
+            border-radius: 8px;
+            border-color: Theme.active-edge;
+            border-width: 1px;
+            background: root.known ? root.tone : Theme.background;
+            if !root.known: Caption {
+                text: Words.title("unknown");
+                horizontal-alignment: center;
+            }
+        }
+        Caption { text: "HEX"; }
+        input := LineEdit {
+            accessible-id: "control-value";
+            accessible-label: "HEX";
+            placeholder-text: "#RRGGBB";
+            min-width: 0px;
+            horizontal-stretch: 1;
+            enabled: root.enabled;
+            text <=> root.value;
+            accepted(_) => { root.preview(); }
+        }
+    }
+    for channel[i] in ["R", "G", "B"]: HorizontalLayout {
+        spacing: 7px;
+        cross-axis-alignment: center;
+        Rectangle {
+            width: 9px;
+            height: 9px;
+            border-radius: 5px;
+            background: i == 0 ? #E65C55 : i == 1 ? #35AD74 : #498DEE;
+        }
+        Label { width: 14px; text: channel; font-weight: 600; }
+        rail := LevelRail {
+            accessible-id: "rgb-" + channel;
+            accessible-label: i == 0 ? @tr("Red") : i == 1 ? @tr("Green") : @tr("Blue");
+            count: 256;
+            enabled: root.enabled;
+            track: @linear-gradient(90deg, root.with-channel(i, 0) 0%, root.with-channel(i, 255) 100%);
+            fill: transparent;
+            position: !root.known ? -1 : i == 0 ? root.tone.red : i == 1 ? root.tone.green : root.tone.blue;
+            adjust(n) => { root.value = RgbCodec.hex(root.with-channel(i, n)); }
+            accept-level => { root.preview(); }
+        }
+        Label {
+            width: 33px;
+            font-family: Theme.numerals;
+            horizontal-alignment: right;
+            text: root.known ? round(rail.position) : "—";
+        }
+    }
+    if !root.known && root.value != "": Caption {
+        color: Theme.error;
+        text: @tr("Enter a color such as #66C8BA.");
+        wrap: word-wrap;
+    }
+    init => { if root.autofocus > 0 { input.focus(); } }
+    changed autofocus => { if root.autofocus > 0 { input.focus(); } }
+}
 
 // Selection comes from the provider. A stored Static color may be visible
 // even when the device is currently using another effect.
 export component ColorChoice inherits Button {
     in property <Choice> item;
     private property <bool> custom: item.label == "custom";
-    private property <color> paint: item.label == "#66C8BA" ? #66C8BA
-        : item.label == "#E5B567" ? #E5B567
-        : item.label == "#94B6FF" ? #94B6FF : #FFFFFF;
+    private property <color> paint: RgbCodec.decode(item.label);
     hint: Words.title(item.label);
     label: custom ? "+  " + root.hint : "";
     accessible-checkable: !custom;
@@ -108,7 +189,7 @@ export component LightingPanel inherits Panel {
             cross-axis-alignment: center;
             for action in root.data.choices: ColorChoice {
                 item: action;
-                enabled: !root.busy && action.token != "";
+                enabled: !root.busy && action.token != "" && !action.selected;
                 clicked => { root.submit(action.token); }
             }
         }

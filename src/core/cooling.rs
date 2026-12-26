@@ -1,7 +1,7 @@
 //! Fan demands are expressed in percent, never inferred RPM.
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Curve {
     pub name: String,

@@ -9,33 +9,7 @@ use slint::platform::{
 use slint::{Model, Rgb8Pixel};
 
 use super::*;
-
-#[test]
-fn desktop_timeout_keeps_only_the_unavailable_panel_on_the_same_laptop() {
-    let mut previous = Snapshot::default();
-    previous.device.kind = "laptop".into();
-    previous.device.model = "GU604".into();
-    let mut fallback = previous.clone();
-    let panel = crate::providers::generic::unavailable_panel();
-    previous.capabilities.push(crate::core::Capability {
-        current: json!(75),
-        status: crate::core::Status::Available,
-        choices: vec!["50".into(), "75".into()],
-        writable: true,
-        verified: true,
-        readable: true,
-        ..panel.clone()
-    });
-    let mut changed = fallback.clone();
-    changed.device.model = "GV302".into();
-    keep_panel_row(&previous, &mut changed);
-    assert!(changed.capabilities.is_empty());
-    keep_panel_row(&previous, &mut fallback);
-    assert_eq!(fallback.capabilities, [panel]);
-    let mut restored = previous.clone();
-    keep_panel_row(&fallback, &mut restored);
-    assert_eq!(restored.capabilities, previous.capabilities);
-}
+use crate::core::safety;
 
 struct Headless(Cell<Option<Rc<MinimalSoftwareWindow>>>);
 impl Platform for Headless {
@@ -70,7 +44,7 @@ fn check_overview_mode(ui: &Flyout, app: &App, mut state: Snapshot, history: &Hi
 
     // Queue the preview behind a poll to inspect it without connecting to a service.
     app.snapshot.replace(Some(state.clone()));
-    app.active.set(true);
+    app.flight.set(super::Flight::Poll);
     ui.invoke_submit(quiet.token.clone());
     let request = app.queued.take().unwrap();
     assert!(request.dry_run && !request.confirmed);
@@ -86,7 +60,7 @@ fn check_overview_mode(ui: &Flyout, app: &App, mut state: Snapshot, history: &Hi
     assert_eq!(ui.get_data().mode.choices.row_count(), 0);
     ui.invoke_submit(quiet.token);
     assert!(app.queued.borrow().is_none());
-    app.active.set(false);
+    app.flight.set(super::Flight::Idle);
     app.snapshot.take();
 
     state
@@ -202,9 +176,12 @@ fn check_local_rog(ui: &Flyout, app: &App, mut state: Snapshot, history: &Histor
             .eq(["eco", "hybrid", "discrete", "auto"])
     );
 
-    // Keep both the preview and confirmation in the UI queue, away from hardware.
-    app.snapshot.replace(Some(state.clone()));
-    app.active.set(true);
+    // Bind this machine before previewing. A reply from a different machine
+    // than the one that received the click can never be confirmed.
+    let mut observation = Response::new(0, "OK");
+    observation.snapshot = Some(state.clone());
+    app.receive(Request::new(Action::Status), observation);
+    app.flight.set(super::Flight::Poll);
     ui.invoke_submit(panel.choices.row_data(0).unwrap().token);
     let request = app.queued.take().unwrap();
     assert!(request.dry_run && !request.confirmed && session_change(&state, &request.action));
@@ -221,7 +198,7 @@ fn check_local_rog(ui: &Flyout, app: &App, mut state: Snapshot, history: &Histor
     assert!(confirm.confirmed && !confirm.dry_run);
     assert_eq!(confirm.action, request.action);
     assert_eq!(confirm.expected_revision, Some(state.revision));
-    app.active.set(false);
+    app.flight.set(super::Flight::Idle);
     ui.set_busy(false);
 
     reply.data[0]["target"] = json!("discrete");
@@ -520,6 +497,7 @@ fn renders_and_navigates_one_localized_tray_panel() {
     view::render(&ui, &snap, "overview", &history, 1);
     let mut curve = Response::new(0, "OK");
     curve.snapshot = Some(snap.clone());
+    app.receive(Request::new(Action::Status), curve.clone());
     let preset = crate::core::cooling::Curve::preset("airflow").unwrap();
     curve.data = toml::to_string(&preset).unwrap().into();
     app.receive(
@@ -542,14 +520,16 @@ fn renders_and_navigates_one_localized_tray_panel() {
     });
     request.dry_run = true;
     let mut response = Response::new(0, "Preview");
-    response.snapshot = Some(snap.clone());
-    response.data =
-        json!([{"kind":"gpu_switch","device":"system","previous":"hybrid","desired":"eco"}]);
+    let mut with_gpu = snap.clone();
+    fixture::add_graphics(&mut with_gpu);
+    response.snapshot = Some(with_gpu);
+    response.data = json!([{"kind":"gpu_switch","device":"system","previous":"hybrid","desired":"eco",
+        "target":"eco","policy":"manual","status":"preview","reboot":false}]);
     app.receive(request, response);
     assert!(app.pending.borrow().is_some());
     assert!(ui.get_risky());
     assert!(ui.get_confirmable());
-    app.active.set(true);
+    app.flight.set(super::Flight::Poll);
     ui.invoke_answer(true);
     let queued = app.queued.borrow();
     let confirm = queued.as_ref().unwrap();
@@ -575,6 +555,17 @@ fn renders_and_navigates_one_localized_tray_panel() {
             .iter()
             .any(|p| p == "automation" || p == "profiles")
     );
+    // Elevating the desktop client grants specific laptop commands. Policy
+    // and test alerts still require the service.
+    let mut desktop = app.snapshot.borrow().as_ref().unwrap().clone();
+    desktop.simulated = false;
+    desktop.desktop_controls = true;
+    desktop.alerts.push("Check the power adapter".into());
+    view::render(&ui, &desktop, "alerts", &history, 1);
+    assert!(ui.get_rows().iter().all(|r| r.choices.row_count() == 0));
+    app.snapshot.replace(Some(desktop));
+    ui.invoke_submit(serde_json::to_string(&Action::AlertTest).unwrap().into());
+    assert!(app.queued.borrow().is_none());
     draw_panel(&ui, &window);
 
     app.receive(Request::new(Action::Status), Response::new(5, "Offline"));

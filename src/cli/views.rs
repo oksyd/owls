@@ -1,6 +1,7 @@
 //! Project a single cached snapshot into command-specific, versioned CLI fields.
 use std::collections::BTreeSet;
 
+use crate::core::guidance::{self, Access};
 use crate::core::{Capability, Failure, Snapshot, Status};
 use serde_json::{Value, json};
 
@@ -77,6 +78,33 @@ fn overview(s: &Snapshot) -> Value {
     })
 }
 
+fn capabilities(s: &Snapshot, device: Option<&str>) -> Vec<Value> {
+    // Resolve session privileges and pending changes before narrowing the
+    // output. Selecting one device must not hide a competing controller.
+    #[cfg(windows)]
+    let can_elevate = crate::client::laptop::can_elevate(s);
+    #[cfg(not(windows))]
+    let can_elevate = false;
+    s.capabilities
+        .iter()
+        .filter(|cap| device.is_none_or(|id| cap.device == id))
+        .map(|cap| {
+            let access = guidance::inspect(s, cap, can_elevate);
+            let mut item = json!(cap);
+            item["access"] = json!(match access {
+                Access::Writable => "writable",
+                Access::Command => "command",
+                Access::ReadOnly => "read_only",
+                Access::Blocked(_) => "blocked",
+            });
+            if let Some(reason) = access.reason() {
+                item["guidance"] = json!(reason.message());
+            }
+            item
+        })
+        .collect()
+}
+
 fn diagnostic(s: &Snapshot) -> Value {
     // Do not serialize arbitrary profiles, rule names, application activity or raw logs.
     let conflicts: Vec<_> = s
@@ -94,7 +122,7 @@ fn diagnostic(s: &Snapshot) -> Value {
             "utilization_percent": s.memory.utilization_percent,
         },
         "gpu": s.gpu, "batteries": s.batteries,
-        "controllers": s.controllers, "capabilities": s.capabilities,
+        "controllers": s.controllers, "ac_connected": s.ac_connected,
         "sensors": s.sensors, "conflicts": conflicts, "alerts": s.alerts,
         "cooling": {"fans": cooling(s,"fan"), "pumps": cooling(s,"pump")},
         "configuration": {
@@ -105,6 +133,8 @@ fn diagnostic(s: &Snapshot) -> Value {
 }
 
 pub fn select(cmd: &Command, mut s: Snapshot, device: Option<&str>) -> Result<Value, Failure> {
+    let details = matches!(cmd, Command::Capabilities | Command::Doctor { .. })
+        .then(|| capabilities(&s, device));
     if let Some(id) = device {
         s.capabilities.retain(|c| c.device == id);
         s.batteries.retain(|b| b.id == id);
@@ -149,7 +179,7 @@ pub fn select(cmd: &Command, mut s: Snapshot, device: Option<&str>) -> Result<Va
                 .collect();
             json!({"devices": ids, "controllers": s.controllers, "device": s.device, "motherboard": s.motherboard})
         }
-        Command::Capabilities => json!({"capabilities": s.capabilities}),
+        Command::Capabilities => json!({}),
         Command::Doctor { .. } => diagnostic(&s),
         Command::Monitor { group, .. } => {
             s.sensors.retain(|r| match group {
@@ -335,6 +365,9 @@ pub fn select(cmd: &Command, mut s: Snapshot, device: Option<&str>) -> Result<Va
     if matches!(cmd, Command::Gpu { .. } | Command::Status | Command::Probe) {
         graphics(&mut value, &s);
     }
+    if let Some(items) = details {
+        value["capabilities"] = Value::Array(items);
+    }
     value["simulated"] = json!(s.simulated);
     value["timestamp"] = json!(s.timestamp);
     Ok(value)
@@ -344,6 +377,36 @@ pub fn select(cmd: &Command, mut s: Snapshot, device: Option<&str>) -> Result<Va
 mod tests {
     use super::*;
     use crate::core::Sensor;
+
+    #[test]
+    fn doctor_and_capabilities_agree_without_overwriting_provider_status() {
+        let s = Snapshot {
+            capabilities: vec![
+                Capability {
+                    kind: "gpu_switch".into(),
+                    device: "system".into(),
+                    status: Status::PermissionDenied,
+                    condition: "Hardware access denied".into(),
+                    ..Default::default()
+                },
+                Capability {
+                    kind: "battery_charge_limit".into(),
+                    device: "BAT0".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let channels = select(&Command::Capabilities, s.clone(), Some("system")).unwrap();
+        let report = select(&Command::Doctor { export: None }, s, Some("system")).unwrap();
+        assert_eq!(channels["capabilities"], report["capabilities"]);
+        assert_eq!(channels["capabilities"].as_array().unwrap().len(), 1);
+        let gpu = &channels["capabilities"][0];
+        assert_eq!(gpu["status"], "permission_denied");
+        assert_eq!(gpu["condition"], "Hardware access denied");
+        assert_eq!(gpu["access"], "blocked");
+        assert_eq!(gpu["guidance"], guidance::Reason::Permission.message());
+    }
 
     #[test]
     fn graphics_policy_and_pending_target_do_not_replace_active_mode() {

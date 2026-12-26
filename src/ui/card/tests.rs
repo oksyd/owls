@@ -80,6 +80,30 @@ fn memory_card_separates_firmware_and_presets_and_user_notes() {
 }
 
 #[test]
+fn annotations_stay_on_the_inventory_captured_for_this_edit() {
+    let mut snapshot = system();
+    let specs = Specs::capture(&snapshot);
+    let mut options = ShareOptions {
+        hide_bios: true,
+        die: "A".into(),
+        ..Default::default()
+    };
+
+    snapshot.gpu.clear();
+    snapshot.memory.modules.clear();
+    // Toggling the theme and switching layouts must not adopt a later poll.
+    let system = Card::compose(&specs, &options, false, true).text();
+    assert!(system.contains("Discrete · 12 GB"));
+    assert!(!system.contains("BIOS"));
+    options.memory = true;
+    let memory = Card::compose(&specs, &options, false, false).text();
+    assert!(memory.contains("SK hynix · A-die (User note)"));
+    assert!(memory.contains("2 × 16 GB"));
+    let next = Card::new(&snapshot, &Default::default(), false, false).text();
+    assert!(!next.contains("Discrete") && !next.contains("A-die"));
+}
+
+#[test]
 fn missing_or_mixed_data_never_promotes_a_component_to_a_kit() {
     let mut s = system();
     let options = ShareOptions {

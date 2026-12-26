@@ -1,6 +1,8 @@
 //! Keep per-user preferences separate from daemon state.
+use super::view::shortcuts::Shortcut;
+use crate::config_file::{Backup, ConfigFile};
+#[cfg(test)]
 use std::fs;
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -9,6 +11,7 @@ use serde::Deserialize;
 #[serde(default)]
 pub struct Settings {
     pub ui: Preferences,
+    pub shortcuts: Vec<Shortcut>,
     pub monitor: Intervals,
     pub privacy: Privacy,
     pub network: Network,
@@ -64,7 +67,7 @@ impl Default for Intervals {
     }
 }
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn path() -> Result<PathBuf> {
     let dir = dirs::config_dir()
@@ -75,12 +78,13 @@ pub fn path() -> Result<PathBuf> {
         .join("config.toml"))
 }
 
-fn document(path: &Path) -> Result<toml::Table> {
-    let text = match fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.into()),
-    };
+fn file(path: &Path) -> ConfigFile<'_> {
+    ConfigFile::new(path, 1024 * 1024)
+}
+
+fn decode(source: Option<&[u8]>) -> Result<toml::Table> {
+    let text =
+        std::str::from_utf8(source.unwrap_or_default()).map_err(|_| "Invalid settings file")?;
     // A syntax error can include an entire line of user-supplied proxy settings.
     let mut doc = text
         .parse::<toml::Table>()
@@ -89,6 +93,10 @@ fn document(path: &Path) -> Result<toml::Table> {
         return Err("Unsupported UI configuration version".into());
     }
     Ok(doc)
+}
+
+fn document(path: &Path) -> Result<toml::Table> {
+    decode(file(path).read()?.as_deref())
 }
 
 fn parse(doc: toml::Table) -> Result<Settings> {
@@ -106,7 +114,8 @@ pub fn load() -> Result<Settings> {
 }
 
 pub fn update(path: &Path, key: &str, input: &str) -> Result<Settings> {
-    let mut doc = document(path)?;
+    let source = file(path).read()?;
+    let mut doc = decode(source.as_deref())?;
     let (section, item) = match key {
         "theme" | "language" => ("ui", toml::Value::from(input)),
         "close_to_tray" | "start_minimized" => ("ui", input.parse::<bool>()?.into()),
@@ -122,14 +131,36 @@ pub fn update(path: &Path, key: &str, input: &str) -> Result<Settings> {
         .as_table_mut()
         .ok_or("Invalid UI settings")?
         .insert(key.into(), item);
+    save(path, source.as_deref(), doc, Backup::None)
+}
+
+pub fn arrange(path: &Path, shortcuts: &[Shortcut]) -> Result<Settings> {
+    let source = file(path).read()?;
+    let mut doc = decode(source.as_deref())?;
+    if shortcuts.is_empty() {
+        doc.remove("shortcuts");
+    } else {
+        doc.insert("shortcuts".into(), toml::Value::try_from(shortcuts)?);
+    }
+    save(path, source.as_deref(), doc, Backup::None)
+}
+
+/// Recovery is an explicit action. If someone repaired the file while the
+/// dialog was open, reload it. Otherwise preserve its original bytes first.
+pub fn recover(path: &Path) -> Result<Settings> {
+    let Some(bytes) = file(path).read()? else {
+        return Ok(Settings::default());
+    };
+    if let Ok(valid) = decode(Some(&bytes)).and_then(parse) {
+        return Ok(valid);
+    }
+    save(path, Some(&bytes), decode(None)?, Backup::Recovery)
+}
+
+fn save(path: &Path, source: Option<&[u8]>, doc: toml::Table, backup: Backup) -> Result<Settings> {
     let data = toml::to_string_pretty(&doc)?;
     let settings = parse(doc)?;
-    let directory = path.parent().ok_or("Missing parent directory")?;
-    fs::create_dir_all(directory)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(directory)?;
-    tmp.write_all(data.as_bytes())?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(path)?;
+    file(path).replace(source, data.as_bytes(), backup)?;
     Ok(settings)
 }
 
@@ -167,6 +198,52 @@ mod tests {
         assert_eq!(fs::read(&p)?, saved);
         assert!(update(&p, "http_proxy", "")?.network.http_proxy.is_empty());
         assert!(!update(&p, "check_updates", "false")?.privacy.check_updates);
+        Ok(())
+    }
+
+    #[test]
+    fn recover_keeps_a_private_backup_and_never_replaces_an_external_repair() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        let broken = b"version=1\n[network]\nhttp_proxy = 'broken\xff";
+        fs::write(&path, broken)?;
+        assert!(update(&path, "language", "zh").is_err());
+        assert_eq!(recover(&path)?.ui.language, "system");
+        let backups: Vec<_> = fs::read_dir(dir.path())?
+            .flatten()
+            .map(|f| f.path())
+            .filter(|p| p.extension().is_some_and(|ext| ext == "bak"))
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read(&backups[0])?, broken);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&backups[0])?.permissions().mode() & 0o077, 0);
+        }
+        let previous = file(&path).read()?;
+        let fixed = "version=1\n[ui]\nlanguage='zh'\n# edited";
+        fs::write(&path, fixed)?;
+        assert!(save(&path, previous.as_deref(), decode(None)?, Backup::None).is_err());
+        assert_eq!(recover(&path)?.ui.language, "zh");
+        assert_eq!(fs::read_to_string(path)?, fixed);
+        Ok(())
+    }
+
+    #[test]
+    fn saving_the_home_layout_never_captures_hardware_commands() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        let layout: Vec<Shortcut> =
+            serde_json::from_str(r#"[{"key":"gpu_switch/","hidden":true},{"key":"charge/BAT1"}]"#)?;
+        update(&path, "language", "zh")?;
+        arrange(&path, &layout)?;
+        let settings = parse(document(&path)?)?;
+        assert_eq!(settings.shortcuts, layout);
+        assert_eq!(settings.ui.language, "zh");
+        assert!(!fs::read_to_string(&path)?.contains("value"));
+        assert!(arrange(&path, &[])?.shortcuts.is_empty());
+        assert!(!document(&path)?.contains_key("shortcuts"));
         Ok(())
     }
 

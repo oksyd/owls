@@ -15,8 +15,12 @@ export component Share inherits VerticalLayout {
     in property <string> status;
     in property <string> saved;
     callback action(string);
-    private property <bool> editing;
-    private property <bool> failed: status == "save-error" || status == "copy-error";
+    in-out property <bool> editing;
+    private property <bool> failed: status == "save-error" || status == "copy-error"
+        || status == "save-full" || status == "save-denied" || status == "folder-error"
+        || status == "missing" || status == "path-error";
+    private property <bool> receipt: !editing && !render-failed && saved != ""
+        && (!failed || status == "folder-error" || status == "missing" || status == "path-error");
     in property <length> size;
     in property <bool> exporting;
     spacing: 6px;
@@ -160,20 +164,48 @@ export component Share inherits VerticalLayout {
             Rectangle { border-radius: 12px; border-width: 1px; border-color: Theme.border; }
         }
     }
-    offer := Caption {
-        horizontal-alignment: center;
-        height: 18px;
-        font-size: 12px;
-        color: root.failed ? Theme.error : root.status == "" || root.editing ? Theme.subtle : Theme.success;
-        text: root.editing ? @tr("Generated locally. No serial numbers or device IDs.")
-            : root.status == "saved" ? @tr("Saved to {}", root.saved)
-            : root.status == "image" ? @tr("Image copied")
-            : root.status == "text" ? @tr("Text copied")
-            : root.status == "save-error" ? @tr("Cannot save PNG. Check folder permissions.")
-            : root.status == "copy-error" ? @tr("Clipboard unavailable. Try saving a PNG.")
-            : root.render-failed ? @tr("You can still copy the text.")
-            : @tr("Generated locally") + "   ·   1200 × 1200 PNG";
-        Tooltip { text: @markdown("\{offer.text}"); }
+    HorizontalLayout {
+        height: 24px;
+        spacing: 3px;
+        offer := Caption {
+            horizontal-stretch: 1;
+            horizontal-alignment: root.receipt ? left : center;
+            color: root.editing || root.status == "" ? Theme.subtle : root.failed ? Theme.error : Theme.success;
+            text: root.editing ? @tr("Generated locally. No serial numbers or device IDs.")
+                : root.status == "saved" ? @tr("PNG saved")
+                : root.status == "image" ? @tr("Image copied")
+                : root.status == "text" ? @tr("Text copied")
+                : root.status == "path" ? @tr("Path copied")
+                : root.status == "path-error" ? @tr("Invalid path")
+                : root.status == "missing" ? @tr("File missing")
+                : root.status == "folder-error" ? @tr("Cannot open folder")
+                : root.status == "save-denied" ? @tr("Cannot save PNG. Check folder permissions.")
+                : root.status == "save-full" ? @tr("Disk full. Free up space and try again.")
+                : root.status == "save-error" ? @tr("Cannot save PNG. Try copying the image.")
+                : root.status == "copy-error" ? @tr("Clipboard unavailable. Try saving a PNG.")
+                : root.render-failed ? @tr("You can still copy the text.")
+                : root.receipt ? @tr("Last PNG")
+                : @tr("Generated locally") + "   ·   1200 × 1200 PNG";
+            Tooltip { text: @markdown("\{offer.text}"); }
+        }
+        if root.receipt: Button {
+            accessible-id: "share-folder";
+            height: 24px;
+            segment: true;
+            label: @tr("Open folder");
+            hint: self.label + " · " + root.saved;
+            enabled: !root.exporting;
+            clicked => { root.action("folder"); }
+        }
+        if root.receipt: Button {
+            accessible-id: "share-path";
+            height: 24px;
+            segment: true;
+            label: @tr("Copy path");
+            hint: self.label + " · " + root.saved;
+            enabled: !root.exporting;
+            clicked => { root.action("path"); }
+        }
     }
     if root.editing: Button {
         accessible-id: "share-done";

@@ -47,10 +47,11 @@ export global Theme {
     }
 }
 
+export struct HomeItem { key: string, kind: string, device: string, index: int, hidden: bool, multiple: bool }
 export struct Choice { label: string, token: string, selected: bool, literal: bool }
 export struct GraphicsState {
     current: string, policy: string, pending: string, status: string,
-    authorize: bool,
+    authorize: bool, service-needed: bool,
     condition: string, hint: string, choices: [Choice], thinkpad: bool, offers-discrete: bool,
 }
 export struct Group { title: string, detail: string, actions: [Choice] }
@@ -58,7 +59,7 @@ export struct Section { title: string, items: [string] }
 export struct Row {
     name: string, detail: string, value: string, status: string,
     literal-name: bool, literal-value: bool,
-    choices: [Choice], has-preset: bool, selector: string, reading: string, level: int,
+    choices: [Choice], has-preset: bool, selector: string, reading: string, level: float,
 }
 export struct Metric {
     icon: string, title: string, value: string, unit: string, hint: string, percent: float,
@@ -109,10 +110,24 @@ export global Words {
     }
 
     public pure function title(key: string) -> string {
+        if (key == "start_service") { return @tr("Start Owls service"); }
+        if (key == "gpu_retry") { return @tr("Detect hardware again"); }
+        if (key == "gpu_not_verified") { return @tr("The active graphics mode could not be verified."); }
+        if (key == "gpu_no_modes") { return @tr("No other graphics mode is available."); }
+        if (key == "gpu_connect_ac") { return @tr("Connect AC power"); }
+        if (key == "service_bus") { return @tr("Cannot reach systemd. Check the system bus."); }
+        if (key == "service_missing") { return @tr("Install the Owls package that includes owlsd.service."); }
+        if (key == "service_masked") { return @tr("owlsd.service is masked. Check the system service settings."); }
+        if (key == "service_permission") { return @tr("Authorization to start owlsd.service was denied."); }
+        if (key == "service_failed") { return @tr("Cannot start owlsd.service. Check its system log."); }
+        if (key == "service_timeout") { return @tr("Owls did not connect in time. Check owlsd.service and retry."); }
+        if (key == "settings_write_error") { return @tr("Could not save preferences. Check the settings file and permissions."); }
         if (key == "gpu_free") { return @tr("No GPU processes found"); }
         if (key == "gpu_processes") { return @tr("GPU processes"); }
         if (key == "fan") { return @tr("Fan"); }
         if (key == "all") { return @tr("All tools"); }
+        if (key == "shortcuts") { return @tr("Quick controls"); }
+        if (key == "updates") { return @tr("App updates"); }
         if (key == "overview") { return @tr("Overview"); }
         if (key == "monitoring") { return @tr("Monitoring"); }
         if (key == "board" || key == "Mainboard") { return @tr("Motherboard"); }
@@ -168,6 +183,14 @@ export global Words {
         if (key == "turbo") { return @tr("Turbo"); }
         if (key == "custom") { return @tr("Custom"); }
         if (key == "gaming") { return @tr("Gaming"); }
+        if (key == "new_profile") { return @tr("New profile"); }
+        if (key == "capture") { return @tr("Save current settings"); }
+        if (key == "save_profile") { return @tr("Save profile"); }
+        if (key == "update_profile") { return @tr("Update profile"); }
+        if (key == "omit_control") { return @tr("Leave unchanged"); }
+        if (key == "profile_stale") { return @tr("Profiles changed. Reopen this profile before saving."); }
+        if (key == "pause_profile_rules") { return @tr("Automation will pause. Review affected rules before resuming."); }
+        if (key == "clipboard_unavailable") { return @tr("Clipboard unavailable."); }
         if (key == "battery-saver") { return @tr("Battery saver"); }
         if (key == "silent") { return @tr("Silent"); }
         if (key == "auto" || key == "Automatic") { return @tr("Automatic"); }
@@ -178,6 +201,8 @@ export global Words {
         if (key == "apply") { return @tr("Apply"); }
         if (key == "delete") { return @tr("Delete"); }
         if (key == "import") { return @tr("Import TOML"); }
+        if (key == "edit") { return @tr("Edit"); }
+        if (key == "customize") { return @tr("Customize"); }
         if (key == "view") { return @tr("View"); }
         if (key == "full") { return @tr("Charge fully"); }
         if (key == "restore") { return @tr("Restore"); }
@@ -188,7 +213,7 @@ export global Words {
         if (key == "gpu_active") { return @tr("Active mode"); }
         if (key == "gpu_policy") { return @tr("Switching policy"); }
         if (key == "gpu_pending") { return @tr("After restart"); }
-        if (key == "gpu_verify") { return @tr("Check the laptop screen and run owls probe to verify the display route."); }
+        if (key == "gpu_verify") { return @tr("Check the laptop screen, then detect hardware again."); }
         if (key == "Cannot verify the pending GPU change. Check the service state directory and boot identity") { return @tr("Cannot verify the pending GPU change. Check the service state directory and boot identity."); }
         if (key == "gpu_target") { return @tr("Target mode"); }
         if (key == "gpu_preview_failed") { return @tr("The preview could not verify this GPU request. Detect hardware and try again."); }
@@ -233,7 +258,45 @@ export global Words {
         if (key == "controller") { return @tr("Controller"); }
         if (key == "operating_system") { return @tr("Operating system"); }
         if (key == "test") { return @tr("Test alert"); }
-        if (key == "rules") { return @tr("Rule"); }
+        if (key == "rules") { return @tr("Rules"); }
+        if (key == "plugged_in") { return @tr("Plugged in"); }
+        if (key == "unplugged") { return @tr("On battery"); }
+        if (key == "battery_below") { return @tr("Battery below"); }
+        if (key == "cpu_above") { return @tr("CPU temperature above"); }
+        if (key == "reset_at") { return @tr("Reset at"); }
+        if (key == "hold_for") { return @tr("Hold for"); }
+        if (key == "cooldown") { return @tr("Cooldown"); }
+        if (key == "manual_override") { return @tr("Manual override"); }
+        if (key == "rule_last_off") { return @tr("This leaves no enabled rules. Automation will turn off."); }
+        if (key == "rule_master_off") { return @tr("Automation stays off until you enable it."); }
+        if (key == "rule_armed") { return @tr("This rule can run as soon as you save it."); }
+        if (key == "rule_profile_unavailable") { return @tr("Choose an available profile or disable this rule."); }
+        if (key == "software_readback") { return @tr("OpenRGB readback"); }
+        if (key == "command_sent") { return @tr("Sent without readback"); }
+        if (key == "changed_review") { return @tr("Check results"); }
+        if (key == "proxy_first") { return @tr("Save or revert the proxy in App updates before reopening Owls."); }
+        if (key == "rule_service_update") { return @tr("Update the Owls service to edit rules."); }
+        if (key == "resume_in") { return @tr("Resumes in"); }
+        if (key == "edit_rule") { return @tr("Edit rule"); }
+        if (key == "create_rule") { return @tr("Add rule"); }
+        if (key == "delete_rule") { return @tr("Delete rule"); }
+        if (key == "delete_last_rule") { return @tr("Deleting the last rule turns off automation."); }
+        if (key == "rule_hint") { return @tr("Choose when to apply a profile. Enable automation after adding a rule."); }
+        if (key == "no_automatic_profiles") { return @tr("No profiles can run unattended on this device."); }
+        if (key == "invalid_seconds") { return @tr("Enter seconds with up to three decimal places."); }
+        if (key == "threshold_order") { return @tr("Start must be below stop. Use values from 0 to 100%."); }
+        if (key == "select_level") { return @tr("Choose a supported value."); }
+        if (key == "select_trigger") { return @tr("Choose a trigger."); }
+        if (key == "select_profile") { return @tr("Choose an available profile."); }
+        if (key == "rule_preview_failed") { return @tr("Could not verify this rule preview. Try again."); }
+        if (key == "Enter a whole number.") { return @tr("Enter a whole number."); }
+        if (key == "Missing rule thresholds") { return @tr("Enter both the trigger and reset thresholds."); }
+        if (key == "Invalid hysteresis thresholds") { return @tr("Battery resets above its trigger. CPU temperature resets below its trigger."); }
+        if (key == "Duplicate, empty rule or unknown profile") { return @tr("Choose a unique rule name and a valid profile."); }
+        if (key == "Service settings changed. Reopen the rule and review it again") { return @tr("Service settings changed. Reopen the rule and review it again."); }
+        if (key == "Profile unavailable for this device") { return @tr("Profile unavailable for this device."); }
+        if (key == "Rule not found") { return @tr("Rule not found."); }
+        if (key == "Add a rule before enabling automation") { return @tr("Add a rule before enabling automation."); }
         if (key == "history") { return @tr("History"); }
         if (key == "manual_override_until") { return @tr("Manual override until"); }
         if (key == "degraded") { return @tr("Degraded"); }
@@ -262,6 +325,8 @@ export global Words {
         if (key == "gpu_temperature_target") { return @tr("GPU temperature target"); }
         if (key == "gpu_power_limit") { return @tr("GPU power limit"); }
         if (key == "thermal_profile") { return @tr("Thermal profile"); }
+        if (key == "adjustable") { return @tr("Adjustable"); }
+        if (key == "no_controls") { return @tr("No adjustable controls detected."); }
         if (key == "command") { return @tr("No readback"); }
         if (key == "windows_full_tip") { return @tr("Keep Owls running as administrator to restore thresholds after a full charge or four hours."); }
         if (key == "input_bios_tip") { return @tr("BIOS setting. Restart required."); }
@@ -332,6 +397,7 @@ export global Words {
         if (key == "custom_plan") { return @tr("Custom power plan"); }
         if (key == "Restore temporary full charge first") { return @tr("Restore the original charge thresholds first"); }
         if (key == "display_brightness") { return @tr("Panel brightness"); }
+        if (key == "internal") { return @tr("Built-in display"); }
         if (key == "boot_sound") { return @tr("Startup sound"); }
         if (key == "lid_resume") { return @tr("Resume on lid open"); }
         if (key == "mcu_powersave") { return @tr("Controller power saving"); }
@@ -441,6 +507,98 @@ export component NumberLabel inherits Label {
     font-family: Theme.numerals;
 }
 
+// The control moves over indices, which may represent irregular firmware
+// steps. Only the owner can turn an index into a request for a preview.
+export component LevelRail inherits Rectangle {
+    in property <int> count;
+    in property <float> position;
+    in property <bool> enabled: count > 1;
+    in property <brush> track: Theme.active-edge;
+    in property <brush> fill: Theme.control;
+    private property <int> last: max(0, count - 1);
+    callback adjust(int);
+    out property <bool> dragging: pointer.pressed;
+    out property <bool> has-key-focus: keys.has-focus;
+    callback accept-level();
+    callback released();
+    in property <bool> cancelable;
+    callback abandon();
+    callback leave();
+    height: 34px;
+    min-width: 0px;
+    horizontal-stretch: 1;
+    accessible-role: slider;
+    accessible-enabled: enabled;
+    accessible-orientation: horizontal;
+    accessible-value: clamp(position, 0, last);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: last;
+    accessible-value-step: 1;
+    accessible-action-increment => { root.pick(floor(root.position) + 1); }
+    accessible-action-decrement => { root.pick(ceil(root.position) - 1); }
+    accessible-action-set-value(v) => { if v.is-float() { root.pick(round(v.to-float())); } }
+    accessible-action-default => { if root.enabled { root.accept-level(); } }
+    forward-focus: keys;
+    function pick(index: int) {
+        if root.enabled {
+            keys.focus();
+            root.adjust(clamp(index, 0, root.last));
+        }
+    }
+    function move-thumb() {
+        root.pick(round((pointer.mouse-x - rail.x) / max(1px, rail.width) * root.last));
+    }
+    keys := FocusScope {
+        enabled: root.enabled;
+        changed has-focus => { if !self.has-focus { root.leave(); } }
+        key-pressed(e) => {
+            if e.text == Key.RightArrow || e.text == Key.UpArrow { root.pick(floor(root.position) + 1); }
+            else if e.text == Key.LeftArrow || e.text == Key.DownArrow { root.pick(ceil(root.position) - 1); }
+            else if e.text == Key.PageUp { root.pick(floor(root.position) + ceil(root.count / 10)); }
+            else if e.text == Key.PageDown { root.pick(ceil(root.position) - ceil(root.count / 10)); }
+            else if e.text == Key.Home { root.pick(0); }
+            else if e.text == Key.End { root.pick(root.last); }
+            else if e.text == Key.Escape && root.cancelable { root.abandon(); }
+            else if e.text == Key.Space || e.text == Key.Return {
+                if !e.repeat { root.accept-level(); }
+            } else { return reject; }
+            return accept;
+        }
+    }
+    pointer := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.cancel { root.abandon(); }
+            if e.button != PointerEventButton.left { return; }
+            if e.kind == PointerEventKind.down { root.move-thumb(); }
+            if e.kind == PointerEventKind.up { root.released(); }
+        }
+        moved => { if self.pressed { root.move-thumb(); } }
+    }
+    rail := Rectangle {
+        width: max(1px, parent.width - 20px);
+        height: 5px;
+        border-radius: 3px;
+        background: root.track;
+        active := Rectangle {
+            x: 0px;
+            width: rail.width * clamp(root.position, 0, root.last) / max(1, root.last);
+            border-radius: rail.border-radius;
+            background: root.fill;
+        }
+        Rectangle {
+            x: active.width - self.width / 2;
+            width: keys.has-focus ? 19px : 16px;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: root.position < 0 ? Theme.surface : Theme.brand;
+            border-width: 2px;
+            border-color: keys.has-focus ? Theme.focus : root.position < 0 ? Theme.subtle : Theme.surface;
+        }
+    }
+}
+
 export component Panel inherits Rectangle {
     background: Theme.background;
     border-radius: 12px;
@@ -512,6 +670,7 @@ export component Button inherits Action {
     in property <string> label;
     in property <image> symbol;
     in property <bool> segment;
+    in property <int> lines: 1;
     hint: label;
     framed: !segment;
     marked: segment && label != "";
@@ -536,6 +695,8 @@ export component Button inherits Action {
         if root.label != "": Label {
             text: root.label;
             color: root.ink;
+            wrap: root.lines > 1 ? char-wrap : no-wrap;
+            max-lines: root.lines;
             font-weight: root.selected || root.solid ? 650 : 450;
             horizontal-alignment: center;
         }

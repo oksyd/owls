@@ -4,6 +4,9 @@ use crate::core::SCHEMA_VERSION;
 use crate::i18n::{is_zh, message, text};
 use serde_json::{Value, json};
 
+mod automation;
+mod changes;
+mod doctor;
 mod zh;
 
 pub fn envelope(mut obj: Value, code: u8, message: &str) -> Value {
@@ -30,11 +33,20 @@ fn label(key: &str) -> &str {
 }
 
 // Rust's string padding counts characters. Our translated labels use full-width Han glyphs.
+fn cells(s: &str) -> usize {
+    s.chars()
+        .map(|c| {
+            if ('\u{3400}'..='\u{9fff}').contains(&c) {
+                2
+            } else {
+                1
+            }
+        })
+        .sum()
+}
+
 fn column(s: &str, width: usize) -> String {
-    let extra = s
-        .chars()
-        .filter(|c| ('\u{3400}'..='\u{9fff}').contains(c))
-        .count();
+    let extra = cells(s) - s.chars().count();
     let width = width.saturating_sub(extra);
     format!("{s:<width$}")
 }
@@ -95,14 +107,57 @@ fn property(key: &str, v: &Value) -> String {
 
 fn setting(item: &Value, key: &str) -> String {
     let value = &item[key];
-    if is_zh()
-        && let Some(enabled) = value.as_bool()
+    if item["kind"] == "firmware"
+        && let Some(current) = value.get("current")
     {
-        return if enabled { "开启" } else { "关闭" }.into();
+        return if let Some(pending) = value.get("pending").filter(|v| !v.is_null()) {
+            format!(
+                "{} ({} {})",
+                plain(current),
+                text("pending", "待生效"),
+                plain(pending)
+            )
+        } else {
+            plain(current)
+        };
+    }
+    if item["kind"] == "battery_charge_threshold"
+        && let Some([start, end]) = value.as_array().map(Vec::as_slice)
+    {
+        return format!("{}–{}%", plain(start), plain(end));
+    }
+    if value.is_number() {
+        let unit = item["unit"]
+            .as_str()
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| match item["kind"].as_str() {
+                Some("battery_charge_limit" | "display_brightness") => "%",
+                Some("display_refresh_rate") => "Hz",
+                Some("cpu_power_limit" | "gpu_power_limit") => "W",
+                Some("gpu_temperature_target") => "°C",
+                _ => "",
+            });
+        if !unit.is_empty() {
+            let space = if unit == "%" { "" } else { " " };
+            return format!(
+                "{}{space}{}",
+                plain(value),
+                unit.replace(char::is_control, " ")
+            );
+        }
+    }
+    if let Some(enabled) = value.as_bool() {
+        return if enabled {
+            text("on", "开启")
+        } else {
+            text("off", "关闭")
+        }
+        .into();
     }
     match item["kind"].as_str() {
         Some(
             "performance_profile"
+            | "thermal_profile"
             | "gpu_switch"
             | "gpu_policy"
             | "gpu_pending"
@@ -221,73 +276,6 @@ fn graphics(out: &mut dyn Write, body: &Value) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn gpu_change(out: &mut dyn Write, item: &Value) -> io::Result<()> {
-    let mode = |v| graphics_label(v, item["gpu_firmware"] == true);
-    writeln!(
-        out,
-        "  {}{} → {}",
-        column(text("GPU request", "请求模式"), 15),
-        mode(&item["previous"]),
-        mode(&item["desired"])
-    )?;
-    if let Some(target) = item.get("target") {
-        writeln!(
-            out,
-            "  {}{}",
-            column(text("Target mode", "目标模式"), 15),
-            mode(target)
-        )?;
-    }
-    if item["policy"].is_string() {
-        let next = if item["desired"] == "auto" {
-            text("Optimized (automatic)", "优化（自动切换）")
-        } else {
-            text("Manual", "手动")
-        };
-        writeln!(
-            out,
-            "  {}{} → {next}",
-            column(text("Policy", "切换策略"), 15),
-            mode(&item["policy"])
-        )?;
-    }
-    if item["desired"] == "auto" {
-        writeln!(
-            out,
-            "  {}",
-            text(
-                "Standard on AC power, Eco on battery. Select a manual mode to stop automatic switching.",
-                "接通电源时使用标准模式，使用电池时切换到节能模式。手动选择模式即可停止自动切换。"
-            )
-        )?;
-    }
-    if item["reboot"] == true && (item["status"] == "preview" || item["status"] == "pending_reboot")
-    {
-        writeln!(
-            out,
-            "  {}",
-            text(
-                "Keep AC power connected. Restart to apply the new display route.",
-                "请保持外接电源连接，重启后新的显示输出路径才会生效。"
-            )
-        )?;
-    }
-    if item["status"] != "preview" {
-        writeln!(
-            out,
-            "  {}{}   {} {}",
-            column(text("Result", "结果"), 15),
-            term(&item["status"]),
-            text("actual", "实际模式"),
-            mode(&item["actual"])
-        )?;
-    }
-    if let Some(error) = item.get("error") {
-        writeln!(out, "  {}", notice(error))?;
-    }
-    Ok(())
-}
-
 fn overview(out: &mut dyn Write, v: &Value) -> io::Result<()> {
     let system = &v["device"];
     let board = &v["motherboard"];
@@ -378,101 +366,41 @@ fn overview(out: &mut dyn Write, v: &Value) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn row(out: &mut dyn Write, key: &str, item: &Value) -> io::Result<()> {
+pub(super) fn review(out: &mut dyn Write, response: &crate::core::Response) -> io::Result<()> {
+    if response
+        .snapshot
+        .as_ref()
+        .is_some_and(|snapshot| snapshot.simulated)
+    {
+        writeln!(out, "{}", text("[Simulated hardware]", "[模拟硬件]"))?;
+    }
+    writeln!(
+        out,
+        "{}",
+        message(&response.message).replace(char::is_control, " ")
+    )?;
+    if let Some(rows) = response.data.as_array() {
+        if rows.iter().any(|change| change["kind"] == "gpu_switch") {
+            writeln!(out, "{}", gpu_warning())?;
+        }
+        for change in rows {
+            row(out, "data", change)?;
+        }
+    } else if !response.data.is_null() {
+        row(out, "data", &response.data)?;
+    }
+    Ok(())
+}
+
+fn row(out: &mut dyn Write, key: &str, item: &Value) -> io::Result<()> {
     match key {
-        "data" if item["kind"] == "gpu_switch" => gpu_change(out, item),
+        "data" if item.get("desired").is_some() => changes::write(out, item),
         "data" if item["pid"].is_number() && item["device"].is_string() => writeln!(
             out,
             "  PID {:<8}  {:<18}  {}",
             plain(&item["pid"]),
             plain(&item["device"]),
             plain(&item["name"])
-        ),
-        "data" if item["pwm_points"].is_array() => {
-            writeln!(
-                out,
-                "  {}  {} → {}   {}",
-                plain(&item["device"]),
-                setting(item, "previous"),
-                setting(item, "desired"),
-                term(&item["status"])
-            )?;
-            for p in item["pwm_points"].as_array().into_iter().flatten() {
-                writeln!(
-                    out,
-                    "    {} °C    PWM {} → {}",
-                    plain(&p["temperature_celsius"]),
-                    plain(&p["previous"]),
-                    plain(&p["desired"])
-                )?;
-            }
-            writeln!(out, "    {}", notice(&item["confirmation"]))
-        }
-        "data" if item["software_readback"] == true => {
-            writeln!(
-                out,
-                "  {}  {} → {}   {} → {}   {}",
-                plain(&item["device"]),
-                setting(item, "previous"),
-                setting(item, "desired"),
-                term(&item["previous_effect"]),
-                term(&item["desired_effect"]),
-                term(&item["status"])
-            )?;
-            writeln!(out, "    {}", notice(&item["confirmation"]))
-        }
-        "data" if item["confirmation"].is_string() && item["kind"] == "display_refresh_rate" => {
-            writeln!(
-                out,
-                "  {}   {} → {} Hz   {} {} Hz   {}",
-                plain(&item["device"]),
-                setting(item, "previous"),
-                setting(item, "desired"),
-                text("actual", "实际"),
-                item["actual_hz"]
-                    .as_f64()
-                    .map_or_else(|| "—".into(), |hz| hz.to_string()),
-                term(&item["status"])
-            )?;
-            if item["status"] == "preview" {
-                writeln!(out, "    {}", notice(&item["confirmation"]))?;
-            }
-            Ok(())
-        }
-        "data" if item["thresholds"].is_number() => writeln!(
-            out,
-            "  {}  {}   {} → {}   {} {}% {}   {}",
-            plain(&item["device"]),
-            label(&plain(&item["kind"])),
-            setting(item, "previous"),
-            setting(item, "desired"),
-            text("limit", "上限"),
-            plain(&item["thresholds"]),
-            text("(driver cache)", "（驱动缓存）"),
-            term(&item["status"])
-        ),
-        "data" if item["thresholds"].is_array() => writeln!(
-            out,
-            "  {}  {}   {} → {}   {} {}–{}%   {}",
-            plain(&item["device"]),
-            label(&plain(&item["kind"])),
-            setting(item, "previous"),
-            setting(item, "desired"),
-            text("thresholds", "阈值"),
-            plain(&item["thresholds"][0]),
-            plain(&item["thresholds"][1]),
-            term(&item["status"])
-        ),
-        "data" if item.get("desired").is_some() => writeln!(
-            out,
-            "  {}  {}   {} → {}   {} {}   {}",
-            plain(&item["device"]),
-            label(&plain(&item["kind"])),
-            setting(item, "previous"),
-            setting(item, "desired"),
-            text("actual", "实际"),
-            setting(item, "actual"),
-            term(&item["status"])
         ),
         "sensors" => writeln!(
             out,
@@ -521,17 +449,29 @@ pub(super) fn row(out: &mut dyn Write, key: &str, item: &Value) -> io::Result<()
             } else {
                 plain(&item["choices"])
             };
+            let status = match item["access"].as_str() {
+                Some("writable") => text("writable", "可写入").to_owned(),
+                Some("command") => text("no readback", "无法回读").to_owned(),
+                Some("read_only") => text("read-only", "只读").to_owned(),
+                Some("blocked") if item["status"] == "available" => {
+                    text("blocked", "已阻止").to_owned()
+                }
+                _ => term(&item["status"]),
+            };
             writeln!(
                 out,
                 "  {:<18}  {}  {}  {}  {}",
                 plain(&item["device"]),
                 column(label(&plain(&item["kind"])), 25),
-                column(&term(&item["status"]), 18),
+                column(&status, 18),
                 column(&current, 14),
                 choices
             )?;
             if let Some(hint) = item["condition"].as_str().filter(|s| !s.is_empty()) {
                 writeln!(out, "    {}", message(hint).replace(char::is_control, " "))?;
+            }
+            if item["guidance"].is_string() && item["condition"] != item["guidance"] {
+                writeln!(out, "    {}", notice(&item["guidance"]))?;
             }
             Ok(())
         }
@@ -560,11 +500,80 @@ pub(super) fn row(out: &mut dyn Write, key: &str, item: &Value) -> io::Result<()
     }
 }
 
-pub fn human(out: &mut dyn Write, v: &Value, quiet: bool) -> io::Result<()> {
+/// The current sample can answer a user's next question without making
+/// another request or changing the fields returned to JSON clients.
+pub(super) enum Context {
+    Plain,
+    Targets(Vec<String>),
+    Rules(Box<crate::core::AutomationStatus>),
+}
+
+impl Context {
+    pub(super) fn from_reply(
+        command: &super::Command,
+        kind: Option<&str>,
+        reply: &crate::core::Response,
+    ) -> Self {
+        use super::args::{Automation, Command};
+        let Some(state) = &reply.snapshot else {
+            return Self::Plain;
+        };
+        if reply.success
+            && matches!(
+                command,
+                Command::Automation {
+                    action: None | Some(Automation::List | Automation::Status)
+                }
+            )
+        {
+            return Self::Rules(Box::new(state.automation.clone()));
+        }
+        let Some(kind) = kind else { return Self::Plain };
+        if !matches!(
+            (reply.code, reply.message.as_str()),
+            (2, "Ambiguous target. Specify --device") | (3, "Device or capability not supported")
+        ) {
+            return Self::Plain;
+        }
+        let mut names = state
+            .capabilities
+            .iter()
+            .filter(|cap| {
+                cap.kind == kind
+                    && !cap.device.is_empty()
+                    && !cap.device.chars().any(char::is_control)
+            })
+            .map(|cap| cap.device.clone())
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        names.dedup();
+        if names.is_empty() {
+            Self::Plain
+        } else {
+            Self::Targets(names)
+        }
+    }
+}
+
+pub(super) fn human(
+    out: &mut dyn Write,
+    v: &Value,
+    quiet: bool,
+    context: &Context,
+) -> io::Result<()> {
+    let changes = v["data"].as_array().is_some_and(|rows| {
+        !rows.is_empty() && rows.iter().all(|row| row.get("desired").is_some())
+    });
     if v["simulated"] == true {
         writeln!(out, "{}", text("[Simulated hardware]", "[模拟硬件]"))?;
     }
-    if !quiet && let Some(time) = v["timestamp"].as_u64() {
+    if v.get("owls_version").is_some() && v.get("service").is_some() {
+        return doctor::write(out, v, quiet);
+    }
+    if !quiet
+        && !changes
+        && let Some(time) = v["timestamp"].as_u64()
+    {
         writeln!(out, "{} {time} ms (Unix)", text("Sample", "采样时间"))?;
     }
     if v.get("mode").is_some() && v.get("device").is_some() {
@@ -573,18 +582,61 @@ pub fn human(out: &mut dyn Write, v: &Value, quiet: bool) -> io::Result<()> {
     if let Some(script) = v["script"].as_str() {
         return write!(out, "{script}");
     }
-    if v["success"] == false || (!quiet && !v["message"].as_str().unwrap_or_default().is_empty()) {
+    let repeated = changes
+        && v["data"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row["error"] == v["message"] || row["confirmation"] == v["message"])
+        });
+    if !repeated
+        && (v["success"] == false || !quiet)
+        && v["message"].as_str().is_some_and(|m| !m.is_empty())
+    {
         writeln!(out, "{}", notice(&v["message"]))?;
+    }
+    if let Context::Rules(state) = context {
+        return automation::write(out, state, v["timestamp"].as_u64().unwrap_or_default());
+    }
+    if let Context::Targets(devices) = context {
+        writeln!(
+            out,
+            "  {}  {}",
+            text("Device IDs for --device", "可用于 --device 的设备标识符"),
+            devices.join(", ")
+        )?;
+    } else if !quiet
+        && v["code"] == 3
+        && matches!(
+            v["message"].as_str(),
+            Some(
+                "Unknown device identifier"
+                    | "No matching capability on this device"
+                    | "Device or capability not supported"
+                    | "Hardware control is disabled or unavailable"
+            )
+        )
+    {
+        writeln!(out, "  owls devices")?;
+        writeln!(out, "  owls doctor")?;
     }
     if let Some(path) = v.get("export") {
         return writeln!(out, "{} {}", text("Saved", "已保存至"), plain(path));
     }
     graphics(out, v)?;
+    if changes {
+        if v["warning"] == GPU_WARNING {
+            writeln!(out, "{}", gpu_warning())?;
+        }
+        for item in v["data"].as_array().into_iter().flatten() {
+            changes::write(out, item)?;
+        }
+        return Ok(());
+    }
     if let Some(fields) = v.as_object() {
         for (key, value) in fields {
             match key.as_str() {
                 "schema_version"
                 | "success"
+                | "outcome"
                 | "code"
                 | "message"
                 | "simulated"
@@ -599,6 +651,22 @@ pub fn human(out: &mut dyn Write, v: &Value, quiet: bool) -> io::Result<()> {
                     continue;
                 }
                 "data" if value.is_null() => continue,
+                "pending" if value.is_array() => changes::firmware(out, value)?,
+
+                "capabilities" if value.as_array().is_some_and(Vec::is_empty) => {
+                    writeln!(
+                        out,
+                        "{}",
+                        text(
+                            "No controls reported for this selection.",
+                            "未检测到与当前选择匹配的控制项。"
+                        )
+                    )?;
+                    if !quiet {
+                        writeln!(out, "  owls devices")?;
+                        writeln!(out, "  owls doctor")?;
+                    }
+                }
                 "data" if value.is_string() => {
                     for line in value.as_str().unwrap_or_default().lines() {
                         writeln!(out, "{}", line.replace(char::is_control, " "))?;
@@ -661,6 +729,40 @@ mod tests {
     }
 
     #[test]
+    fn review_preserves_warnings_and_does_not_claim_a_preview_was_applied() {
+        let mut response = crate::core::Response::new(0, "Preview only");
+        response.data = json!([
+            {"kind":"firmware","device":"TrackPoint","previous":{"current":"Automatic","pending":null},
+             "desired":"Enable","actual":"not a readback","save_all_bios":true,"reboot":true,"status":"preview"},
+            {"kind":"gpu_power_limit","device":"gpu","desired":75,"unit":"W",
+             "manual_only":true, "command":true,"confirmation":"AC only","status":"preview", "override_minutes":15}
+        ]);
+        let mut out = Vec::new();
+        review(&mut out, &response).unwrap();
+        let shown = String::from_utf8(out).unwrap();
+        for key in ["Automatic → Enable", "75 W", "AC only", "BIOS", "15"] {
+            assert!(shown.contains(key), "{shown}");
+        }
+        assert!(shown.contains("cannot report") || shown.contains("无法回读"));
+        assert!(!shown.contains('{') && !shown.contains("not a readback"));
+    }
+
+    #[test]
+    fn accepted_commands_and_driver_cache_are_distinct_from_verified_readback() {
+        let mut out = Vec::new();
+        let accepted = json!({"kind":"gpu_power_limit","device":"gpu","desired":75,"status":"unverified",
+            "outcome":"accepted_without_readback","actual":"stale"});
+        row(&mut out, "data", &accepted).unwrap();
+        let cached = json!({"kind":"battery_charge_limit","device":"BAT0","previous":80,"desired":60,
+            "actual":60,"status":"driver_readback","driver_cached":true});
+        row(&mut out, "data", &cached).unwrap();
+        let shown = String::from_utf8(out).unwrap();
+        assert!(shown.contains("accepted without readback") || shown.contains("命令已接受"));
+        assert!(shown.contains("driver cache") || shown.contains("驱动缓存"));
+        assert!(shown.contains("80% → 60%") && !shown.contains("stale"));
+    }
+
+    #[test]
     fn display_and_charge_previews_report_confirmation_and_readback_limits() {
         let mut out = Vec::new();
         let refresh = json!({
@@ -686,7 +788,7 @@ mod tests {
             "data":[{"kind":"gpu_switch", "previous":"hybrid", "desired":"discrete",
                 "target":"discrete", "reboot":true, "status":"preview", "policy":"auto"}],
             "warning":GPU_WARNING});
-        human(&mut output, &preview, false).unwrap();
+        human(&mut output, &preview, false, &Context::Plain).unwrap();
         let text = String::from_utf8(output).unwrap();
         for (en, zh) in [
             ("Standard", "标准"),
@@ -703,7 +805,7 @@ mod tests {
         assert!(text.contains("GPU busy") && text.contains("BitLocker"));
         let mut output = Vec::new();
         let processes = json!({"data":[{"pid":42,"device":"card1","name":"test\napp"}]});
-        human(&mut output, &processes, false).unwrap();
+        human(&mut output, &processes, false, &Context::Plain).unwrap();
         let text = String::from_utf8(output).unwrap();
         assert!(text.contains("PID 42") && text.contains("card1") && text.contains("test app"));
     }

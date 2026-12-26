@@ -1,16 +1,15 @@
-use super::Inventory;
+use super::Sample;
 use crate::{
     core::{Capability, Failure, Snapshot, Status},
     hal::win32::brightness::Backlight,
 };
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 #[derive(Default)]
 pub(super) struct Panel {
-    samples: Inventory<Option<Backlight>>,
+    sample: Option<Sample<Option<Backlight>>>,
     live: Option<(Capability, Backlight)>,
-    confirmed: Option<Backlight>,
     detected: bool,
 }
 
@@ -23,27 +22,17 @@ impl Panel {
         &mut self,
         s: &mut Snapshot,
         enabled: bool,
-        read: impl FnOnce() -> Option<Backlight> + Send + 'static,
+        read: impl FnOnce() -> Option<Backlight>,
     ) {
         self.live = None;
         if s.device.kind != "laptop" {
-            self.samples.invalidate();
-            self.confirmed = None;
+            self.sample = None;
             self.detected = false;
             return;
         }
         let channel = crate::providers::generic::unavailable_panel();
-        let sample = self
-            .confirmed
-            .take()
-            .map(|panel| (Instant::now(), panel))
-            .or_else(|| {
-                let (time, result) =
-                    self.samples
-                        .refresh_with_grace(2, Duration::from_millis(80), read)?;
-                Some((time, result.clone()?))
-            });
-        let Some((sampled, panel)) = sample else {
+        let sample = Sample::read(&mut self.sample, 2, s.timestamp, read);
+        let Some(panel) = &sample.data else {
             // The built-in panel can be temporarily unavailable during a
             // display change or a slow WMI query. Keep the row disabled
             // until the provider returns fresh levels and a percentage.
@@ -66,13 +55,11 @@ impl Panel {
             } else {
                 Status::ReadOnly
             },
-            updated_at: s
-                .timestamp
-                .saturating_sub(sampled.elapsed().as_millis() as u64),
+            updated_at: sample.timestamp,
             ..channel
         };
         if writable {
-            self.live = Some((cap.clone(), panel));
+            self.live = Some((cap.clone(), panel.clone()));
         }
         s.capabilities.push(cap);
     }
@@ -87,8 +74,8 @@ impl Panel {
             .as_u64()
             .and_then(|v| u8::try_from(v).ok())
             .ok_or_else(|| Failure::new(2, "Invalid brightness"))?;
-        self.samples.invalidate();
-        self.confirmed = Some(panel.set(level).map_err(|code| {
+        self.sample = None;
+        let confirmed = panel.set(level).map_err(|code| {
             Failure::new(
                 code,
                 match code {
@@ -98,7 +85,12 @@ impl Panel {
                     _ => "Cannot verify the new brightness",
                 },
             )
-        })?);
+        })?;
+        self.sample = Some(Sample {
+            started: Instant::now(),
+            timestamp: crate::core::now_ms(),
+            data: Some(confirmed),
+        });
         Ok(())
     }
 }
@@ -106,53 +98,31 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
+    use std::time::Duration;
 
-    fn poll(panel: &mut Panel) -> Vec<Capability> {
-        let mut state = Snapshot::default();
-        state.device.kind = "laptop".into();
-        panel.publish_with(&mut state, true, || None);
-        state.capabilities
-    }
-
-    #[test]
-    fn a_completed_scan_can_be_replaced_on_the_same_two_second_poll() {
-        let now = Instant::now();
-        let previous = now - Duration::from_millis(2100);
-        let (tx, rx) = mpsc::channel();
-        tx.send(50).unwrap();
-        let mut samples = Inventory {
-            started: Some(previous),
-            pending: Some(rx),
-            data: Some((now - Duration::from_millis(4200), 25)),
+    fn poll(panel: &mut Panel, timestamp: u64, level: Option<u8>) -> Vec<Capability> {
+        let mut state = Snapshot {
+            timestamp,
+            ..Default::default()
         };
-        // Keep the next scan pending so we can observe both generations.
-        let (release, wait) = mpsc::channel();
-        assert_eq!(
-            samples.refresh(2, move || wait.recv().unwrap_or_default()),
-            Some(&50)
-        );
-        assert!(samples.started.unwrap() >= now);
-        assert!(samples.pending.is_some());
-        release.send(75).unwrap();
+        state.device.kind = "laptop".into();
+        panel.publish_with(&mut state, true, || level.map(Backlight::fixture));
+        state.capabilities
     }
 
     #[test]
     fn missing_and_expired_readings_keep_only_a_disabled_row_until_recovery() {
         let mut panel = Panel::default();
-        assert!(poll(&mut panel).is_empty());
-        panel.confirmed = Some(Backlight::fixture(50));
-        let original = poll(&mut panel).pop().unwrap();
+        assert!(poll(&mut panel, 1, None).is_empty());
+        panel.sample = None;
+        let original = poll(&mut panel, 2, Some(50)).pop().unwrap();
         assert!(original.writable && original.verified);
+        let cached = poll(&mut panel, 3, Some(75)).pop().unwrap();
+        assert_eq!(cached.updated_at, 2);
+        assert_eq!(cached.current, 50);
 
-        let now = Instant::now();
-        let (tx, rx) = mpsc::channel();
-        panel.samples = Inventory {
-            started: Some(now),
-            pending: Some(rx),
-            data: Some((now - Duration::from_secs(5), Some(Backlight::fixture(25)))),
-        };
-        let stale = poll(&mut panel).pop().unwrap();
+        panel.sample.as_mut().unwrap().started -= Duration::from_secs(3);
+        let stale = poll(&mut panel, 4, None).pop().unwrap();
         assert_eq!(stale.id, original.id);
         assert_eq!(stale.status, Status::Unavailable);
         assert!(!stale.writable && !stale.readable && !stale.verified);
@@ -160,12 +130,11 @@ mod tests {
         assert!(panel.live.is_none());
         assert_eq!(panel.write(&original, &json!(75)).unwrap_err().code, 6);
 
-        tx.send(None).unwrap();
-        assert_eq!(poll(&mut panel), [stale]);
-        panel.samples.data = Some((Instant::now(), Some(Backlight::fixture(75))));
-        let recovered = poll(&mut panel).pop().unwrap();
+        panel.sample.as_mut().unwrap().started -= Duration::from_secs(3);
+        let recovered = poll(&mut panel, 5, Some(75)).pop().unwrap();
         assert_eq!(recovered.id, original.id);
         assert_eq!(recovered.current, 75);
+        assert_eq!(recovered.updated_at, 5);
         assert!(recovered.writable && recovered.verified);
     }
 }

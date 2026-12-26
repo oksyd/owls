@@ -9,53 +9,60 @@ use crate::{cli::completions::SHELLS, providers::mock::SCENARIOS};
 pub(crate) enum Message {
     Help(&'static str),
     Version,
-    MissingCommand(&'static str),
-    Argument(osarg::Error),
-    Invalid { en: String, zh: String },
+    Invalid {
+        path: &'static str,
+        en: String,
+        zh: String,
+    },
 }
 
 impl From<osarg::Error> for Message {
     fn from(error: osarg::Error) -> Self {
-        Self::Argument(error)
+        use osarg::ErrorKind::*;
+        let reason = match error.kind() {
+            UnexpectedArgument => "无法识别的参数",
+            UnexpectedPositional => "多余的位置参数",
+            MissingArgument => "缺少必填参数",
+            MissingValue => "缺少参数值",
+            UnexpectedValue => "此选项不接受参数值",
+            InvalidValue => "参数值无效",
+            InvalidUtf8 => "参数不是有效的 UTF-8 文本",
+            InvalidOptionName => "选项名无效或不符合 UTF-8 编码",
+            ValueUnavailable => "无法读取参数值",
+            _ => "参数错误",
+        };
+        let zh = match error.argument() {
+            Some(arg) => format!("{reason}：{}", arg.display()),
+            None => reason.into(),
+        };
+        Self::invalid(error.to_string(), zh)
     }
 }
 
 impl Message {
     pub(super) fn invalid(en: impl Into<String>, zh: impl Into<String>) -> Self {
         Self::Invalid {
+            path: "",
             en: en.into(),
             zh: zh.into(),
         }
     }
 
-    // Decide the language after parsing so --json keeps the English protocol
-    // even when it occurs after --help or a malformed argument.
+    fn missing_command() -> Self {
+        Self::invalid("Choose a subcommand", "请指定子命令")
+    }
+
+    // Keep the command path from the same scan that produced the error.
+    // JSON always uses the English protocol even if --json came last.
     pub(in crate::cli) fn render(self, chinese: bool) -> std::result::Result<String, String> {
         match self {
             Self::Help(path) => Ok(usage::help(path, chinese)),
             Self::Version => Ok(concat!("owls ", env!("CARGO_PKG_VERSION"), "\n").into()),
-            Self::MissingCommand(path) => Err(usage::help(path, chinese)),
-            Self::Invalid { en, zh } => Err(if chinese { zh } else { en }),
-            Self::Argument(error) if !chinese => Err(error.to_string()),
-            Self::Argument(error) => {
-                use osarg::ErrorKind::*;
-                let reason = match error.kind() {
-                    UnexpectedArgument => "无法识别的参数",
-                    UnexpectedPositional => "多余的位置参数",
-                    MissingArgument => "缺少必填参数",
-                    MissingValue => "缺少参数值",
-                    UnexpectedValue => "此选项不接受参数值",
-                    InvalidValue => "参数值无效",
-                    InvalidUtf8 => "参数不是有效的 UTF-8 文本",
-                    InvalidOptionName => "选项名无效或不符合 UTF-8 编码",
-                    ValueUnavailable => "无法读取参数值",
-                    _ => "参数错误",
-                };
-                Err(match error.argument() {
-                    Some(arg) => format!("{reason}：{}", arg.display()),
-                    None => reason.into(),
-                })
-            }
+            Self::Invalid { path, en, zh } => Err(usage::diagnostic(
+                path,
+                if chinese { &zh } else { &en },
+                chinese,
+            )),
         }
     }
 }
@@ -77,7 +84,7 @@ fn text(value: &OsStr) -> Result<&str> {
         .ok_or_else(|| Message::invalid("Expected UTF-8 text", "请输入 UTF-8 文本"))
 }
 
-fn number<T>(value: &str, min: T, max: T) -> Result<T>
+fn number<T>(name: &str, value: &str, min: T, max: T) -> Result<T>
 where
     T: Copy + Ord + std::str::FromStr + std::fmt::Display,
 {
@@ -87,8 +94,8 @@ where
         .filter(|n| (min..=max).contains(n))
         .ok_or_else(|| {
             Message::invalid(
-                format!("Expected an integer from {min} to {max}, got '{value}'"),
-                format!("请输入 {min} 到 {max} 之间的整数，当前输入为“{value}”"),
+                format!("Expected an integer from {min} to {max} for {name}, got '{value}'"),
+                format!("请为 {name} 输入 {min} 到 {max} 之间的整数，当前输入为“{value}”"),
             )
         })
 }
@@ -96,25 +103,24 @@ where
 impl Arguments {
     // Incomplete input is also useful to shell completion. Only finish() can
     // turn it into a command, after validating required values and conflicts.
-    fn scan(args: impl Iterator<Item = OsString>) -> Result<Self> {
-        let mut input = Self::default();
+    fn scan(&mut self, args: impl Iterator<Item = OsString>) -> Result<()> {
         let mut parser = Parser::new(args);
         while let Some(arg) = parser.next()? {
             match arg {
                 Arg::Short('h') | Arg::Long("help") => {
                     parser.check_flag()?;
-                    return Err(Message::Help(input.path));
+                    return Err(Message::Help(self.path));
                 }
-                Arg::Short('V') | Arg::Long("version") if input.path.is_empty() => {
+                Arg::Short('V') | Arg::Long("version") if self.path.is_empty() => {
                     parser.check_flag()?;
                     return Err(Message::Version);
                 }
                 Arg::Long(name) => {
-                    let Some((name, label, _)) = usage::options(input.path).find(|o| o.0 == name)
+                    let Some((name, label, _)) = usage::options(self.path).find(|o| o.0 == name)
                     else {
                         return Err(arg.unexpected().into());
                     };
-                    if input.has(name) {
+                    if self.has(name) {
                         return Err(Message::invalid(
                             format!("Option --{name} cannot be used twice"),
                             format!("选项 --{name} 不能重复使用"),
@@ -132,35 +138,43 @@ impl Arguments {
                         }
                         value
                     } else {
-                        input.pending = Some(name);
+                        self.pending = Some(name);
                         break;
                     };
-                    input.flags.push((name, value));
+                    self.flags.push((name, value));
                 }
                 Arg::Value(value) => {
-                    if usage::children(input.path).next().is_some() {
+                    if usage::children(self.path).next().is_some() {
                         let word = value.to_str()?;
-                        if word == "help" && !input.help {
-                            input.help = true;
+                        if word == "help" && !self.help {
+                            self.help = true;
                             continue;
                         }
-                        let child = usage::child(input.path, word).ok_or_else(|| {
+                        let child = usage::child(self.path, word).ok_or_else(|| {
+                            if let Some(candidate) = usage::suggestion(self.path, word) {
+                                return Message::invalid(
+                                    format!(
+                                        "Unknown command '{word}'. Did you mean '{candidate}'?"
+                                    ),
+                                    format!("未知命令“{word}”。您要输入的是“{candidate}”吗？"),
+                                );
+                            }
                             Message::invalid(
                                 format!("Unknown command '{word}'"),
                                 format!("未知命令“{word}”"),
                             )
                         })?;
-                        input.path = child;
-                    } else if input.help {
+                        self.path = child;
+                    } else if self.help {
                         return Err(value.unexpected().into());
                     } else {
-                        input.values.push(value.to_os_string());
+                        self.values.push(value.to_os_string());
                     }
                 }
                 other => return Err(other.unexpected().into()),
             }
         }
-        Ok(input)
+        Ok(())
     }
 
     fn flag(&self, name: &str) -> Option<&OsStr> {
@@ -179,7 +193,9 @@ impl Arguments {
     }
 
     fn integer(&self, name: &str, max: u64) -> Result<Option<u64>> {
-        self.option(name)?.map(|s| number(s, 1, max)).transpose()
+        self.option(name)?
+            .map(|s| number(&format!("--{name}"), s, 1, max))
+            .transpose()
     }
 
     fn sampling(&self) -> Result<Sampling> {
@@ -228,10 +244,24 @@ impl Arguments {
         })
     }
 
+    fn quantity<T: Copy + Ord + std::str::FromStr + std::fmt::Display>(
+        &self,
+        index: usize,
+        min: T,
+        max: T,
+    ) -> Result<T> {
+        let label = usage::entry(self.path)
+            .1
+            .split_ascii_whitespace()
+            .nth(index)
+            .expect("registered operand");
+        number(label, self.value(index)?, min, max)
+    }
+
     fn limit(&self) -> Result<Option<u16>> {
         match self.value(0)? {
             "default" => Ok(None),
-            value => number(value, 0, u16::MAX).map(Some),
+            _ => self.quantity(0, 0, u16::MAX).map(Some),
         }
     }
 
@@ -318,12 +348,23 @@ impl Cli {
     pub(crate) fn try_parse_from(
         args: impl IntoIterator<Item = impl Into<OsString>>,
     ) -> Result<Self> {
-        Arguments::scan(args.into_iter().skip(1).map(Into::into))?.finish()
+        let mut input = Arguments::default();
+        let scanned = input.scan(args.into_iter().skip(1).map(Into::into));
+        let command = input.path;
+        scanned
+            .and_then(|()| input.finish())
+            .map_err(|mut message| {
+                if let Message::Invalid { path, .. } = &mut message {
+                    *path = command;
+                }
+                message
+            })
     }
 }
 
 pub(in crate::cli) fn complete(args: impl Iterator<Item = OsString>) -> Vec<String> {
-    let Ok(input) = Arguments::scan(args) else {
+    let mut input = Arguments::default();
+    if input.scan(args).is_err() {
         return Vec::new();
     };
     if let Some(name) = input.pending {
@@ -336,12 +377,9 @@ pub(in crate::cli) fn complete(args: impl Iterator<Item = OsString>) -> Vec<Stri
     if input.path == "profile import" && input.values.is_empty() {
         return Vec::new();
     }
-    let mut words: Vec<_> = usage::children(input.path)
-        .map(|(name, _)| name.to_owned())
+    let mut words: Vec<_> = usage::command_names(input.path)
+        .map(str::to_owned)
         .collect();
-    if input.path == "gpu" {
-        words.extend(usage::GPU_ALIASES.iter().map(|alias| alias.0.to_owned()));
-    }
     if input.help {
         return words;
     }
@@ -376,11 +414,14 @@ macro_rules! commands {
             let maximum = usage.split_ascii_whitespace().count();
             let minimum = if usage.starts_with('[') || usage == "<COMMAND>" { 0 } else { maximum };
             if !(minimum..=maximum).contains(&$a.values.len()) {
-                let path = $a.path;
-                return Err(Message::invalid(
-                    format!("Usage: owls {path} {usage}").trim_end(),
-                    format!("用法：owls {path} {usage}").trim_end(),
-                ));
+                let received = $a.values.len();
+                return Err(if received < minimum {
+                    let missing = usage.split_ascii_whitespace().skip(received).collect::<Vec<_>>().join(" ");
+                    Message::invalid(format!("Missing {missing}"), format!("缺少参数 {missing}"))
+                } else {
+                    let extra = $a.values[maximum].to_string_lossy();
+                    Message::invalid(format!("Unexpected argument '{extra}'"), format!("多余的参数“{extra}”"))
+                });
             }
             Ok(match $a.path {
                 $($(#[$attr])* $path => $command,)*
@@ -448,7 +489,7 @@ commands! { a;
     "fan status", "", "Show fan status", "查看风扇状态" => sub!(Fan, Fan::Status);
     "fan custom", "", "Activate verified ASUS fan curves stored by the driver", "启用驱动中已验证的华硕风扇曲线" => sub!(Fan, Fan::Custom);
     "fan auto", "", "Restore automatic fan control", "恢复风扇自动控制" => sub!(Fan, Fan::Auto);
-    "fan curve", "<COMMAND>", "Manage fan curves", "管理风扇曲线" => return Err(Message::MissingCommand(a.path));
+    "fan curve", "<COMMAND>", "Manage fan curves", "管理风扇曲线" => return Err(Message::missing_command());
     "fan curve list", "", "List fan curves", "列出风扇曲线" => sub!(Fan, Fan::Curve(Curve::List));
     "fan curve show", "<NAME>", "Show a fan curve", "查看风扇曲线" => sub!(Fan, Fan::Curve(Curve::Show { name: a.value(0)?.into() }));
     "fan curve apply", "<NAME>", "Apply a fan curve", "应用风扇曲线" => sub!(Fan, Fan::Curve(Curve::Apply { name: a.value(0)?.into() }));
@@ -461,9 +502,9 @@ commands! { a;
     "battery", "", "Inspect batteries and manage charge limits", "查看电池并管理充电限制" => Command::Battery { action: None };
     "battery list", "", "List batteries", "列出电池" => sub!(Battery, Battery::List);
     "battery health", "", "Show battery health", "查看电池健康状况" => sub!(Battery, Battery::Health);
-    "battery limit", "<END>", "Set the upper charge limit in percent (1–100)", "设置充电上限百分比（1–100）" => sub!(Battery, Battery::Limit { end: number(a.value(0)?, 1, 100)? });
+    "battery limit", "<END>", "Set the upper charge limit in percent (1–100)", "设置充电上限百分比（1–100）" => sub!(Battery, Battery::Limit { end: a.quantity(0, 1, 100)? });
     "battery threshold", "<START> <END>", "Charge below START and stop at END, in percent", "电量低于 START 时开始充电，达到 END 时停止（百分比）" => sub!(Battery, Battery::Threshold {
-        start: number(a.value(0)?, 0, 99)?, end: number(a.value(1)?, 1, 100)?,
+        start: a.quantity(0, 0, 99)?, end: a.quantity(1, 1, 100)?,
     });
     "battery pause", "", "Inhibit charging without forcing a discharge", "暂停充电，不强制放电" => sub!(Battery, Battery::Pause);
     "battery resume", "", "Restore automatic charging", "恢复自动充电" => sub!(Battery, Battery::Resume);
@@ -475,26 +516,26 @@ commands! { a;
     "light bar", "<ACTION>", "Switch a supported ASUS light bar", "开关受支持的华硕灯条" => sub!(Light, Light::Bar { action: a.toggle()? });
     "light on", "", "Switch the light on", "打开灯光" => sub!(Light, Light::On);
     "light off", "", "Switch the light off", "关闭灯光" => sub!(Light, Light::Off);
-    "light brightness", "<LEVEL>", "Select an advertised brightness level", "选择设备支持的亮度档位" => sub!(Light, Light::Brightness { level: number(a.value(0)?, 0, u16::MAX)? });
+    "light brightness", "<LEVEL>", "Select an advertised brightness level", "选择设备支持的亮度档位" => sub!(Light, Light::Brightness { level: a.quantity(0, 0, u16::MAX)? });
     "light effect", "<NAME>", "Select a lighting effect", "选择灯效" => sub!(Light, Light::Effect { name: a.value(0)?.into() });
     "light color", "<RGB>", "Set RGB color (--device keyboard or motherboard)", "设置 RGB 颜色（--device keyboard 或 motherboard）" => sub!(Light, Light::Color { rgb: a.value(0)?.into() });
     "display", "", "Inspect displays or select a refresh rate", "查看显示设备或选择刷新率" => Command::Display { action: None };
     "display list", "", "List displays", "列出显示设备" => sub!(Display, Display::List);
-    "display brightness", "<PERCENT>", "Set internal panel brightness (1–100)", "设置内置屏幕亮度（1–100）" => sub!(Display, Display::Brightness { percent: number(a.value(0)?, 1, 100)? });
-    "display refresh", "<HZ>", "Select a rate. Native desktops require a second confirmation", "选择刷新率，在原生桌面环境下需再次确认" => sub!(Display, Display::Refresh { hz: number(a.value(0)?, 0, u16::MAX)? });
+    "display brightness", "<PERCENT>", "Set internal panel brightness (1–100)", "设置内置屏幕亮度（1–100）" => sub!(Display, Display::Brightness { percent: a.quantity(0, 1, 100)? });
+    "display refresh", "<HZ>", "Select a rate. Native desktops require a second confirmation", "选择刷新率，在原生桌面环境下需再次确认" => sub!(Display, Display::Refresh { hz: a.quantity(0, 0, u16::MAX)? });
     "display overdrive", "<ACTION>", "Control panel overdrive", "控制面板响应加速" => sub!(Display, Display::Overdrive { action: a.toggle()? });
     "display privacy-guard", "<ACTION>", "Control the ThinkPad privacy screen", "控制 ThinkPad 防窥屏" => sub!(Display, Display::PrivacyGuard { action: a.toggle()? });
     "display auto-brightness", "<ACTION>", "Control automatic brightness", "控制自动亮度" => sub!(Display, Display::AutoBrightness { action: a.toggle()? });
-    "display mini-led", "<MODE>", "Select a panel mode (0–2)", "选择面板模式（0–2）" => sub!(Display, Display::MiniLed { mode: number(a.value(0)?, 0, 2)? });
+    "display mini-led", "<MODE>", "Select a panel mode (0–2)", "选择面板模式（0–2）" => sub!(Display, Display::MiniLed { mode: a.quantity(0, 0, 2)? });
     "input", "", "Inspect or manage pointing devices", "查看或管理指向设备" => Command::Input { action: None };
     "input list", "", "List pointing devices", "列出指向设备" => sub!(Input, Input::List);
     "input touchpad", "<ACTION>", "Control the touchpad", "控制触控板" => sub!(Input, Input::Touchpad { action: a.toggle()? });
-    "input trackpoint", "<COMMAND>", "Manage the TrackPoint", "管理 TrackPoint 指点杆" => return Err(Message::MissingCommand(a.path));
+    "input trackpoint", "<COMMAND>", "Manage the TrackPoint", "管理 TrackPoint 指点杆" => return Err(Message::missing_command());
     "input trackpoint status", "", "Show TrackPoint status", "查看指点杆状态" => sub!(Input, Input::Trackpoint(TrackPoint::Status));
     "input trackpoint enable", "", "Enable the TrackPoint", "启用指点杆" => sub!(Input, Input::Trackpoint(TrackPoint::Enable));
     "input trackpoint disable", "", "Disable the TrackPoint", "禁用指点杆" => sub!(Input, Input::Trackpoint(TrackPoint::Disable));
-    "input trackpoint sensitivity", "<LEVEL>", "Set sensitivity", "设置灵敏度" => sub!(Input, Input::Trackpoint(TrackPoint::Sensitivity { level: number(a.value(0)?, 0, u8::MAX)? }));
-    "input trackpoint speed", "<LEVEL>", "Set speed", "设置速度" => sub!(Input, Input::Trackpoint(TrackPoint::Speed { level: number(a.value(0)?, 0, u8::MAX)? }));
+    "input trackpoint sensitivity", "<LEVEL>", "Set sensitivity", "设置灵敏度" => sub!(Input, Input::Trackpoint(TrackPoint::Sensitivity { level: a.quantity(0, 0, u8::MAX)? }));
+    "input trackpoint speed", "<LEVEL>", "Set speed", "设置速度" => sub!(Input, Input::Trackpoint(TrackPoint::Speed { level: a.quantity(0, 0, u8::MAX)? }));
     "input trackpoint press-to-select", "<ACTION>", "Control press-to-select", "控制按压选择" => sub!(Input, Input::Trackpoint(TrackPoint::PressToSelect { action: a.toggle()? }));
     "input trackpoint scroll", "<ACTION>", "Control middle-button scrolling in Plasma Wayland", "控制 Plasma Wayland 下的中键滚动" => sub!(Input, Input::Trackpoint(TrackPoint::Scroll { action: a.toggle()? }));
     "profile", "", "Manage hardware profiles", "管理硬件配置方案" => Command::Profile { action: None };
@@ -533,5 +574,5 @@ commands! { a;
         let shells = SHELLS.join(", ");
         Message::invalid(format!("Expected one of {shells}"), format!("请选择以下任一 Shell：{shells}"))
     })? };
-    "doctor", "", "Preview diagnostics or save a local report", "预览诊断信息或将报告保存到本地" => Command::Doctor { export: a.flag("export").map(PathBuf::from) };
+    "doctor", "", "Diagnose hardware controls or export a redacted ZIP", "诊断硬件调节功能或导出脱敏 ZIP 报告" => Command::Doctor { export: a.flag("export").map(PathBuf::from) };
 }

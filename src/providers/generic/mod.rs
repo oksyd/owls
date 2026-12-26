@@ -6,14 +6,16 @@ use serde_json::Value;
 
 #[cfg(target_os = "linux")]
 mod linux;
+pub(crate) mod serial;
+mod source;
 #[cfg(target_os = "linux")]
 pub use linux::Generic;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(crate) use windows::{Generic, matches_laptop, supported_laptop};
+pub(crate) use windows::{Generic, local_laptop, matches_laptop, supported_laptop};
 
-#[cfg(any(windows, all(test, feature = "desktop")))]
+#[cfg(windows)]
 pub(crate) fn unavailable_panel() -> Capability {
     Capability {
         id: "windows.internal.brightness".into(),
@@ -41,24 +43,6 @@ pub(crate) fn is_rog_notebook(state: &Snapshot) -> bool {
         && !board.starts_with("RC71L")
         && !board.starts_with("RC72L")
         && (known || model.split(|c: char| !c.is_ascii_alphanumeric()).any(|s| s == "ROG"))
-}
-
-#[cfg(target_os = "linux")]
-impl Generic {
-    pub(crate) fn with_cooling(
-        mut self,
-        path: Option<&std::path::Path>,
-        config: Option<&crate::core::policy::Config>,
-    ) -> Self {
-        if let Some(config) = config {
-            self.cooling_config = crate::providers::strix::Settings {
-                path: path.map(ToOwned::to_owned),
-                pump: config.strix_pump.clone(),
-                curves: config.curves.clone(),
-            };
-        }
-        self
-    }
 }
 
 fn device_type(identity: &Identity) -> &'static str {
@@ -180,6 +164,10 @@ fn monitor(state: &mut Snapshot, source: &str) {
         source,
         state.memory.utilization_percent,
     ));
+    monitor_devices(state, source);
+}
+
+fn monitor_devices(state: &mut Snapshot, source: &str) {
     for battery in &state.batteries {
         state.sensors.push(reading(
             &format!("{}.capacity", battery.id),

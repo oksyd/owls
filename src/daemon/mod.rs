@@ -1,4 +1,10 @@
 mod config;
+#[cfg(any(windows, test))]
+mod desktop;
+#[cfg(feature = "desktop")]
+pub(crate) use crate::desktop_policy::{DesktopPause, DesktopPolicy, desktop_policy};
+#[cfg(windows)]
+pub(crate) use desktop::desktop_controls;
 mod engine;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use engine::Engine;
@@ -10,6 +16,11 @@ use crate::core::{Action, Provider, Request};
 use crate::ipc::{Call, Error};
 use std::{path::PathBuf, time::Duration};
 use tokio::sync::{mpsc, oneshot};
+
+#[cfg(feature = "desktop")]
+pub(crate) fn pause_desktop(approved: DesktopPolicy) -> Result<DesktopPause, DesktopPolicy> {
+    crate::desktop_policy::DESKTOP.pause(approved)
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct Options {
@@ -43,27 +54,28 @@ fn run(options: Options, stop: oneshot::Receiver<()>) -> Result<(), Error> {
     #[cfg(not(windows))]
     let console_signals = true;
     let session = options.mock.is_some();
+    // The foreground daemon can also own automatic controls. Never run
+    // its writable policy loop alongside a tray policy in the same session.
+    #[cfg(windows)]
+    let _policy = if options.allow_writes && !session {
+        Some(
+            crate::hal::win32::graphics::DisplayGuard::acquire_policy()
+                .ok_or("Another controller owns this channel")?,
+        )
+    } else {
+        None
+    };
     let path = options
         .config
         .or_else(|| (!session).then(config::system_path));
-    let loaded = config::load(path.as_deref());
     let provider: Box<dyn Provider> = match options.mock {
-        Some(name) => {
-            let mut mock = crate::providers::mock::Mock::new(&name)?;
-            if let Ok(config) = &loaded {
-                mock.add_curves(&config.curves);
-            }
-            Box::new(mock)
-        }
-        None => {
-            let provider = crate::providers::generic::Generic::new(options.allow_writes);
-            #[cfg(target_os = "linux")]
-            let provider = provider.with_cooling(path.as_deref(), loaded.as_ref().ok());
-            Box::new(provider)
-        }
+        Some(name) => Box::new(crate::providers::mock::Mock::new(&name)?),
+        None => Box::new(crate::providers::generic::Generic::new(
+            options.allow_writes,
+        )),
     };
     let provider = worker::Worker::start(provider)?;
-    let engine = engine::Engine::new(Box::new(provider), path, loaded);
+    let engine = engine::Engine::from_file(Box::new(provider), path);
     let (tx, rx) = mpsc::channel::<Call>(32);
     let (ended, mut worker) = oneshot::channel();
     let (ready, started) = oneshot::channel();
@@ -150,49 +162,6 @@ async fn signal() -> Result<(), Error> {
     tokio::signal::ctrl_c().await?;
     tracing::info!("Stopping Owls service");
     Ok(())
-}
-
-/// The foreground worker is private to the elevated desktop process.
-#[cfg(windows)]
-pub(crate) fn desktop_controls(
-    request: Request,
-    device: &crate::core::Device,
-    board: &crate::core::Board,
-) -> crate::core::Response {
-    use crate::core::Response;
-    use crate::hal::win32;
-    use std::sync::Mutex;
-
-    if crate::ipc::session()
-        || !win32::graphics::local_console()
-        || !win32::elevated().unwrap_or(false)
-        || !crate::client::laptop::request(&request.action)
-        || !crate::providers::generic::matches_laptop(device, board)
-    {
-        return Response::new(4, "Laptop control access denied");
-    }
-    static ENGINE: Mutex<Option<engine::Engine>> = Mutex::new(None);
-    let Some(_guard) = win32::graphics::DisplayGuard::acquire() else {
-        return Response::new(6, "Another display operation is in progress");
-    };
-    let Ok(mut slot) = ENGINE.try_lock() else {
-        return Response::new(8, "Local reader unavailable");
-    };
-    if slot.is_none() {
-        let provider = crate::providers::generic::Generic::new(true);
-        let Ok(worker) = worker::Worker::start(Box::new(provider)) else {
-            return Response::new(8, "Could not start local reader");
-        };
-        *slot = Some(engine::Engine::desktop_controls(
-            Box::new(worker),
-            &config::system_path(),
-        ));
-    }
-    let engine = slot.as_mut().unwrap();
-    if matches!(request.action, Action::Status) {
-        engine.tick();
-    }
-    engine.handle(request)
 }
 
 /// Retain CPU counters and rolling statistics between polls in this process.

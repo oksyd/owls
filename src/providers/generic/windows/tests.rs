@@ -1,5 +1,36 @@
 use super::*;
 
+#[test]
+fn rog_discovery_receives_the_current_pack_and_driver_without_duplicating_inventory() {
+    let mut state = Snapshot {
+        batteries: vec![Battery {
+            id: "battery-0123456789abcdef".into(),
+            ..Default::default()
+        }],
+        gpu: vec![Gpu {
+            vendor: "NVIDIA".into(),
+            driver: "example".into(),
+            ..Default::default()
+        }],
+        ac_connected: Some(true),
+        history: vec!["service".into()],
+        ..Default::default()
+    };
+    let input = rog_input(&state);
+    assert!(input.history.is_empty());
+    assert_eq!(input.ac_connected, Some(true));
+    let mut source = Source::<()>::default();
+    source
+        .begin(input, |_, sample| {
+            assert_eq!(sample.batteries[0].id, "battery-0123456789abcdef");
+            assert_eq!(sample.gpu[0].driver, "example");
+        })
+        .finish(&mut state, source::deadline());
+    assert!(state.alerts.is_empty());
+    assert_eq!(state.batteries.len(), 1);
+    assert_eq!(state.gpu.len(), 1);
+}
+
 fn pack(id: &str) -> battery::Pack {
     battery::Pack {
         id: id.into(),
@@ -76,6 +107,7 @@ fn bios_values_and_input_policy_never_enable_writes() {
         }),
         false,
         false,
+        1,
     );
     assert!(
         state
@@ -95,7 +127,7 @@ fn bios_values_and_input_policy_never_enable_writes() {
         assert_eq!(provider.write(cap, &json!("Disable")).unwrap_err().code, 3);
     }
     let mut denied = Snapshot::default();
-    firmware::publish(&mut denied, &Err(lenovo::Error::Denied), false, false);
+    firmware::publish(&mut denied, &Err(lenovo::Error::Denied), false, false, 1);
     assert_eq!(denied.capabilities[0].status, Status::PermissionDenied);
     assert!(!denied.capabilities[0].readable);
 }
@@ -125,4 +157,25 @@ fn driver_presence_is_not_a_power_or_control_reading() {
     assert_eq!(state.gpu[0].vram_bytes, Some(8 << 30));
     assert_eq!(state.capabilities[1].status, Status::Unavailable);
     assert!(state.capabilities.iter().all(|c| !c.writable));
+}
+#[test]
+fn a_completed_scan_can_be_replaced_on_the_same_two_second_poll() {
+    let now = Instant::now();
+    let previous = now - Duration::from_millis(2100);
+    let (tx, rx) = mpsc::channel();
+    tx.send(50).unwrap();
+    let mut samples = Inventory {
+        started: Some(previous),
+        pending: Some(rx),
+        data: Some((now - Duration::from_millis(4200), 25)),
+    };
+    // Keep the next scan pending so we can observe both generations.
+    let (release, wait) = mpsc::channel();
+    assert_eq!(
+        samples.refresh(2, move || wait.recv().unwrap_or_default()),
+        Some(&50)
+    );
+    assert!(samples.started.unwrap() >= now);
+    assert!(samples.pending.is_some());
+    release.send(75).unwrap();
 }
