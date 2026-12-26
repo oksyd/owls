@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Record {
     boot: String,
@@ -40,7 +40,10 @@ impl Pending {
         let Some(config) = config else {
             return Self::default();
         };
-        let path = config.with_added_extension("gpu-pending.json");
+        Self::read(config.with_added_extension("gpu-pending.json"))
+    }
+
+    fn read(path: PathBuf) -> Self {
         let mut result = Self {
             file: Some(path.clone()),
             ..Self::default()
@@ -99,7 +102,21 @@ impl Pending {
         state: &mut Snapshot,
         provider: &mut dyn crate::core::Provider,
     ) -> Option<bool> {
-        if state.simulated || (self.record.is_none() && !self.fault) {
+        if state.simulated {
+            return None;
+        }
+        // An elevated tray, a CLI invocation and the Windows service share
+        // this journal. A different process may have staged or cleared it.
+        #[cfg(any(windows, test))]
+        if let Some(file) = &self.file
+            && state.capabilities.iter().any(safety::rog_graphics)
+        {
+            let current = Self::read(file.clone());
+            if self.record != current.record || self.fault != current.fault {
+                *self = current;
+            }
+        }
+        if self.record.is_none() && !self.fault {
             return None;
         }
         let cap = state.capabilities.iter().position(safety::native_graphics);

@@ -206,7 +206,7 @@ impl App {
                 .snapshot
                 .borrow()
                 .as_ref()
-                .is_none_or(|s| s.service == "local" && !session_change(&action))
+                .is_none_or(|s| s.service == "local" && !session_change(s, &action))
             {
                 return;
             }
@@ -311,7 +311,11 @@ impl App {
             ui.set_busy(true);
             ui.set_error("".into());
         }
-        let job = self.runtime.spawn(crate::client::call(
+        #[cfg(not(windows))]
+        use crate::client::call;
+        #[cfg(windows)]
+        use crate::client::tray_call as call;
+        let job = self.runtime.spawn(call(
             request.clone(),
             Duration::from_secs(if refresh_change(&request.action) {
                 47
@@ -379,6 +383,14 @@ impl App {
             ui.set_message("".into());
         }
         if let Some(s) = response.snapshot.as_ref() {
+            #[cfg(windows)]
+            ui.set_can_elevate_graphics(
+                !s.simulated
+                    && s.capabilities.iter().any(safety::rog_graphics)
+                    && !crate::ipc::session()
+                    && crate::hal::win32::graphics::local_console()
+                    && matches!(crate::hal::win32::elevated(), Ok(false)),
+            );
             if self.snapshot.borrow().as_ref().is_none_or(|old| {
                 old.device != s.device
                     || old.simulated != s.simulated
@@ -437,7 +449,7 @@ impl App {
             let revision = response
                 .snapshot
                 .as_ref()
-                .filter(|s| s.service != "local" || session_change(&request.action))
+                .filter(|s| s.service != "local" || session_change(s, &request.action))
                 .map(|s| s.revision);
             let rate_change = refresh_change(&request.action)
                 && response.snapshot.as_ref().is_some_and(|s| !s.simulated);
@@ -505,8 +517,9 @@ fn refresh_change(action: &Action) -> bool {
     matches!(action, Action::Set{change} if change.kind=="display_refresh_rate")
 }
 
-fn session_change(action: &Action) -> bool {
+fn session_change(state: &Snapshot, action: &Action) -> bool {
     refresh_change(action)
+        || matches!(action, Action::Set { change } if change.kind == "gpu_switch" && safety::desktop_rog(state))
         || matches!(action,Action::Set{change} if change.kind=="trackpoint_scroll" ||
             (matches!(change.kind.as_str(),"rgb_color"|"rgb_effect") && change.device.as_deref()==Some("motherboard")))
 }
@@ -827,6 +840,22 @@ fn bind(ui: &Flyout, tray: Option<&Tray>, app: &Rc<App>) -> Result<(), slint::Pl
     });
     let a = app.clone();
     ui.on_submit(move |token| a.submit(&token));
+    #[cfg(windows)]
+    {
+        let weak = ui.as_weak();
+        ui.on_authorize_graphics(move || {
+            let Some(panel) = weak.upgrade() else { return };
+            if panel.get_busy() || !panel.get_data().graphics.authorize {
+                return;
+            }
+            match windows::relaunch_for_graphics() {
+                Ok(()) => {
+                    let _ = slint::quit_event_loop();
+                }
+                Err(_) => panel.set_error("Owls could not reopen as administrator".into()),
+            }
+        });
+    }
     let a = app.clone();
     ui.on_finish_edit(move |value| a.finish_edit(&value));
     let a = app.clone();
@@ -834,17 +863,7 @@ fn bind(ui: &Flyout, tray: Option<&Tray>, app: &Rc<App>) -> Result<(), slint::Pl
         if a.dialog.get() {
             return;
         }
-        let action = if a
-            .snapshot
-            .borrow()
-            .as_ref()
-            .is_some_and(|s| s.service != "local")
-        {
-            Action::Probe
-        } else {
-            Action::Status
-        };
-        a.send(Request::new(action));
+        a.send(Request::new(Action::Probe));
     });
     let a = app.clone();
     ui.on_answer(move |yes| {

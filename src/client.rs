@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 mod aura;
 pub(crate) mod refresh;
+#[cfg(any(windows, test))]
+mod rog;
 #[cfg(target_os = "linux")]
 mod scroll;
 
@@ -32,6 +34,22 @@ pub async fn service_call(request: Request, timeout: Duration) -> Response {
 }
 
 pub async fn call(request: Request, timeout: Duration) -> Response {
+    #[cfg(windows)]
+    if !ipc::session() && rog::request(&request.action) {
+        return rog::dispatch(request, timeout, false).await;
+    }
+    regular(request, timeout).await
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+pub(crate) async fn tray_call(request: Request, timeout: Duration) -> Response {
+    if !ipc::session() && rog::request(&request.action) {
+        return rog::dispatch(request, timeout, true).await;
+    }
+    regular(request, timeout).await
+}
+
+async fn regular(request: Request, timeout: Duration) -> Response {
     if aura::requested(&request) {
         return aura::change(&request, timeout).await;
     }

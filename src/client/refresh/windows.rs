@@ -13,7 +13,7 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{HANDLE, HWND, WAIT_ABANDONED, WAIT_OBJECT_0},
+        Foundation::{HANDLE, HWND},
         System::{Pipes::GetNamedPipeServerProcessId, Threading::*},
         UI::{Input::KeyboardAndMouse::GetActiveWindow, WindowsAndMessaging::*},
     },
@@ -189,41 +189,13 @@ impl Trial {
         }
         drop(input);
         // Also restore in the original client if the guard unexpectedly exits.
-        let _lock = Lock::acquire().ok_or_else(|| Failure::new(12, UNVERIFIED))?;
+        let _lock =
+            graphics::DisplayGuard::acquire().ok_or_else(|| Failure::new(12, UNVERIFIED))?;
         if self.restore() {
             Err(Failure::new(6, RESTORED))
         } else {
             Err(Failure::new(12, UNVERIFIED))
         }
-    }
-}
-
-struct Lock(Owned<HANDLE>);
-
-impl Lock {
-    fn acquire() -> Option<Self> {
-        // SAFETY: one guard may own this per-session mutex. The same thread
-        // keeps it through confirmation and any required restoration.
-        let mutex =
-            unsafe { Owned::new(CreateMutexW(None, false, w!("Local\\OwlsDisplayGuard")).ok()?) };
-        // SAFETY: zero-time wait on our live handle.
-        // WAIT_ABANDONED also transfers ownership. No shared data is trusted
-        // here, and the display binding is examined again under the lock.
-        if matches!(
-            unsafe { WaitForSingleObject(*mutex, 0) },
-            WAIT_OBJECT_0 | WAIT_ABANDONED
-        ) {
-            Some(Self(mutex))
-        } else {
-            None
-        }
-    }
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        // SAFETY: the owning thread releases the mutex before closing it.
-        let _ = unsafe { ReleaseMutex(*self.0) };
     }
 }
 
@@ -317,7 +289,7 @@ fn guard() -> Option<u8> {
     if pid != claimed || trial.from == trial.to {
         return None;
     }
-    let _lock = Lock::acquire()?;
+    let _lock = graphics::DisplayGuard::acquire()?;
     if !trial.test() {
         return None;
     }

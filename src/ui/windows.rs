@@ -24,6 +24,44 @@ pub(crate) fn graphical_session() -> bool {
     }
 }
 
+/// Open a fresh panel after explicit UAC consent. The user must still select
+/// and review a graphics mode in the new process.
+pub(super) fn relaunch_for_graphics() -> std::io::Result<()> {
+    use crate::hal::win32;
+    use windows::{
+        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        core::{HSTRING, w},
+    };
+
+    if crate::ipc::session()
+        || !graphical_session()
+        || !win32::graphics::local_console()
+        || win32::elevated()?
+    {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    let exe = std::env::current_exe()?;
+    let path = HSTRING::from(exe.as_path());
+    let directory = HSTRING::from(exe.parent().ok_or(std::io::ErrorKind::InvalidInput)?);
+    // SAFETY: all strings remain alive for this call. The verb and arguments
+    // are fixed, independent of any action or hardware data in the panel.
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("runas"),
+            &path,
+            w!("ui"),
+            &directory,
+            SW_SHOWNORMAL,
+        )
+    };
+    if result.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 /// Double-clicking a console executable creates a private console. Keep a
 /// terminal inherited from a shell, and detach only a console owned by Owls.
 pub(super) fn detach_private_console() {

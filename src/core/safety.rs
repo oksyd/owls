@@ -19,6 +19,21 @@ pub fn native_graphics(cap: &Capability) -> bool {
                 )))
 }
 
+pub fn rog_graphics(cap: &Capability) -> bool {
+    native_graphics(cap) && cap.controller == "asus-sci" && cap.source == "ATKACPI"
+}
+
+pub fn desktop_rog(state: &Snapshot) -> bool {
+    !state.simulated
+        && state.capabilities.iter().any(|cap| {
+            rog_graphics(cap)
+                && cap.writable
+                && cap.readable
+                && cap.verified
+                && cap.status == Status::Available
+        })
+}
+
 pub fn thinkpad_graphics(cap: &Capability) -> bool {
     cap.kind == "gpu_switch"
         && cap.device == "system"
@@ -126,12 +141,15 @@ pub fn valid_gpu_preview(request: &Request, response: &Response) -> bool {
     ) else {
         return false;
     };
-    if !response.success || state.service == "local" || change.kind != "gpu_switch" {
+    if !response.success || change.kind != "gpu_switch" {
         return false;
     }
     let Ok(op) = prepare(state, change) else {
         return false;
     };
+    if state.service == "local" && (!rog_graphics(&op.capability) || !desktop_rog(state)) {
+        return false;
+    }
     let Ok(target) = graphics_target(state.ac_connected, &change.value) else {
         return false;
     };

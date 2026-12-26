@@ -178,6 +178,15 @@ msgstr "CPU 加速"
 msgid "Graphics mode"
 msgstr "显卡模式"
 
+msgid "Enable controls"
+msgstr "启用调节"
+
+msgid "After granting access, choose a mode and confirm the switch."
+msgstr "授权后请选择显卡模式，确认后才会切换。"
+
+msgid "Reopen Owls as administrator"
+msgstr "以管理员身份重新打开 Owls"
+
 msgid "Charge limit"
 msgstr "充电上限"
 
@@ -270,9 +279,6 @@ msgstr "正在连接 Owls 服务…"
 
 msgid "Owls service unavailable"
 msgstr "Owls 服务不可用"
-
-msgid "Local · Read only"
-msgstr "本地只读"
 
 msgid "Monitoring locally. Start the Owls service to enable hardware controls."
 msgstr "正在本地监控。启动 Owls 服务后可使用硬件控制功能。"
@@ -582,9 +588,6 @@ msgstr "请检查是否有等待重启的固件变更，或是否接入了外接
 
 msgid "ROG notebook, graphics driver or firmware identity could not be verified."
 msgstr "无法验证 ROG 笔记本型号、显卡驱动或固件信息。"
-
-msgid "Run the authorized Owls daemon in the active local desktop session."
-msgstr "请在当前本机桌面会话中运行已授权的 Owls 服务。"
 
 msgid "Settings changed after preview. Review the current values."
 msgstr "设置在预览后已发生变化，请重新确认当前值。"

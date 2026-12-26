@@ -122,7 +122,13 @@ impl Interface {
                 None,
             )
         }
-        .map_err(|_| Error::Unavailable)?;
+        .map_err(|err| {
+            if err.code() == windows::Win32::Foundation::E_ACCESSDENIED {
+                Error::Denied
+            } else {
+                Error::Unavailable
+            }
+        })?;
         if !(4..=16).contains(&count) {
             return Err(Error::InvalidReply);
         }

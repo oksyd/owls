@@ -51,6 +51,22 @@ pub fn add_graphics(state: &mut Snapshot) {
     }
 }
 
+/// Simulate the Windows tray before UAC consent, without invoking the OS.
+pub fn local_rog(state: &mut Snapshot) {
+    state.service = "local".into();
+    state.simulated = false;
+    state.device.kind = "laptop".into();
+    state.device.os = "Windows".into();
+    state.device.model = "ROG_Zephyrus_M16_GU604VI".into();
+    state.motherboard.model = "GU604VI".into();
+    state.capabilities.retain(|c| c.kind == "gpu_switch");
+    let cap = &mut state.capabilities[0];
+    cap.controller = "asus-sci".into();
+    cap.source = "ATKACPI".into();
+    cap.writable = false;
+    cap.status = Status::ReadOnly;
+}
+
 /// Apply the tray reference layout to the synthetic laptop snapshot.
 pub fn quick_panel(s: &mut Snapshot, history: &mut History, hot: bool) {
     s.device.model = "ROG 幻 16".into();

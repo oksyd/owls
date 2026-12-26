@@ -140,6 +140,8 @@ async fn exchange(mut request: Request, cmd: &Command, opts: &Options) -> Respon
         request.confirmed = true;
         response = if refresh {
             crate::client::call(request, timeout + Duration::from_secs(35)).await
+        } else if graphics && !bios_gpu {
+            crate::client::call(request, timeout).await
         } else {
             crate::client::service_call(request, timeout).await
         };

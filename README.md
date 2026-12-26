@@ -28,7 +28,9 @@ Download the x86-64 build for your system, launch Owls, and click the owl icon i
 
 Owls follows your system language by default. Choose **English** or **简体中文** under **Settings → Language**. For the command line, set `OWLS_LANG` to `en` or `zh`. Commands, flags, and `--json` output stay the same in both languages.
 
-Monitoring works out of the box. Hardware access is **read-only by default**. To enable system-level controls and automation, follow the service setup guide for [Windows](.github/packaging/windows/README.md) or [Linux](.github/packaging/linux/README.md).
+On a supported ROG laptop running Windows, open **Graphics mode → Reopen Owls as administrator** in the tray. Choose an available mode, review the change, and confirm. This works with the portable build too. Keep Owls running for Optimized mode. Switching to or from Ultimate requires AC power and a restart.
+
+For system-level controls and automation, see the service setup guide for [Windows](.github/packaging/windows/README.md) or [Linux](.github/packaging/linux/README.md).
 
 ## Share PC specs and DDR5 memory details
 

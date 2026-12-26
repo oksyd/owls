@@ -4,14 +4,15 @@ use super::devices::{self, State};
 use std::{ffi::c_void, ptr};
 use windows::{
     Win32::{
-        Foundation::LUID,
+        Foundation::{HANDLE, LUID, WAIT_ABANDONED, WAIT_OBJECT_0},
         Graphics::DXCore::*,
         System::{
             LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
             RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId},
             Threading::{
-                GetCurrentProcessId, OpenProcess, PROCESS_NAME_FORMAT,
-                PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+                CreateMutexW, GetCurrentProcessId, OpenProcess, PROCESS_NAME_FORMAT,
+                PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, ReleaseMutex,
+                WaitForSingleObject,
             },
         },
     },
@@ -26,6 +27,36 @@ pub fn local_console() -> bool {
             && session != 0
             && session != u32::MAX
             && session == WTSGetActiveConsoleSessionId()
+    }
+}
+
+/// Serialize display changes and ROG GPU transitions across desktop processes.
+pub(crate) struct DisplayGuard(Owned<HANDLE>);
+
+impl DisplayGuard {
+    pub(crate) fn acquire() -> Option<Self> {
+        // SAFETY: one guard may own this per-session mutex. The same thread
+        // keeps it through confirmation and any required restoration.
+        let mutex =
+            unsafe { Owned::new(CreateMutexW(None, false, w!("Local\\OwlsDisplayGuard")).ok()?) };
+        // SAFETY: zero-time wait on our live handle.
+        // WAIT_ABANDONED also transfers ownership. No shared data is trusted
+        // here, and the display binding is examined again under the lock.
+        if matches!(
+            unsafe { WaitForSingleObject(*mutex, 0) },
+            WAIT_OBJECT_0 | WAIT_ABANDONED
+        ) {
+            Some(Self(mutex))
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for DisplayGuard {
+    fn drop(&mut self) {
+        // SAFETY: the owning thread releases the mutex before closing it.
+        let _ = unsafe { ReleaseMutex(*self.0) };
     }
 }
 

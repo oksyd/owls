@@ -1,11 +1,13 @@
 //! ASUS ROG graphics switching. Firmware flags determine the supported
 //! endpoints. A fresh OS topology and client check is mandatory for writes.
+use super::is_rog_notebook;
 use crate::{
     core::{Capability, Failure, Snapshot, Status},
     hal::win32::{
         self,
         asus::{Change, Error, Flags, Interface},
-        devices, display,
+        devices::{self, asus_sci as sci},
+        display,
         graphics::{self, Adapter, Clients},
     },
 };
@@ -13,9 +15,12 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::LUID;
 
-const CONSOLE: &str = "GPU switching needs the local console. Run the authorized Owls daemon in the active desktop session";
+const CONSOLE: &str = "GPU switching requires the active local desktop session";
 const DISPLAY: &str =
     "Cannot verify one internal display. Disconnect external displays and check the active console";
+const DRIVER: &str = "Check the ASUS System Control Interface driver";
+const DENIED: &str = "ASUS System Control Interface access denied";
+const FIRMWARE: &str = "Cannot verify the ASUS firmware response. Check GPU status";
 
 pub(super) struct Control {
     capability: Capability,
@@ -116,30 +121,18 @@ fn clients(current: &str, adapters: &[Adapter]) -> Result<(), Failure> {
     Ok(())
 }
 
-fn rog(state: &Snapshot) -> bool {
-    let device = &state.device;
-    device.kind == "laptop"
-        && device.vendor.to_ascii_lowercase().starts_with("asus")
-        // ROG Ally handhelds report laptop chassis on some firmware. Their
-        // MCU power policy depends on the HID driver and MCU firmware level.
-        && !device.model.to_ascii_lowercase().contains("ally")
-        && !["RC71L","RC72L"].iter().any(|code|state.motherboard.model.to_ascii_uppercase().starts_with(code))
-        && device
-            .model
-            .split_ascii_whitespace()
-            .any(|s| s.eq_ignore_ascii_case("ROG"))
-        && state
-            .motherboard
-            .vendor
-            .to_ascii_lowercase()
-            .starts_with("asus")
-        && !state.motherboard.model.is_empty()
-        && !state.motherboard.bios.is_empty()
-}
-
-fn sci(name: &str) -> bool {
-    name.to_ascii_lowercase()
-        .starts_with("asus system control interface")
+fn capability(timestamp: u64, status: Status, reason: &str) -> Capability {
+    Capability {
+        id: "asus.gpu.mode".into(),
+        kind: "gpu_switch".into(),
+        device: "system".into(),
+        controller: "asus-sci".into(),
+        source: "ATKACPI".into(),
+        status,
+        condition: reason.into(),
+        updated_at: timestamp,
+        ..Default::default()
+    }
 }
 
 #[derive(Clone)]
@@ -166,7 +159,7 @@ impl Hardware {
             ));
         }
         Interface::open(switching).map_err(|err| match err {
-            Error::Denied => Failure::new(4, "ASUS System Control Interface access denied"),
+            Error::Denied => Failure::new(4, DENIED),
             _ => unsupported(),
         })
     }
@@ -178,19 +171,54 @@ pub(super) struct Sci {
     pub hardware: Hardware,
 }
 impl Sci {
-    pub(super) fn open(state: &Snapshot, allow_writes: bool) -> Option<Self> {
-        if !rog(state) {
+    pub(super) fn open(state: &mut Snapshot, allow_writes: bool) -> Option<Self> {
+        if !is_rog_notebook(state) {
             return None;
+        }
+        match Self::connect(state, allow_writes) {
+            Ok(sci) => Some(sci),
+            Err((status, reason)) => {
+                state
+                    .capabilities
+                    .push(capability(state.timestamp, status, reason));
+                None
+            }
+        }
+    }
+
+    fn connect(state: &Snapshot, allow_writes: bool) -> Result<Self, (Status, &'static str)> {
+        let board = &state.motherboard;
+        if !board.vendor.to_ascii_lowercase().starts_with("asus")
+            || board.model.is_empty()
+            || board.bios.is_empty()
+        {
+            return Err((
+                Status::Unverified,
+                "ROG notebook, graphics driver or firmware identity could not be verified.",
+            ));
         }
         let mut drivers = state
             .capabilities
             .iter()
             .filter(|c| c.kind == "system_driver" && sci(&c.controller));
-        let driver = drivers.next()?;
-        if drivers.next().is_some() || !driver.verified || driver.status != Status::ReadOnly {
-            return None;
+        // The initial inventory may still be pending. Only SetupAPI can
+        // positively identify a missing driver.
+        let driver = drivers.next().ok_or((Status::Unavailable, DRIVER))?;
+        if drivers.next().is_some() {
+            return Err((Status::Unverified, DRIVER));
         }
-        let driver = (driver.device.clone(), driver.current.as_str()?.to_owned());
+        if !driver.verified || driver.status != Status::ReadOnly {
+            let status = match driver.status {
+                Status::DriverMissing | Status::Unavailable => driver.status,
+                _ => Status::Unverified,
+            };
+            return Err((status, DRIVER));
+        }
+        let version = driver
+            .current
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .ok_or((Status::Unverified, DRIVER))?;
         let console = graphics::local_console();
         let writable = allow_writes && console;
         let (interface, status) = match Interface::open(writable) {
@@ -203,11 +231,19 @@ impl Sci {
                 },
             ),
             Err(Error::Denied) if writable => {
-                (Interface::open(false).ok()?, Status::PermissionDenied)
+                let read =
+                    Interface::open(false).map_err(|_| (Status::PermissionDenied, DENIED))?;
+                (read, Status::PermissionDenied)
             }
-            Err(_) => return None,
+            Err(Error::Denied) => return Err((Status::PermissionDenied, DENIED)),
+            Err(_) => {
+                return Err((
+                    Status::Unavailable,
+                    "ASUS System Control Interface unavailable",
+                ));
+            }
         };
-        Some(Self {
+        Ok(Self {
             interface,
             status,
             hardware: Hardware {
@@ -217,41 +253,59 @@ impl Sci {
                     state.motherboard.model.clone(),
                     state.motherboard.bios.clone(),
                 ],
-                driver,
+                driver: (driver.device.clone(), version.to_owned()),
             },
         })
     }
 }
 
-pub(super) fn probe(state: &mut Snapshot, sci: &Sci) -> Option<Control> {
-    let interface = &sci.interface;
-    let status = sci.status;
-    let flags = interface.flags().ok()?;
-    let current = observed(flags)?;
-    let capability = Capability {
-        id: "asus.gpu.mode".into(),
-        kind: "gpu_switch".into(),
-        device: "system".into(),
-        controller: "asus-sci".into(),
-        source: "ATKACPI".into(),
-        status,
+fn gpu_mode(timestamp: u64, status: Status, result: Result<Flags, Error>) -> Capability {
+    let flags = match result {
+        Ok(flags) => flags,
+        Err(Error::Denied) => return capability(timestamp, Status::PermissionDenied, DENIED),
+        Err(_) => return capability(timestamp, Status::Unverified, FIRMWARE),
+    };
+    let Some(current) = observed(flags) else {
+        return if flags.eco.is_none() && flags.hybrid_mux.is_none() {
+            capability(
+                timestamp,
+                Status::Unavailable,
+                "ASUS firmware reports no GPU switching modes",
+            )
+        } else {
+            capability(
+                timestamp,
+                Status::Conflict,
+                "Check for a pending firmware restart or an external GPU.",
+            )
+        };
+    };
+    let reason = match status {
+        Status::Blocked => CONSOLE,
+        Status::PermissionDenied => DENIED,
+        _ => "",
+    };
+    Capability {
         current: json!(current),
         choices: choices(flags),
-        condition: if status == Status::Blocked {
-            CONSOLE.into()
-        } else {
-            String::new()
-        },
         readable: true,
         writable: status == Status::Available,
         verified: true,
-        updated_at: state.timestamp,
-        ..Default::default()
-    };
+        ..capability(timestamp, status, reason)
+    }
+}
+
+pub(super) fn probe(state: &mut Snapshot, sci: &Sci) -> Option<Control> {
+    let flags = sci.interface.flags();
+    let capability = gpu_mode(state.timestamp, sci.status, flags);
+    if !capability.verified {
+        state.capabilities.push(capability);
+        return None;
+    }
     state.capabilities.push(capability.clone());
     Some(Control {
         capability,
-        flags,
+        flags: flags.ok()?,
         hardware: sci.hardware.clone(),
         power: state.ac_connected,
     })
@@ -336,10 +390,7 @@ impl Control {
         let (api, change) = self.preflight(cap, value)?;
         api.apply(change).map_err(|err| match err {
             Error::Rejected => Failure::new(8, "ASUS firmware rejected the GPU change"),
-            _ => Failure::new(
-                12,
-                "Cannot verify the ASUS firmware response. Check GPU status",
-            ),
+            _ => Failure::new(12, FIRMWARE),
         })?;
         let Change::Eco(eco) = change else {
             return Err(Failure::new(
@@ -408,23 +459,102 @@ mod tests {
         }
     }
 
-    #[test]
-    fn rog_requires_a_known_laptop_board_and_family() {
+    fn zephyrus() -> Snapshot {
         let mut snapshot = Snapshot::default();
         snapshot.device.vendor = "ASUSTeK COMPUTER INC.".into();
         snapshot.motherboard.vendor = snapshot.device.vendor.clone();
-        snapshot.device.model = "ROG Zephyrus G14".into();
+        snapshot.device.model = "ROG_Zephyrus_M16_GU604VI".into();
         snapshot.device.kind = "laptop".into();
-        snapshot.motherboard.model = "GA403".into();
+        snapshot.motherboard.model = "GU604VI".into();
         snapshot.motherboard.bios = "1.0".into();
-        assert!(rog(&snapshot));
+        snapshot
+    }
+
+    #[test]
+    fn rog_requires_a_laptop_and_a_distinct_family_name() {
+        let mut snapshot = zephyrus();
+        assert!(is_rog_notebook(&snapshot));
+        snapshot.device.model = "ROG Zephyrus G14".into();
+        assert!(is_rog_notebook(&snapshot));
         snapshot.device.kind = "desktop".into();
-        assert!(!rog(&snapshot));
+        assert!(!is_rog_notebook(&snapshot));
         snapshot.device.kind = "laptop".into();
-        snapshot.device.model = "ROG Xbox Ally X".into();
-        assert!(!rog(&snapshot));
-        snapshot.device.model = "TUF Gaming".into();
-        assert!(!rog(&snapshot));
+        for model in ["ROG Xbox Ally X", "TUF Gaming", "FROG_GU604VI"] {
+            snapshot.device.model = model.into();
+            assert!(!is_rog_notebook(&snapshot));
+            assert!(Sci::open(&mut snapshot, true).is_none());
+            assert!(snapshot.capabilities.is_empty());
+        }
+        snapshot.device.model = "ROG".into();
+        snapshot.motherboard.model = "RC72LA".into();
+        assert!(!is_rog_notebook(&snapshot));
+    }
+
+    fn assert_diagnostic(cap: &Capability, expected: Status) {
+        assert_eq!(cap.kind, "gpu_switch");
+        assert_eq!(cap.status, expected);
+        assert!(!cap.condition.is_empty());
+        assert!(cap.current.is_null() && cap.choices.is_empty());
+        assert!(!cap.verified && !cap.readable && !cap.writable);
+    }
+
+    #[test]
+    fn incomplete_identity_or_driver_reports_why_switching_is_unavailable() {
+        let mut state = zephyrus();
+        state.motherboard.bios.clear();
+        assert!(Sci::open(&mut state, true).is_none());
+        assert_diagnostic(&state.capabilities[0], Status::Unverified);
+
+        let mut state = zephyrus();
+        assert!(Sci::open(&mut state, false).is_none());
+        assert_diagnostic(&state.capabilities[0], Status::Unavailable);
+        let mut driver = Capability {
+            kind: "system_driver".into(),
+            controller: "ASUS System Control Interface V3".into(),
+            status: Status::DriverMissing,
+            ..Default::default()
+        };
+        state.capabilities = vec![driver.clone()];
+        assert!(Sci::open(&mut state, true).is_none());
+        assert_diagnostic(&state.capabilities[1], Status::DriverMissing);
+        driver.status = Status::ReadOnly;
+        driver.verified = true;
+        state.capabilities = vec![driver.clone()];
+        assert!(Sci::open(&mut state, true).is_none());
+        assert_diagnostic(&state.capabilities[1], Status::Unverified);
+        driver.current = json!("3.0");
+        state.capabilities = vec![driver.clone(), driver];
+        assert!(Sci::open(&mut state, true).is_none());
+        assert_diagnostic(&state.capabilities[2], Status::Unverified);
+    }
+
+    #[test]
+    fn failed_gpu_reads_never_invent_a_mode_or_offer_writes() {
+        for (result, expected) in [
+            (Err(Error::Denied), Status::PermissionDenied),
+            (Err(Error::InvalidReply), Status::Unverified),
+            (Err(Error::Unavailable), Status::Unverified),
+            (
+                Ok(Flags {
+                    eco: None,
+                    hybrid_mux: None,
+                }),
+                Status::Unavailable,
+            ),
+            (
+                Ok(Flags {
+                    eco: Some(true),
+                    ..DISCRETE
+                }),
+                Status::Conflict,
+            ),
+        ] {
+            assert_diagnostic(&gpu_mode(1, Status::Available, result), expected);
+        }
+        let read = gpu_mode(1, Status::PermissionDenied, Ok(HYBRID));
+        assert_eq!(read.current, "hybrid");
+        assert_eq!(read.condition, DENIED);
+        assert!(read.readable && read.verified && !read.writable);
     }
 
     #[test]

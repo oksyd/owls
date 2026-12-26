@@ -156,7 +156,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let theme = options.theme.as_deref().unwrap_or(theme);
         let page = match name {
             "tray" | "tray-local" | "tray-offline" | "tray-hot" | "review" => "overview",
-            "tray-gpu" => "gpu",
+            "tray-gpu" | "tray-gpu-enable" => "gpu",
             "tray-display" => "display",
             "tray-update" => "overview",
             "share-memory" | "share-options" => "share",
@@ -203,6 +203,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             snapshot.storage = hardware::storage();
         }
         let ui = view::new_flyout()?;
+        if name == "tray-gpu-enable" && !options.thinkpad && !options.strix {
+            fixture::local_rog(&mut snapshot);
+            ui.set_can_elevate_graphics(true);
+        }
         slint::select_bundled_translation(language)?;
         ui.set_tray(true);
         ui.set_close_to_tray(true);
@@ -566,6 +570,20 @@ fn home_controls_respect_device_and_state(
     rog.simulated = false;
     show(&rog)?;
     assert!(find("quick-mode-quiet").is_err() && find("quick-gpu-eco").is_err());
+
+    fixture::local_rog(&mut rog);
+    ui.set_can_elevate_graphics(true);
+    show(&rog)?;
+    click("quick-details-gpu")?;
+    assert_eq!(pages.take(), ["gpu"]);
+    view::render(&ui, &rog, "gpu", &history, 1);
+    runtime.render(window)?;
+    let requested = Rc::new(std::cell::Cell::new(false));
+    let flag = requested.clone();
+    ui.on_authorize_graphics(move || flag.set(true));
+    click("authorize-graphics")?;
+    assert!(requested.get() && changes.borrow().is_empty());
+    ui.set_can_elevate_graphics(false);
 
     let (mut thinkpad, _) = fixture::sample()?;
     fixture::thinkpad(&mut thinkpad);

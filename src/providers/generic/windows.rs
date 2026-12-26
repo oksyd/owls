@@ -1,4 +1,4 @@
-use super::{base, monitor, reading};
+use super::{base, is_rog_notebook, monitor, reading};
 use crate::core::{Battery, Capability, Failure, Gpu, Provider, Snapshot, Status, now_ms};
 use crate::hal::{
     CpuTime, Identity,
@@ -166,7 +166,7 @@ impl Provider for Generic {
         strix::publish(&mut state, &mut self.board);
         self.gpu = None;
         self.rog = None;
-        if let Some(sci) = graphics::Sci::open(&state, self.allow_writes) {
+        if let Some(sci) = graphics::Sci::open(&mut state, self.allow_writes) {
             self.gpu = graphics::probe(&mut state, &sci);
             self.rog = rog::publish(&mut state, sci);
         }
@@ -246,6 +246,54 @@ impl Provider for Generic {
         // The set of present adapters changes when Eco is toggled.
         self.devices.invalidate();
         result
+    }
+}
+
+/// The interactive desktop owns DXCore and the internal panel. This provider
+/// exposes only the ROG graphics controller, never other elevated operations.
+#[derive(Default)]
+pub(crate) struct DesktopGraphics(Option<graphics::Control>);
+
+impl Provider for DesktopGraphics {
+    fn probe(&mut self) -> Result<Snapshot, Failure> {
+        self.0 = None;
+        let mut state = base(win32::identity(), None);
+        if !is_rog_notebook(&state) {
+            return Err(graphics::unsupported());
+        }
+        state.ac_connected = win32::power().ac;
+        for device in devices::management() {
+            driver(&mut state, device, false);
+        }
+        if let Some(sci) = graphics::Sci::open(&mut state, true) {
+            self.0 = graphics::probe(&mut state, &sci);
+        }
+        Ok(state)
+    }
+
+    fn check_gpu(&mut self, cap: &Capability, value: &Value) -> Result<(), Failure> {
+        self.0
+            .as_ref()
+            .ok_or_else(graphics::unsupported)?
+            .check(cap, value)
+    }
+
+    fn verify_gpu_route(&mut self, cap: &Capability) -> Result<(), Failure> {
+        self.0
+            .as_ref()
+            .ok_or_else(graphics::unsupported)?
+            .verify_route(cap)
+    }
+
+    fn gpu_processes(&mut self) -> Result<Value, Failure> {
+        graphics::processes()
+    }
+
+    fn write(&mut self, cap: &Capability, value: &Value) -> Result<(), Failure> {
+        self.0
+            .take()
+            .ok_or_else(graphics::unsupported)?
+            .write(cap, value)
     }
 }
 

@@ -62,29 +62,6 @@ fn portable(path: &Path, meta: &fs::Metadata) -> io::Result<bool> {
 
 #[cfg(windows)]
 fn portable(path: &Path, _: &fs::Metadata) -> io::Result<bool> {
-    use windows::{
-        Win32::{
-            Foundation::HANDLE,
-            Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
-            System::Threading::{GetCurrentProcess, OpenProcessToken},
-        },
-        core::Owned,
-    };
-
-    let mut token = HANDLE::default();
-    let mut elevation = TOKEN_ELEVATION::default();
-    // SAFETY: Owned closes the token. Both output buffers live through the calls.
-    unsafe {
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
-        let token = Owned::new(token);
-        GetTokenInformation(
-            *token,
-            TokenElevation,
-            Some((&raw mut elevation).cast()),
-            size_of::<TOKEN_ELEVATION>() as u32,
-            &mut 0,
-        )?;
-    }
     let system = [
         "ProgramFiles",
         "ProgramFiles(x86)",
@@ -98,7 +75,7 @@ fn portable(path: &Path, _: &fs::Metadata) -> io::Result<bool> {
         path.ancestors()
             .any(|p| p.as_os_str().eq_ignore_ascii_case(&root))
     });
-    Ok(elevation.TokenIsElevated == 0 && !system && !service_binary(path)?)
+    Ok(!crate::hal::win32::elevated()? && !system && !service_binary(path)?)
 }
 
 #[cfg(windows)]

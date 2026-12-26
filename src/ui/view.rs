@@ -242,7 +242,7 @@ fn control_status(cap: &Capability, local: bool) -> SharedString {
     }
 }
 
-fn graphics(s: &Snapshot, previous: ModelRc<Choice>) -> GraphicsState {
+fn graphics(s: &Snapshot, previous: ModelRc<Choice>, can_elevate: bool) -> GraphicsState {
     let find = |kind: &str| s.capabilities.iter().find(|c| c.kind == kind);
     let Some(cap) = find("gpu_switch")
         .filter(|c| c.status != Status::Unsupported)
@@ -263,7 +263,8 @@ fn graphics(s: &Snapshot, previous: ModelRc<Choice>) -> GraphicsState {
         ("", "auto") => "auto",
         (policy, _) => policy,
     };
-    let local = s.service == "local";
+    let rog = !s.simulated && safety::rog_graphics(cap);
+    let local = s.service == "local" && !rog;
     let policy_reason = find("gpu_policy")
         .map(|c| c.condition.as_str())
         .unwrap_or_default();
@@ -307,6 +308,11 @@ fn graphics(s: &Snapshot, previous: ModelRc<Choice>) -> GraphicsState {
         ""
     };
     GraphicsState {
+        authorize: rog
+            && can_elevate
+            && !reboot
+            && (pending.is_some()
+                || matches!(cap.status, Status::ReadOnly | Status::PermissionDenied)),
         thinkpad,
         offers_discrete: choices.iter().any(|c| c.label == "discrete"),
         current: if matches!(current, "" | "auto") {
@@ -1342,7 +1348,7 @@ pub fn render_flyout(ui: &Flyout, s: &Snapshot) {
         .find_map(|b| b.percent.filter(|n| (0.0..=100.0).contains(n)))
         .map(|n| format!("{n:.0}%").into())
         .unwrap_or_default();
-    let graphics = graphics(s, previous.graphics.choices);
+    let graphics = graphics(s, previous.graphics.choices, ui.get_can_elevate_graphics());
     let shortcuts = quick_shortcuts(s, previous.shortcuts);
     let usage = if mode.name.is_empty() && graphics.status.is_empty() && shortcuts.row_count() == 0
     {
@@ -1365,7 +1371,7 @@ pub fn render_flyout(ui: &Flyout, s: &Snapshot) {
     ui.set_local(local);
     ui.set_simulated(s.simulated);
     ui.set_degraded(s.service == "degraded");
-    ui.set_can_inspect(!local && !s.gpu.is_empty());
+    ui.set_can_inspect(!s.gpu.is_empty() && (!local || safety::desktop_rog(s)));
 }
 
 pub fn render_tray(tray: &Tray, s: &Snapshot) {

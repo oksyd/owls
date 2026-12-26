@@ -49,6 +49,15 @@ fn note(log: &mut VecDeque<String>, message: &str) {
 }
 
 impl Engine {
+    #[cfg(any(windows, test))]
+    pub(super) fn desktop_graphics(provider: Box<dyn Provider>, path: &std::path::Path) -> Self {
+        // Share the MUX restart record, but never load or run machine policies
+        // or unrelated pending firmware and battery operations in the tray.
+        let mut engine = Self::new(provider, None, Ok(Config::default()));
+        engine.graphics = graphics::Graphics::new(Some(path));
+        engine
+    }
+
     pub fn new(provider: Box<dyn Provider>, path: Option<PathBuf>, loaded: Result<Config>) -> Self {
         let (config, config_error) = match loaded {
             Ok(c) => (c, None),

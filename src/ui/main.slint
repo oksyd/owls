@@ -55,6 +55,7 @@ export component Flyout inherits Window {
     in property <QuickState> data;
     in property <bool> connecting;
     in property <bool> can-inspect;
+    in property <bool> can-elevate-graphics;
     in property <bool> start-minimized;
     in-out property <bool> expanded;
     in-out property <bool> pinned;
@@ -124,6 +125,7 @@ export component Flyout inherits Window {
     callback navigate(string);
     callback configure(string, string);
     callback rescan();
+    callback authorize-graphics();
     callback submit(string);
     callback answer(bool);
     callback finish-edit(string);
@@ -317,7 +319,7 @@ export component Flyout inherits Window {
                                 clicked => { root.rescan(); }
                             }
                         }
-                        if root.online && root.page == "all" && root.local: Caption {
+                        if root.online && root.page == "all" && root.local && root.data.graphics.choices.length == 0 && !root.data.graphics.authorize: Caption {
                             text: @tr("Monitoring locally. Start the Owls service to enable hardware controls.");
                             wrap: word-wrap;
                         }
@@ -341,6 +343,15 @@ export component Flyout inherits Window {
                             data: root.data.graphics;
                             busy: root.busy;
                             submit(token) => { root.submit(token); }
+                        }
+                        if root.online && root.page == "gpu" && root.data.graphics.authorize: Button {
+                            accessible-id: "authorize-graphics";
+                            label: @tr("Reopen Owls as administrator");
+                            horizontal-stretch: 1;
+                            height: 38px;
+                            solid: true;
+                            enabled: !root.busy;
+                            clicked => { root.authorize-graphics(); }
                         }
                         if root.online && (root.page == "performance" || root.page == "gpu") && root.instruments.length > 0: VerticalLayout {
                             spacing: 10px;

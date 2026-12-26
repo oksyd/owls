@@ -28,7 +28,7 @@ fn keyboard(model: &str, board: &str) -> bool {
     !["zephyrus", "flow", "strix", "scar", "ally", "proart"]
         .iter()
         .any(|s| model.contains(s))
-        && !["GA403U", "GU605M", "RC71L"]
+        && !["GA403U", "GU603", "GU604", "GU605M", "RC71L"]
             .iter()
             .any(|s| board.contains(s))
 }
@@ -241,6 +241,7 @@ mod tests {
         assert!(!keyboard("ROG Strix SCAR", "G123"));
         assert!(!keyboard("ROG Zephyrus", "GA402"));
         assert!(!keyboard("ROG", "GU605M"));
+        assert!(!keyboard("GU604VI", "GU604VI"));
     }
     #[test]
     fn system_switches_are_reversible_boolean_capabilities_without_panel_dependency() {

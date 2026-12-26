@@ -239,7 +239,11 @@ export component GraphicsModes inherits VerticalLayout {
         color: Theme.warning;
         wrap: word-wrap;
     }
-    if root.data.status != "available": Caption {
+    if root.data.authorize && root.data.pending == "": Caption {
+        text: @tr("After granting access, choose a mode and confirm the switch.");
+        wrap: word-wrap;
+    }
+    if root.data.status != "available" && (!root.data.authorize || root.data.pending != ""): Caption {
         text: Words.title(root.data.status);
         color: Theme.status-ink(root.data.status);
     }
@@ -256,7 +260,7 @@ export component GraphicsModes inherits VerticalLayout {
         wrap: word-wrap;
         color: root.data.pending != "" ? Theme.warning : Theme.subtle;
     }
-    if root.data.condition != "": Caption {
+    if root.data.condition != "" && !(root.data.authorize && root.data.status == "permission_denied"): Caption {
         text: Words.title(root.data.condition);
         color: Theme.warning;
         wrap: word-wrap;

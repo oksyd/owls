@@ -1,6 +1,7 @@
 name: Owls
 "on":
   push:
+    branches: ['**']
   pull_request:
 
 permissions:

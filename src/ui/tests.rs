@@ -145,6 +145,89 @@ fn check_graphics(ui: &Flyout, app: &App, mut state: Snapshot, history: &History
     assert_eq!(ui.get_data().graphics.status, "unverified");
     assert_eq!(ui.get_data().graphics.hint, "gpu_verify");
     assert_eq!(ui.get_data().graphics.choices.row_count(), 0);
+    check_local_rog(ui, app, state, history);
+}
+
+fn check_local_rog(ui: &Flyout, app: &App, mut state: Snapshot, history: &History) {
+    use crate::core::Status;
+
+    fixture::local_rog(&mut state);
+    ui.set_can_elevate_graphics(true);
+    view::render(ui, &state, "gpu", history, 1);
+    assert!(ui.get_data().graphics.authorize);
+    assert_eq!(ui.get_data().graphics.choices.row_count(), 0);
+    state.capabilities[0].status = Status::PermissionDenied;
+    view::render(ui, &state, "gpu", history, 1);
+    assert!(ui.get_data().graphics.authorize);
+    ui.set_can_elevate_graphics(false);
+    state.capabilities[0].status = Status::Available;
+    state.capabilities[0].writable = true;
+    view::render(ui, &state, "gpu", history, 1);
+    let panel = ui.get_data().graphics;
+    assert!(ui.get_local() && ui.get_can_inspect() && !panel.authorize);
+    assert_eq!(panel.current, "hybrid");
+    assert!(
+        panel
+            .choices
+            .iter()
+            .map(|c| c.label)
+            .eq(["eco", "hybrid", "discrete", "auto"])
+    );
+
+    // Keep both the preview and confirmation in the UI queue, away from hardware.
+    app.snapshot.replace(Some(state.clone()));
+    app.active.set(true);
+    ui.invoke_submit(panel.choices.row_data(0).unwrap().token);
+    let request = app.queued.take().unwrap();
+    assert!(request.dry_run && !request.confirmed && session_change(&state, &request.action));
+    let mut reply = Response::new(0, "Preview");
+    reply.snapshot = Some(state.clone());
+    reply.data = json!([{
+        "kind":"gpu_switch","device":"system","previous":"hybrid","desired":"eco",
+        "target":"eco","policy":"manual","status":"preview","reboot":false
+    }]);
+    app.receive(request.clone(), reply.clone());
+    assert!(ui.get_gpu_warning() && ui.get_confirmable());
+    ui.invoke_answer(true);
+    let confirm = app.queued.take().unwrap();
+    assert!(confirm.confirmed && !confirm.dry_run);
+    assert_eq!(confirm.action, request.action);
+    assert_eq!(confirm.expected_revision, Some(state.revision));
+    app.active.set(false);
+    ui.set_busy(false);
+
+    reply.data[0]["target"] = json!("discrete");
+    app.receive(request.clone(), reply.clone());
+    assert!(!ui.get_confirmable() && app.pending.borrow().is_none());
+    ui.invoke_answer(false);
+    reply.data[0]["target"] = json!("eco");
+    state.simulated = true;
+    reply.snapshot = Some(state.clone());
+    assert!(!session_change(&state, &request.action));
+    assert!(!safety::valid_gpu_preview(&request, &reply));
+    view::render(ui, &state, "gpu", history, 1);
+    assert_eq!(ui.get_data().graphics.choices.row_count(), 0);
+
+    state.simulated = false;
+    state.gpu.clear();
+    let cap = &mut state.capabilities[0];
+    cap.status = Status::DriverMissing;
+    cap.condition = "Check the ASUS System Control Interface driver".into();
+    cap.current = json!(null);
+    cap.choices.clear();
+    cap.readable = false;
+    cap.verified = false;
+    cap.writable = false;
+    view::render(ui, &state, "gpu", history, 1);
+    let panel = ui.get_data().graphics;
+    assert_eq!(ui.get_page(), "gpu");
+    assert_eq!(panel.status, "driver_missing");
+    assert_eq!(panel.condition, state.capabilities[0].condition.as_str());
+    assert_eq!(panel.current, "unknown");
+    assert_eq!(panel.choices.row_count(), 0);
+    assert!(!panel.authorize && !ui.get_can_inspect());
+    assert!(!session_change(&state, &request.action));
+    app.snapshot.take();
 }
 
 #[test]
@@ -416,7 +499,7 @@ fn renders_and_navigates_one_localized_tray_panel() {
     assert!(ui.get_online() && ui.get_local());
     assert_eq!(
         ui.global::<Words>().invoke_title("local".into()),
-        "本地只读"
+        "本地模式"
     );
     assert!(ui.get_rows().iter().all(|r| r.choices.row_count() == 0));
     assert!(

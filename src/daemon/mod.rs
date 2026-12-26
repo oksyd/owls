@@ -152,6 +152,48 @@ async fn signal() -> Result<(), Error> {
     Ok(())
 }
 
+/// Run only ROG graphics operations in the physical Windows desktop. Session 0
+/// cannot inspect the active panel. Never expose this worker through IPC.
+#[cfg(windows)]
+pub(crate) fn desktop_graphics(request: Request) -> crate::core::Response {
+    use crate::core::Response;
+    use crate::hal::win32;
+    use std::sync::Mutex;
+
+    if crate::ipc::session()
+        || !win32::graphics::local_console()
+        || !win32::elevated().unwrap_or(false)
+        || !(matches!(
+            request.action,
+            Action::Status | Action::Probe | Action::GpuProcesses
+        ) || matches!(&request.action, Action::Set { change } if change.kind == "gpu_switch"))
+    {
+        return Response::new(4, "ASUS System Control Interface access denied");
+    }
+    static ENGINE: Mutex<Option<engine::Engine>> = Mutex::new(None);
+    let Some(_guard) = win32::graphics::DisplayGuard::acquire() else {
+        return Response::new(6, "Another display operation is in progress");
+    };
+    let Ok(mut slot) = ENGINE.try_lock() else {
+        return Response::new(8, "Local reader unavailable");
+    };
+    if slot.is_none() {
+        let provider = crate::providers::generic::DesktopGraphics::default();
+        let Ok(worker) = worker::Worker::start(Box::new(provider)) else {
+            return Response::new(8, "Could not start local reader");
+        };
+        *slot = Some(engine::Engine::desktop_graphics(
+            Box::new(worker),
+            &config::system_path(),
+        ));
+    }
+    let engine = slot.as_mut().unwrap();
+    if matches!(request.action, Action::Status) {
+        engine.tick();
+    }
+    engine.handle(request)
+}
+
 /// Retain CPU counters and rolling statistics between polls in this process.
 /// The embedded reader has no policy loop, config file or write entry point.
 pub(crate) fn local_status(probe: bool) -> crate::core::Response {

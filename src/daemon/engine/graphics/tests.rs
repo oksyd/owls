@@ -14,6 +14,7 @@ struct Device {
     ignore_write: bool,
     writes: usize,
     thinkpad: bool,
+    sci: bool,
 }
 
 #[derive(Clone)]
@@ -28,6 +29,7 @@ impl Fixture {
             ignore_write: false,
             writes: 0,
             thinkpad: false,
+            sci: false,
         })))
     }
     fn engine(&self, file: Option<&Path>) -> Engine {
@@ -57,12 +59,16 @@ impl Provider for Fixture {
                 device: "system".into(),
                 controller: if device.thinkpad {
                     "think-lmi"
+                } else if device.sci {
+                    "asus-sci"
                 } else {
                     "asus-armoury"
                 }
                 .into(),
                 source: if device.thinkpad {
                     "firmware-attributes"
+                } else if device.sci {
+                    "ATKACPI"
                 } else {
                     "asus-armoury"
                 }
@@ -149,6 +155,42 @@ fn current(engine: &mut Engine, kind: &str) -> Value {
         .find(|cap| cap.kind == kind)
         .map(|cap| cap.current)
         .unwrap_or_default()
+}
+
+#[test]
+fn desktop_graphics_checks_the_shared_mux_record_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let record = path.with_added_extension("gpu-pending.json");
+    let device = Fixture::new();
+    device.0.lock().unwrap().sci = true;
+    let desktop = || Engine::desktop_graphics(Box::new(device.clone()), &path);
+    let mut tray = desktop();
+    let mut cli = desktop();
+    let mut req = request("eco");
+    req.dry_run = true;
+    let preview = tray.handle(req.clone());
+    assert!(safety::valid_gpu_preview(&req, &preview));
+    assert_eq!(device.0.lock().unwrap().writes, 0);
+    assert!(!record.exists());
+    assert_eq!(change(&mut cli, "discrete").code, 7);
+    req.dry_run = false;
+    req.confirmed = true;
+    req.expected_revision = Some(preview.snapshot.unwrap().revision);
+    assert_eq!(tray.handle(req).code, 6);
+    assert_eq!(current(&mut tray, "gpu_pending"), "discrete");
+    assert_eq!(current(&mut desktop(), "gpu_switch"), "hybrid");
+    assert_eq!(device.0.lock().unwrap().writes, 1);
+    let old = fs::read_to_string(&record)
+        .unwrap()
+        .replace("test-boot", "past-boot");
+    fs::write(&record, old).unwrap();
+    assert_eq!(current(&mut desktop(), "gpu_switch"), "discrete");
+    assert!(!record.exists());
+    tray.handle(Request::new(Action::Probe));
+    assert_eq!(current(&mut tray, "gpu_pending"), Value::Null);
+    assert_eq!(current(&mut tray, "gpu_switch"), "discrete");
+    assert!(!path.exists());
 }
 
 #[test]

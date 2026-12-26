@@ -123,16 +123,20 @@ fn field(set: HDEVINFO, item: &SP_DEVINFO_DATA, key: DEVPROPKEY) -> Option<Strin
     text(&wide)
 }
 
+pub(crate) fn asus_sci(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name == "asus system control interface"
+        || name
+            .strip_prefix("asus system control interface v")
+            .is_some_and(|v| !v.is_empty() && v.bytes().all(|c| c.is_ascii_digit()))
+}
+
 // Vendor-documented System devices. A missing or localized label by
 // itself does not prove a missing driver.
 fn management_device(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    matches!(
-        name.as_str(),
-        "lenovo pm device" | "lenovo power and battery" | "asus system control interface"
-    ) || name
-        .strip_prefix("asus system control interface v")
-        .is_some_and(|v| !v.is_empty() && v.bytes().all(|c| c.is_ascii_digit()))
+    name.eq_ignore_ascii_case("Lenovo PM Device")
+        || name.eq_ignore_ascii_case("Lenovo Power and Battery")
+        || asus_sci(name)
 }
 
 fn scan(class: GUID) -> Vec<Device> {
@@ -206,6 +210,9 @@ mod tests {
 
     #[test]
     fn only_documented_management_device_names() {
+        assert!(asus_sci("ASUS System Control Interface"));
+        assert!(asus_sci("ASUS System Control Interface v3"));
+        assert!(!asus_sci("ASUS System Control Interface V3 extension"));
         assert!(management_device("ASUS System Control Interface V3"));
         assert!(management_device("Lenovo PM Device"));
         assert!(management_device("Lenovo Power and Battery"));

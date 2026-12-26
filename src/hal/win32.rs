@@ -31,6 +31,33 @@ pub mod thinkpad_light;
 mod wmi;
 pub use wmi::thermal_zones;
 
+pub fn elevated() -> std::io::Result<bool> {
+    use windows::{
+        Win32::{
+            Foundation::HANDLE,
+            Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
+            System::Threading::{GetCurrentProcess, OpenProcessToken},
+        },
+        core::Owned,
+    };
+
+    let mut token = HANDLE::default();
+    let mut elevation = TOKEN_ELEVATION::default();
+    // SAFETY: Owned closes the token. Both output buffers live through the calls.
+    unsafe {
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
+        let token = Owned::new(token);
+        GetTokenInformation(
+            *token,
+            TokenElevation,
+            Some((&raw mut elevation).cast()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut 0,
+        )?;
+    }
+    Ok(elevation.TokenIsElevated != 0)
+}
+
 // Windows battery unique IDs may contain a serial number. Never return the
 // underlying text, even when the OS cannot produce a fingerprint.
 fn fingerprint(value: &str) -> Option<String> {

@@ -50,6 +50,7 @@ export global Theme {
 export struct Choice { label: string, token: string, selected: bool, literal: bool }
 export struct GraphicsState {
     current: string, policy: string, pending: string, status: string,
+    authorize: bool,
     condition: string, hint: string, choices: [Choice], thinkpad: bool, offers-discrete: bool,
 }
 export struct Group { title: string, detail: string, actions: [Choice] }
@@ -203,7 +204,6 @@ export global Words {
         if (key == "Wait for the discrete GPU to enter runtime suspend") { return @tr("Wait for the discrete GPU to enter runtime suspend."); }
         if (key == "Check for a pending firmware restart or an external GPU.") { return @tr("Check for a pending firmware restart or an external GPU."); }
         if (key == "ROG notebook, graphics driver or firmware identity could not be verified.") { return @tr("ROG notebook, graphics driver or firmware identity could not be verified."); }
-        if (key == "GPU switching needs the local console. Run the authorized Owls daemon in the active desktop session") { return @tr("Run the authorized Owls daemon in the active local desktop session."); }
         if (key == "Settings changed after preview. Review the current values.") { return @tr("Settings changed after preview. Review the current values."); }
         if (key == "battery_charge_limit") { return @tr("Charge limit"); }
         if (key == "battery_charge_threshold") { return @tr("Charge thresholds"); }
@@ -237,7 +237,7 @@ export global Words {
         if (key == "history") { return @tr("History"); }
         if (key == "manual_override_until") { return @tr("Manual override until"); }
         if (key == "degraded") { return @tr("Degraded"); }
-        if (key == "local") { return @tr("Local · Read only"); }
+        if (key == "local") { return @tr("Local mode"); }
         if (key == "ready") { return @tr("Ready"); }
         if (key == "service") { return @tr("Background service"); }
         if (key == "system") { return @tr("System"); }

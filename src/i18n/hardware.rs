@@ -14,6 +14,21 @@ pub(super) fn translate(source: &str) -> Option<Cow<'_, str>> {
         "ASUS System Control Interface access denied" => {
             "没有权限访问 ASUS System Control Interface"
         }
+        "Check the ASUS System Control Interface driver" => {
+            "请在设备管理器中检查 ASUS System Control Interface 驱动是否已安装并正常运行。"
+        }
+        "ASUS System Control Interface unavailable" => {
+            "无法打开 ASUS System Control Interface，请检查华硕驱动。"
+        }
+        "ASUS firmware reports no GPU switching modes" => "华硕固件没有提供可切换的显卡模式。",
+        "Run Owls as administrator on the active Windows desktop" => {
+            "请在本机 Windows 桌面以管理员身份运行 Owls。"
+        }
+        "Owls could not reopen as administrator" => "未能以管理员身份重新打开 Owls。",
+        "Another display operation is in progress" => "正在调整显示设置，请稍后再试。",
+        "Select Optimized in the Owls tray to follow power changes" => {
+            "请在 Owls 托盘中选择自动模式，以便随供电状态切换显卡。"
+        }
         "ASUS control access denied" => "没有权限访问华硕控制项",
         "ASUS control changed since probe" => "华硕控制项在上次检测后发生了变化",
         "ASUS control readback failed" => "无法回读华硕控制项",
@@ -198,9 +213,6 @@ pub(super) fn translate(source: &str) -> Option<Cow<'_, str>> {
         "GPU inventory does not match Eco mode" => "检测到的显卡与 Eco 模式不符",
         "GPU mode or power source changed. Preview again" => "显卡模式或供电方式已变化，请重新预览",
         "GPU preflight expired before the change" => "执行变更前显卡预检结果已过期",
-        "GPU switching needs the local console. Run the authorized Owls daemon in the active desktop session" => {
-            "切换显卡需要使用本机控制台。请在当前本机桌面会话中运行已授权的 Owls 服务。"
-        }
         "GPU switching requires the active local desktop session" => {
             "请在当前本机桌面会话中切换显卡"
         }

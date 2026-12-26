@@ -190,7 +190,7 @@ pub(super) fn value(key: &str) -> &str {
         "mini_pc" => "迷你电脑",
         "workstation" => "工作站",
         "generic" => "通用设备",
-        "local" => "本地只读",
+        "local" => "本地模式",
         "ready" => "就绪",
         "degraded" => "部分功能受限",
         "valid" => "正常",
