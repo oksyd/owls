@@ -3,32 +3,25 @@ use super::{Section, model};
 
 pub fn sections(pages: &[&str]) -> Vec<Section> {
     let mut device = Vec::new();
-    let mut personal = Vec::new();
     let mut rules = Vec::new();
     let mut system = Vec::new();
     for &page in pages {
         match page {
-            // Monitoring is the shortcut in the device section's heading.
-            "monitoring" => device.insert(0, page.into()),
-            "performance" | "gpu" | "cooling" | "battery" => device.push(page.into()),
-            "light" | "input" | "display" | "share" => personal.push(page.into()),
+            "monitoring" => system.insert(0, page.into()),
+            "performance" | "gpu" | "cooling" | "battery" | "display" | "light" | "input"
+            | "firmware" => device.push(page.into()),
             "profiles" | "automation" | "alerts" => rules.push(page.into()),
             _ => system.push(page.into()),
         }
     }
-    [
-        ("device", device),
-        ("personal", personal),
-        ("rules", rules),
-        ("system", system),
-    ]
-    .into_iter()
-    .filter(|(_, items)| !items.is_empty())
-    .map(|(title, items)| Section {
-        title: title.into(),
-        items: model(items),
-    })
-    .collect()
+    [("device", device), ("rules", rules), ("system", system)]
+        .into_iter()
+        .filter(|(_, items)| !items.is_empty())
+        .map(|(title, items)| Section {
+            title: title.into(),
+            items: model(items),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -40,10 +33,9 @@ mod tests {
     fn directory_keeps_each_enabled_page_once_and_omits_empty_groups() {
         let pages = ["board", "cooling", "light", "monitoring", "settings"];
         let groups = sections(&pages);
-        assert_eq!(groups.len(), 3);
+        assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].title, "device");
-        assert_eq!(groups[1].title, "personal");
-        assert_eq!(groups[2].title, "system");
+        assert_eq!(groups[1].title, "system");
         let entries = groups
             .iter()
             .flat_map(|group| group.items.iter())
@@ -51,7 +43,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             entries,
-            ["monitoring", "cooling", "light", "board", "settings"]
+            ["cooling", "light", "monitoring", "board", "settings"]
         );
         assert!(sections(&[]).is_empty());
         let rules = sections(&["profiles", "automation", "alerts"]);

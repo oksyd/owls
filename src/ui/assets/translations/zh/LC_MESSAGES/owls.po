@@ -250,8 +250,8 @@ msgstr "降低一档"
 msgid "Increase by one step"
 msgstr "提高一档"
 
-msgid "Enter to preview"
-msgstr "回车键预览"
+msgid "Review"
+msgstr "预览"
 
 msgid "Built-in display"
 msgstr "内置显示器"
@@ -1207,14 +1207,11 @@ msgstr "更新失败，请重试。"
 msgid "iGPU"
 msgstr "集显"
 
-msgid "dGPU"
-msgstr "独显"
-
 msgid "Auto"
 msgstr "自动"
 
 msgid "Brightness"
-msgstr "内屏亮度"
+msgstr "屏幕亮度"
 
 msgid "Thresholds"
 msgstr "充电阈值"
@@ -1704,3 +1701,68 @@ msgstr "无回读"
 
 msgid "Revert"
 msgstr "还原"
+
+msgid "Launch at login"
+msgstr "登录时自动启动"
+
+msgid "About Owls"
+msgstr "关于 Owls"
+
+msgid "Cannot manage launch at login. Check your system startup settings."
+msgstr "无法管理登录自启。请检查系统启动项。"
+
+msgid "Cards are generated locally. Check visible hardware models and the BIOS version before sharing."
+msgstr "配置卡片在本地生成。分享前请核对卡片上的硬件型号和 BIOS 版本。"
+
+msgid "Undo brightness"
+msgstr "撤销亮度调节"
+
+msgid "Undo backlight"
+msgstr "撤销背光调节"
+
+msgid "Share"
+msgstr "分享"
+
+msgid "Profiles and rules"
+msgstr "方案与规则"
+
+msgid "Arrange the panel and tray menu together. Hidden controls stay in All tools."
+msgstr "面板和托盘菜单同步排序，隐藏项保留在“全部功能”。"
+
+msgid "Undo"
+msgstr "撤销"
+
+msgctxt "Tray"
+msgid "Manual"
+msgstr "手动控制"
+
+msgid "Resumes in {} min"
+msgstr "{} 分钟后恢复自动化"
+
+msgid "Resuming…"
+msgstr "正在恢复自动化…"
+
+msgid "Applied “{}”"
+msgstr "已应用「{}」"
+
+msgid "Manage"
+msgstr "管理"
+
+msgid "Resume now"
+msgstr "立即恢复"
+
+msgid "Switch graphics mode?"
+msgstr "切换显卡模式？"
+
+msgid "Takes effect after restart"
+msgstr "重启后生效"
+
+msgid "Confirm switch"
+msgstr "确认切换"
+
+msgid "Keep AC power connected and restart manually after confirming."
+msgstr "请保持电源连接，确认后请自行重启电脑。"
+
+msgctxt "Tray footer"
+msgid "Profiles"
+msgstr "方案"

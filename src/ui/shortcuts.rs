@@ -1,6 +1,6 @@
 //! Home preferences only store stable control identities. Never persist a
 //! hardware value, menu index, or serialized request as a shortcut.
-use super::{Flyout, HomeItem, Row, model, refresh};
+use super::{Capability, Flyout, HomeItem, model, refresh};
 use serde::{Deserialize, Serialize};
 use slint::{Model, ModelRc};
 use std::collections::HashMap;
@@ -22,14 +22,17 @@ impl From<&Shortcut> for HomeItem {
     }
 }
 
-fn item(kind: &str, device: &str, index: usize) -> HomeItem {
+fn channel(kind: &str) -> &str {
     // The same pack can switch between a single limit and a threshold pair.
-    let channel = match kind {
+    match kind {
         "battery_charge_threshold" | "battery_charge_limit" => "charge",
         _ => kind,
-    };
+    }
+}
+
+fn item(kind: &str, device: &str, index: usize) -> HomeItem {
     HomeItem {
-        key: format!("{channel}/{device}").into(),
+        key: format!("{}/{device}", channel(kind)).into(),
         kind: kind.into(),
         device: device.into(),
         index: index as i32,
@@ -37,28 +40,35 @@ fn item(kind: &str, device: &str, index: usize) -> HomeItem {
     }
 }
 
-pub(super) fn project(ui: &Flyout, mode: &Row, graphics: bool, rows: &ModelRc<Row>) -> bool {
+/// Resolve saved keys against the current inventory before building either
+/// surface. The panel may be hidden and still hold an older set of rows.
+pub(super) fn ordered(
+    order: &ModelRc<HomeItem>,
+    mode: bool,
+    graphics: bool,
+    channels: &[&Capability],
+) -> Vec<HomeItem> {
     let mut items = Vec::new();
-    if !mode.name.is_empty() {
+    if mode {
         items.push(item("performance_profile", "", 0));
     }
     if graphics {
         items.push(item("gpu_switch", "", 0));
     }
     let mut counts = HashMap::new();
-    for (index, row) in rows.iter().enumerate() {
-        let entry = item(&row.name, &row.detail, index);
-        *counts.entry(row.name).or_insert(0) += 1;
-        items.push(entry);
+    for (index, cap) in channels.iter().enumerate() {
+        *counts.entry(channel(&cap.kind)).or_insert(0) += 1;
+        items.push(item(&cap.kind, &cap.device, index));
     }
-    let preferences: HashMap<_, _> = ui
-        .get_home_order()
+    let preferences: HashMap<_, _> = order
         .iter()
         .enumerate()
         .map(|(position, p)| (p.key, (position, p.hidden)))
         .collect();
     for item in &mut items {
-        item.multiple = counts.get(&item.kind).is_some_and(|&count| count > 1);
+        item.multiple = counts
+            .get(channel(&item.kind))
+            .is_some_and(|&count| count > 1);
         item.hidden = preferences
             .get(&item.key)
             .is_some_and(|&(_, hidden)| hidden);
@@ -68,6 +78,10 @@ pub(super) fn project(ui: &Flyout, mode: &Row, graphics: bool, rows: &ModelRc<Ro
             .get(&item.key)
             .map_or(usize::MAX, |&(position, _)| position)
     });
+    items
+}
+
+pub(super) fn project(ui: &Flyout, items: Vec<HomeItem>) -> bool {
     let visible: Vec<_> = items.iter().filter(|i| !i.hidden).cloned().collect();
     let empty = visible.is_empty();
     ui.set_home_items(refresh(ui.get_home_items(), items));

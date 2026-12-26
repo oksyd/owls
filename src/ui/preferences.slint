@@ -1,0 +1,351 @@
+import { Action, Button, Caption, HomeItem, Label, SwatchColors, Theme, Words } from "components.slint";
+
+// Keep the miniature in sync with the panel's neutral track and selected mode.
+component Swatch inherits Rectangle {
+    in property <bool> dark;
+    private property <SwatchColors> colors: Theme.swatch(dark);
+    background: colors.surface;
+    VerticalLayout {
+        padding: 6px;
+        spacing: 4px;
+        HorizontalLayout {
+            height: 10px;
+            spacing: 4px;
+            cross-axis-alignment: center;
+            Image { width: 10px; source: @image-url("assets/branding/owls-compact.svg"); colorize: root.colors.brand; }
+            Rectangle { width: 16px; height: 3px; border-radius: 2px; background: root.colors.subtle; }
+            Rectangle { horizontal-stretch: 1; }
+            Rectangle { width: 4px; height: 4px; border-radius: 2px; background: root.colors.subtle; }
+        }
+        Rectangle {
+            border-radius: 4px;
+            background: root.colors.background;
+            HorizontalLayout {
+                padding: 2px;
+                spacing: 2px;
+                for i in 3: Rectangle {
+                    border-radius: 3px;
+                    background: i == 1 ? root.colors.active : transparent;
+                    Rectangle {
+                        width: 6px;
+                        height: 6px;
+                        border-radius: 3px;
+                        background: i == 1 ? root.colors.brand : root.colors.subtle;
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            height: 6px;
+            spacing: 10px;
+            for i in 2: Rectangle {
+                border-radius: 3px;
+                background: root.colors.background;
+            }
+        }
+    }
+}
+
+component ThemeOption inherits Button {
+    in property <string> mode;
+    hint: mode == "light" ? @tr("Light") : Words.title(mode);
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    segment: true;
+    marked: true;
+    height: 80px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    border-radius: 11px;
+    background: root.selected ? Theme.active : Theme.background;
+    border-color: self.focused ? Theme.focus : self.selected ? Theme.control : transparent;
+    sample := Rectangle {
+        y: 6px;
+        width: root.width - 12px;
+        height: 47px;
+        border-radius: 6px;
+        clip: true;
+        Swatch { dark: root.mode == "dark"; }
+        if root.mode == "system": Rectangle {
+            x: round(sample.width / 2px) * 1px;
+            width: sample.width - self.x;
+            clip: true;
+            Swatch { x: -parent.x; width: sample.width; dark: true; }
+        }
+    }
+    Label {
+        y: sample.y + sample.height;
+        height: root.height - self.y;
+        text: root.hint;
+        font-weight: root.selected ? 650 : 500;
+        horizontal-alignment: center;
+    }
+}
+
+export component Preference inherits Button {
+    segment: true;
+    height: 34px;
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    background: transparent;
+    border-color: self.focused ? Theme.focus : transparent;
+    HorizontalLayout {
+        padding-left: 2px;
+        padding-right: 2px;
+        spacing: 10px;
+        cross-axis-alignment: center;
+        Label { text: root.hint; font-weight: 550; wrap: word-wrap; }
+        Rectangle {
+            width: 39px;
+            height: 22px;
+            border-radius: 11px;
+            background: root.selected ? Theme.control : Theme.border;
+            Rectangle {
+                x: root.selected ? 20px : 3px;
+                width: 16px;
+                height: 16px;
+                border-radius: 8px;
+                background: root.selected ? Theme.surface : Theme.subtle;
+                animate x { duration: 120ms; easing: ease-in-out; }
+            }
+        }
+    }
+}
+
+component MoveControl inherits Action {
+    in property <bool> up;
+    width: 32px;
+    height: 32px;
+    opacity: self.enabled ? 1 : 0.3;
+    Tooltip { text: @markdown("\{root.hint}"); }
+    Path {
+        width: 16px;
+        height: 16px;
+        viewbox-width: 20;
+        viewbox-height: 20;
+        stroke: Theme.subtle;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        stroke-width: 2px;
+        commands: root.up ? "M4 13L10 7L16 13" : "M4 7L10 13L16 7";
+    }
+}
+
+export component ShortcutEditor inherits VerticalLayout {
+    in property <[HomeItem]> items;
+    in property <bool> modified;
+    callback edit(string, string);
+    spacing: 8px;
+    Caption {
+        text: @tr("Arrange the panel and tray menu together. Hidden controls stay in All tools.");
+        wrap: word-wrap;
+    }
+    for item[i] in root.items: VerticalLayout {
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 4px;
+            cross-axis-alignment: center;
+            toggle := Preference {
+                accessible-id: "shortcut-toggle-" + item.key;
+                hint: Words.title(item.kind) + (item.multiple || item.kind == "fan_curve" || item.kind == "pump_mode" ? " · " + Words.title(item.device) : "");
+                horizontal-stretch: 1;
+                selected: !item.hidden;
+                clicked => { root.edit(item.key, "toggle"); }
+            }
+            MoveControl {
+                accessible-id: "shortcut-up-" + item.key;
+                hint: @tr("Move up") + " · " + toggle.hint;
+                up: true;
+                enabled: i > 0;
+                clicked => { root.edit(item.key, "up"); }
+            }
+            MoveControl {
+                accessible-id: "shortcut-down-" + item.key;
+                hint: @tr("Move down") + " · " + toggle.hint;
+                enabled: i + 1 < root.items.length;
+                clicked => { root.edit(item.key, "down"); }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.border; }
+    }
+    Button {
+        height: 36px;
+        accessible-id: "shortcut-reset";
+        label: @tr("Restore default layout");
+        enabled: root.modified;
+        clicked => { root.edit("", "reset"); }
+    }
+}
+
+export component Settings inherits VerticalLayout {
+    in property <bool> shortcuts;
+    in property <bool> failed;
+    private property <bool> confirm-reset;
+    callback recover();
+    in property <string> update-badge;
+    callback navigate(string);
+    in property <string> theme;
+    in property <string> language;
+    in property <bool> tray;
+    in property <bool> close-to-tray;
+    in property <bool> launch-at-login;
+    in property <bool> login-available;
+    in property <string> version;
+    in property <bool> start-minimized;
+    callback save(string, string);
+    spacing: 8px;
+    if root.failed: VerticalLayout {
+        spacing: 6px;
+        Label { text: @tr("Could not load preferences"); color: Theme.error; font-weight: 600; }
+        Caption {
+            text: root.confirm-reset ? @tr("Back up the original file and reset preferences? Profiles and rules are kept.")
+                : @tr("Default preferences are in use. Repair the file or restore defaults.");
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            if root.confirm-reset: Button {
+                horizontal-stretch: 1;
+                label: @tr("Cancel");
+                clicked => { root.confirm-reset = false; }
+            }
+            Button {
+                accessible-id: "settings-recover";
+                height: 37px;
+                horizontal-stretch: 1;
+                label: root.confirm-reset ? @tr("Back up and reset") : @tr("Restore preferences");
+                clicked => {
+                    if root.confirm-reset { root.recover(); root.confirm-reset = false; }
+                    else { root.confirm-reset = true; }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        if root.shortcuts: Button {
+            accessible-id: "settings-shortcuts";
+            height: 38px;
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            symbol: @image-url("assets/icons/layout-dashboard.svg");
+            label: Words.title("shortcuts");
+            clicked => { root.navigate("shortcuts"); }
+        }
+        Button {
+            accessible-id: "settings-updates";
+            height: 38px;
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            symbol: @image-url("assets/icons/refresh-cw.svg");
+            label: Words.title("updates");
+            hint: self.label + (root.update-badge == "" ? "" : " · " + root.update-badge);
+            Tooltip { text: @markdown("\{parent.hint}"); }
+            selected: root.update-badge != "";
+            clicked => { root.navigate("updates"); }
+        }
+    }
+    Label { text: @tr("Appearance"); font-size: 14px; font-weight: 600; }
+    HorizontalLayout {
+        spacing: 8px;
+        for name in ["system", "light", "dark"]: ThemeOption {
+            mode: name;
+            selected: root.theme == name;
+            clicked => { root.save("theme", name); }
+        }
+    }
+    Label { text: @tr("Language"); font-size: 14px; font-weight: 600; }
+    Rectangle {
+        height: 38px;
+        border-radius: 10px;
+        background: Theme.background;
+        HorizontalLayout {
+            padding: 3px;
+            spacing: 2px;
+            for name in ["system", "en", "zh"]: Button {
+                accessible-id: "language-" + name;
+                segment: true;
+                preferred-width: 0px;
+                horizontal-stretch: 1;
+                height: 32px;
+                label: name == "system" ? @tr("System") : name == "zh" ? "简体中文" : "English";
+                accessible-role: radio-button;
+                accessible-checkable: true;
+                accessible-checked: self.selected;
+                selected: root.language == name;
+                clicked => { root.save("language", name); }
+            }
+        }
+    }
+    Rectangle { height: 1px; background: Theme.border; }
+    VerticalLayout {
+        spacing: 2px;
+        if root.login-available: Preference {
+            accessible-id: "launch-at-login";
+            hint: @tr("Launch at login");
+            selected: root.launch-at-login;
+            clicked => { root.save("launch_at_login", root.launch-at-login ? "false" : "true"); }
+        }
+        if !root.login-available: Caption { text: Words.title("login_error"); wrap: word-wrap; }
+        if root.tray: Preference {
+            accessible-id: "start-minimized";
+            hint: @tr("Start minimized");
+            selected: root.start-minimized;
+            clicked => { root.save("start_minimized", root.start-minimized ? "false" : "true"); }
+        }
+        if root.tray: Preference {
+            accessible-id: "close-to-tray";
+            hint: @tr("Close to system tray");
+            selected: root.close-to-tray;
+            clicked => { root.save("close_to_tray", root.close-to-tray ? "false" : "true"); }
+        }
+    }
+    Rectangle { height: 1px; background: Theme.border; }
+    Action {
+        height: 36px;
+        accessible-id: "settings-about";
+        hint: Words.title("about");
+        clicked => { root.navigate("about"); }
+        HorizontalLayout {
+            padding-left: 3px;
+            padding-right: 6px;
+            cross-axis-alignment: center;
+            spacing: 9px;
+            Image {
+                width: 20px;
+                height: 20px;
+                source: @image-url("assets/branding/owls-compact.svg");
+                colorize: Theme.brand;
+            }
+            Label { text: Words.title("about"); font-weight: 550; horizontal-stretch: 1; }
+            Caption { text: root.version; }
+            Caption { text: "›"; font-size: 18px; }
+        }
+    }
+}
+
+export component About inherits VerticalLayout {
+    in property <string> version;
+    spacing: 14px;
+    padding-top: 12px;
+    HorizontalLayout {
+        spacing: 14px;
+        cross-axis-alignment: center;
+        Image { source: @image-url("assets/branding/owls-crest.svg"); width: 52px; height: 52px; }
+        VerticalLayout {
+            spacing: 4px;
+            Label { text: "Owls"; font-size: 19px; font-weight: 700; }
+            Caption { text: root.version + "   ·   Apache-2.0"; }
+        }
+    }
+    Rectangle { height: 1px; background: Theme.border; }
+    Label { text: @tr("Local monitoring"); font-weight: 600; }
+    Caption { text: @tr("Charts keep up to one hour of readings in memory. The Owls service runs independently."); wrap: word-wrap; }
+    Label { text: Words.title("share"); font-weight: 600; }
+    Caption { text: @tr("Cards are generated locally. Check visible hardware models and the BIOS version before sharing."); wrap: word-wrap; }
+    Rectangle { height: 1px; background: Theme.border; }
+    Caption { text: @tr("Built with Slint. Icons by Lucide."); wrap: word-wrap; }
+    Caption { text: "Noto Sans CJK SC   ·   SIL OFL 1.1"; }
+}

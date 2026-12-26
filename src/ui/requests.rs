@@ -118,6 +118,7 @@ impl App {
                 .unwrap_or_else(|_| Response::new(5, "IPC task stopped"));
             app.complete(epoch, request, response);
         }) {
+            self.quick_levels.clear(&ui);
             self.flight.set(Flight::Idle);
             ui.set_busy(false);
             ui.set_error(e.to_string().into());

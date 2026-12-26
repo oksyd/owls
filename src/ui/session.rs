@@ -93,6 +93,7 @@ impl App {
             }
             Transition::Stable
         };
+        self.observe_levels(&ui, &request, &response, transition);
         // A read started on a different controller must not reopen an editor
         // or mint a fresh confirmation from its late reply.
         if transition != Transition::Stable && super::flyout::cancel_on_hide(&request)
@@ -111,7 +112,7 @@ impl App {
                     .observe(previous, &mut next, &request.action);
             }
             if let Some(tray) = self.tray.as_ref().and_then(slint::Weak::upgrade) {
-                view::quick::render_tray(&tray, &next);
+                view::quick::render_tray(&tray, &ui, &next);
             }
             if sample && ui.window().is_visible() && !ui.window().is_minimized() {
                 self.history.borrow_mut().push(&next);
@@ -138,7 +139,7 @@ impl App {
                 self.invalidate_review();
                 ui.set_message("".into());
                 ui.set_error("".into());
-            } else {
+            } else if ui.get_undo_change().kind.is_empty() {
                 self.notify_success(ui, &report.status);
             }
             ui.set_last_change(report);
@@ -173,6 +174,9 @@ impl App {
                             | Action::GpuProcesses
                     ))
         {
+            if self.continue_level(ui, request, response) {
+                return;
+            }
             let pending = review::show(ui, request, response);
             if let Some(confirm) = &pending {
                 ui.set_levels(super::tuning::preview(ui, confirm, response).unwrap_or_default());

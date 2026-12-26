@@ -1,0 +1,167 @@
+import { Theme, Action, LevelRail, Words, Row, Choice, Caption, Label, NumberLabel } from "components.slint";
+import { Mark } from "flyout.slint";
+
+export struct LevelChange { kind: string, previous: string, next: string, direct: bool }
+
+component KeyTip inherits HorizontalLayout {
+    in property <string> key;
+    in property <string> label;
+    spacing: 5px;
+    cross-axis-alignment: center;
+    Rectangle {
+        width: cap.preferred-width + 10px;
+        height: 21px;
+        background: Theme.surface;
+        border-radius: 5px;
+        border-width: 1px;
+        border-color: Theme.brand.with-alpha(0.3);
+        cap := Label { text: root.key; font-size: 11px; horizontal-alignment: center; }
+    }
+    Label { text: root.label; width: self.preferred-width; font-size: 12px; font-weight: 550; }
+}
+
+// Use the status space for transient feedback. The device and all controls
+// stay in place while the keyboard draft or a verified undo is visible.
+export component LevelFeedback inherits Rectangle {
+    in property <LevelChange> change;
+    in property <bool> draft;
+    in property <float> remaining;
+    callback undo();
+    background: Theme.dark ? #413728 : #F8EFDF;
+    border-radius: 9px;
+    accessible-role: groupbox;
+    accessible-id: draft ? "level-keyboard" : "level-applied";
+    accessible-label: Words.title(change.kind) + " " + change.previous + " → " + change.next;
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 8px;
+        spacing: 7px;
+        cross-axis-alignment: center;
+        Mark { kind: root.draft ? "display_brightness" : "check"; ink: Theme.brand; width: 17px; height: 17px; }
+        if !root.draft: Label {
+            text: root.change.kind == "display_brightness" ? @tr("Brightness") : @tr("Backlight");
+            font-weight: 550;
+            font-size: 12.5px;
+            max-width: 94px;
+        }
+        Caption { text: root.change.previous; width: self.preferred-width; }
+        Path {
+            width: 13px;
+            height: 12px;
+            viewbox-width: 13;
+            viewbox-height: 12;
+            stroke-width: 1.4px;
+            stroke: Theme.subtle;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+            commands: "M1 6H12M7.5 1.5L12 6L7.5 10.5";
+        }
+        Label { text: root.change.next; font-size: 12.5px; font-weight: 650; width: self.preferred-width; }
+        Rectangle { horizontal-stretch: 1; }
+        if root.draft: KeyTip { key: "Enter"; label: root.change.direct ? @tr("Apply") : @tr("Review"); }
+        if root.draft: KeyTip { key: "Esc"; label: @tr("Cancel"); }
+        if !root.draft: Rectangle { width: 1px; height: 16px; background: Theme.brand.with-alpha(0.3); }
+        if !root.draft: Action {
+            accessible-id: "undo-level";
+            width: 74px;
+            hint: root.change.kind == "display_brightness" ? @tr("Undo brightness") : @tr("Undo backlight");
+            Tooltip { text: @markdown("\{parent.hint}"); }
+            clicked => { root.undo(); }
+            HorizontalLayout {
+                spacing: 5px;
+                alignment: center;
+                cross-axis-alignment: center;
+                Path {
+                    width: 15px;
+                    height: 14px;
+                    viewbox-width: 15;
+                    viewbox-height: 14;
+                    commands: "M5 2L1 6L5 10M1 6H9Q14 6 14 12";
+                    stroke: Theme.brand;
+                    stroke-width: 1.6px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                }
+                Label { text: @tr("Undo"); color: Theme.brand; font-weight: 600; font-size: 12.5px; width: self.preferred-width; }
+                // Rust owns the deadline and expires the action even if frames stop.
+                Path {
+                    width: 14px;
+                    height: 14px;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    stroke-width: 1.9px;
+                    stroke: Theme.brand;
+                    stroke-line-cap: round;
+                    MoveTo { x: 8; y: 1.5; }
+                    ArcTo {
+                        x: 8 + 6.5 * sin(root.remaining * 359.9deg);
+                        y: 8 - 6.5 * cos(root.remaining * 359.9deg);
+                        radius-x: 6.5;
+                        radius-y: 6.5;
+                        large-arc: root.remaining > 0.5;
+                        sweep: true;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component Brightness inherits Rectangle {
+    in property <Row> channel;
+    in property <bool> busy;
+    callback submit(string);
+    in-out property <LevelChange> level-draft;
+    // Keyboard changes stay local until Enter. A release or Enter starts
+    // the same checked request and may require an additional review.
+    private property <float> current: channel.level;
+    private property <[Choice]> levels: channel.choices;
+    private property <int> draft: -1;
+    private property <float> position: draft < 0 ? current : draft;
+    changed current => { root.draft = -1; }
+    changed levels => { root.draft = -1; }
+    changed busy => { root.draft = -1; }
+    private property <bool> editing: draft >= 0 && draft < levels.length && !rail.dragging;
+    private property <string> proposed: editing ? channel.choices[draft].label : "";
+    changed proposed => {
+        if self.editing && self.proposed != self.channel.value {
+            self.level-draft = { kind: self.channel.name, previous: self.channel.value,
+                next: self.proposed, direct: self.channel.direct };
+        } else {
+            self.level-draft = {};
+        }
+    }
+    function review() {
+        if root.busy || root.draft < 0 || root.draft >= root.channel.choices.length { return; }
+        let choice = root.channel.choices[root.draft];
+        root.draft = -1;
+        if !choice.selected && choice.token != "" { root.submit(choice.token); }
+    }
+    border-radius: 8px;
+    border-width: 1.5px;
+    border-color: root.editing ? Theme.brand : transparent;
+    rail := LevelRail {
+        x: 0px;
+        width: parent.width - 46px;
+        fill: Theme.dark ? Theme.accent : Theme.brand;
+        accessible-id: "quick-brightness";
+        accessible-label: Words.title("display_brightness") + " " + readout.text;
+        count: root.channel.choices.length;
+        enabled: !root.busy && self.count > 1;
+        position: root.position;
+        cancelable: root.draft >= 0;
+        adjust(index) => { root.draft = index; }
+        released => { root.review(); }
+        accept-level => { root.review(); }
+        abandon => { root.draft = -1; }
+        leave => { root.draft = -1; }
+    }
+    readout := NumberLabel {
+        width: 39px;
+        x: parent.width - self.width - (root.editing ? 8px : 2px);
+        text: root.draft >= 0 && root.draft < root.levels.length ? root.levels[root.draft].label : root.channel.value;
+        color: Theme.text;
+        font-weight: 550;
+        horizontal-alignment: right;
+    }
+}

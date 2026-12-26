@@ -99,6 +99,34 @@ pub fn raw(v: &Value) -> String {
     }
 }
 
+/// Share eligibility between the keyboard hint and the gesture handler.
+/// The owner still verifies the requested change and any automation conflict.
+pub(super) fn reversible_level(state: &Snapshot, cap: &Capability) -> bool {
+    // Linux can restore an advertised percentage even when firmware steps
+    // preclude the bit-exact rollback required by a multi-setting batch.
+    let percent = cap.kind == "display_brightness" && cap.source == "backlight";
+    matches!(
+        cap.kind.as_str(),
+        "display_brightness" | "keyboard_backlight"
+    ) && !cap.device.is_empty()
+        && can_control(state, cap)
+        && cap.readable
+        && !cap.reboot
+        && !safety::asus_command(cap)
+        && (cap.restorable || percent)
+        && cap.condition.is_empty()
+        && cap.current.is_i64()
+        && safety::validate(
+            state,
+            &Change {
+                kind: cap.kind.clone(),
+                device: Some(cap.device.clone()),
+                value: cap.current.clone(),
+            },
+        )
+        .is_ok()
+}
+
 pub(super) fn control_text(kind: &str, value: &Value) -> String {
     match kind {
         "battery_charge_limit" | "display_brightness" if value.is_number() => format!("{value}%"),
@@ -856,17 +884,15 @@ fn channel_detail(ui: &Flyout, cap: &Capability, page: &str) -> String {
             _ => &cap.condition,
         };
         let context = title(hint);
-        let controller = if cap.kind == "firmware" && cap.device.len() > 23 {
-            ""
-        } else {
-            &cap.controller
+        // Keep device identity where it helps distinguish targets. Driver
+        // names and transport details belong to the technical list.
+        let device = match cap.device.as_str() {
+            "system" | "" => String::new(),
+            "internal" => title("internal"),
+            _ if cap.kind == "firmware" => String::new(),
+            _ => cap.device.clone(),
         };
-        let device = if cap.device == "internal" {
-            title("internal")
-        } else {
-            cap.device.clone()
-        };
-        [device.as_str(), controller, &context]
+        [device.as_str(), &context]
             .into_iter()
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
@@ -1091,7 +1117,7 @@ pub fn render(ui: &Flyout, s: &Snapshot, page: &str, history: &History, minutes:
     let page = if !ui.get_editor().is_empty()
         || (!ui.get_target().kind.is_empty() && page == capability_page(&ui.get_target().kind))
         || nav.contains(&page)
-        || matches!(page, "overview" | "all" | "shortcuts" | "updates")
+        || matches!(page, "overview" | "all" | "shortcuts" | "updates" | "about")
     {
         page
     } else {
@@ -1141,7 +1167,14 @@ pub fn render(ui: &Flyout, s: &Snapshot, page: &str, history: &History, minutes:
     let previous = ui.get_rows();
     let mut next = if matches!(
         page,
-        "overview" | "all" | "settings" | "updates" | "shortcuts" | "share" | "monitoring"
+        "overview"
+            | "all"
+            | "settings"
+            | "updates"
+            | "about"
+            | "shortcuts"
+            | "share"
+            | "monitoring"
     ) {
         Vec::new()
     } else {
@@ -1238,7 +1271,7 @@ fn quick_device(s: &Snapshot) -> SharedString {
     {
         return model.into();
     }
-    name.into()
+    name.replace('_', " ").into()
 }
 
 fn needs_editor(s: &Snapshot, cap: &Capability, presets: usize) -> bool {

@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { LevelPicker } from "editor.slint";
 import { ModeBar } from "flyout.slint";
-import { Action, HomeItem, Theme, SwatchColors, Words, Button, Panel, Label, NumberLabel, Caption, Row, Reading, Graph, CurvePoint } from "components.slint";
+import { Theme, Words, Button, Panel, Label, NumberLabel, Caption, Row, Reading, Graph, CurvePoint } from "components.slint";
 
 component Legend inherits VerticalLayout {
     in property <string> label;
@@ -372,313 +372,6 @@ export component EmptyActivity inherits VerticalLayout {
     }
 }
 
-// Keep the miniature in sync with the panel's neutral track and selected mode.
-component Swatch inherits Rectangle {
-    in property <bool> dark;
-    private property <SwatchColors> colors: Theme.swatch(dark);
-    background: colors.surface;
-    VerticalLayout {
-        padding: 6px;
-        spacing: 4px;
-        HorizontalLayout {
-            height: 10px;
-            spacing: 4px;
-            cross-axis-alignment: center;
-            Image { width: 10px; source: @image-url("assets/branding/owls-compact.svg"); colorize: root.colors.brand; }
-            Rectangle { width: 16px; height: 3px; border-radius: 2px; background: root.colors.subtle; }
-            Rectangle { horizontal-stretch: 1; }
-            Rectangle { width: 4px; height: 4px; border-radius: 2px; background: root.colors.subtle; }
-        }
-        Rectangle {
-            border-radius: 4px;
-            background: root.colors.background;
-            HorizontalLayout {
-                padding: 2px;
-                spacing: 2px;
-                for i in 3: Rectangle {
-                    border-radius: 3px;
-                    background: i == 1 ? root.colors.active : transparent;
-                    Rectangle {
-                        width: 6px;
-                        height: 6px;
-                        border-radius: 3px;
-                        background: i == 1 ? root.colors.brand : root.colors.subtle;
-                    }
-                }
-            }
-        }
-        HorizontalLayout {
-            height: 6px;
-            spacing: 10px;
-            for i in 2: Rectangle {
-                border-radius: 3px;
-                background: root.colors.background;
-            }
-        }
-    }
-}
-
-component ThemeOption inherits Button {
-    in property <string> mode;
-    hint: mode == "light" ? @tr("Light") : Words.title(mode);
-    accessible-role: radio-button;
-    accessible-checkable: true;
-    accessible-checked: root.selected;
-    segment: true;
-    marked: true;
-    height: 92px;
-    preferred-width: 0px;
-    horizontal-stretch: 1;
-    border-radius: 11px;
-    background: root.selected ? Theme.active : Theme.background;
-    border-color: self.focused ? Theme.focus : self.selected ? Theme.control : transparent;
-    sample := Rectangle {
-        y: 6px;
-        width: root.width - 12px;
-        height: 57px;
-        border-radius: 6px;
-        clip: true;
-        Swatch { dark: root.mode == "dark"; }
-        if root.mode == "system": Rectangle {
-            x: round(sample.width / 2px) * 1px;
-            width: sample.width - self.x;
-            clip: true;
-            Swatch { x: -parent.x; width: sample.width; dark: true; }
-        }
-    }
-    Label {
-        y: sample.y + sample.height;
-        height: root.height - self.y;
-        text: root.hint;
-        font-weight: root.selected ? 650 : 500;
-        horizontal-alignment: center;
-    }
-}
-
-export component Preference inherits Button {
-    segment: true;
-    height: 34px;
-    accessible-role: switch;
-    accessible-checkable: true;
-    accessible-checked: root.selected;
-    background: transparent;
-    border-color: self.focused ? Theme.focus : transparent;
-    HorizontalLayout {
-        padding-left: 2px;
-        padding-right: 2px;
-        spacing: 10px;
-        cross-axis-alignment: center;
-        Label { text: root.hint; font-weight: 550; wrap: word-wrap; }
-        Rectangle {
-            width: 39px;
-            height: 22px;
-            border-radius: 11px;
-            background: root.selected ? Theme.control : Theme.border;
-            Rectangle {
-                x: root.selected ? 20px : 3px;
-                width: 16px;
-                height: 16px;
-                border-radius: 8px;
-                background: root.selected ? Theme.surface : Theme.subtle;
-                animate x { duration: 120ms; easing: ease-in-out; }
-            }
-        }
-    }
-}
-
-component MoveControl inherits Action {
-    in property <bool> up;
-    width: 32px;
-    height: 32px;
-    opacity: self.enabled ? 1 : 0.3;
-    Tooltip { text: @markdown("\{root.hint}"); }
-    Path {
-        width: 16px;
-        height: 16px;
-        viewbox-width: 20;
-        viewbox-height: 20;
-        stroke: Theme.subtle;
-        stroke-line-cap: round;
-        stroke-line-join: round;
-        stroke-width: 2px;
-        commands: root.up ? "M4 13L10 7L16 13" : "M4 7L10 13L16 7";
-    }
-}
-
-export component ShortcutEditor inherits VerticalLayout {
-    in property <[HomeItem]> items;
-    in property <bool> modified;
-    callback edit(string, string);
-    spacing: 8px;
-    Caption {
-        text: @tr("Choose what appears on the tray panel. Hidden controls stay in All tools.");
-        wrap: word-wrap;
-    }
-    for item[i] in root.items: VerticalLayout {
-        spacing: 4px;
-        HorizontalLayout {
-            spacing: 4px;
-            cross-axis-alignment: center;
-            toggle := Preference {
-                accessible-id: "shortcut-toggle-" + item.key;
-                hint: Words.title(item.kind) + (item.multiple || item.kind == "fan_curve" || item.kind == "pump_mode" ? " · " + Words.title(item.device) : "");
-                horizontal-stretch: 1;
-                selected: !item.hidden;
-                clicked => { root.edit(item.key, "toggle"); }
-            }
-            MoveControl {
-                accessible-id: "shortcut-up-" + item.key;
-                hint: @tr("Move up") + " · " + toggle.hint;
-                up: true;
-                enabled: i > 0;
-                clicked => { root.edit(item.key, "up"); }
-            }
-            MoveControl {
-                accessible-id: "shortcut-down-" + item.key;
-                hint: @tr("Move down") + " · " + toggle.hint;
-                enabled: i + 1 < root.items.length;
-                clicked => { root.edit(item.key, "down"); }
-            }
-        }
-        Rectangle { height: 1px; background: Theme.border; }
-    }
-    Button {
-        height: 36px;
-        accessible-id: "shortcut-reset";
-        label: @tr("Restore default layout");
-        enabled: root.modified;
-        clicked => { root.edit("", "reset"); }
-    }
-}
-
-export component Settings inherits VerticalLayout {
-    in property <bool> shortcuts;
-    in property <bool> failed;
-    private property <bool> confirm-reset;
-    callback recover();
-    in property <string> update-badge;
-    callback navigate(string);
-    in property <string> theme;
-    in property <string> language;
-    in property <bool> tray;
-    in property <bool> close-to-tray;
-    in property <bool> start-minimized;
-    callback save(string, string);
-    spacing: 12px;
-    if root.failed: VerticalLayout {
-        spacing: 6px;
-        Label { text: @tr("Could not load preferences"); color: Theme.error; font-weight: 600; }
-        Caption {
-            text: root.confirm-reset ? @tr("Back up the original file and reset preferences? Profiles and rules are kept.")
-                : @tr("Default preferences are in use. Repair the file or restore defaults.");
-            wrap: word-wrap;
-        }
-        HorizontalLayout {
-            spacing: 6px;
-            if root.confirm-reset: Button {
-                horizontal-stretch: 1;
-                label: @tr("Cancel");
-                clicked => { root.confirm-reset = false; }
-            }
-            Button {
-                accessible-id: "settings-recover";
-                height: 37px;
-                horizontal-stretch: 1;
-                label: root.confirm-reset ? @tr("Back up and reset") : @tr("Restore preferences");
-                clicked => {
-                    if root.confirm-reset { root.recover(); root.confirm-reset = false; }
-                    else { root.confirm-reset = true; }
-                }
-            }
-        }
-    }
-    HorizontalLayout {
-        spacing: 8px;
-        if root.shortcuts: Button {
-            accessible-id: "settings-shortcuts";
-            height: 38px;
-            preferred-width: 0px;
-            horizontal-stretch: 1;
-            symbol: @image-url("assets/icons/layout-dashboard.svg");
-            label: Words.title("shortcuts");
-            clicked => { root.navigate("shortcuts"); }
-        }
-        Button {
-            accessible-id: "settings-updates";
-            height: 38px;
-            preferred-width: 0px;
-            horizontal-stretch: 1;
-            symbol: @image-url("assets/icons/refresh-cw.svg");
-            label: Words.title("updates");
-            hint: self.label + (root.update-badge == "" ? "" : " · " + root.update-badge);
-            Tooltip { text: @markdown("\{parent.hint}"); }
-            selected: root.update-badge != "";
-            clicked => { root.navigate("updates"); }
-        }
-    }
-    Label { text: @tr("Appearance"); font-size: 14px; font-weight: 600; }
-    HorizontalLayout {
-        spacing: 8px;
-        for name in ["system", "light", "dark"]: ThemeOption {
-            mode: name;
-            selected: root.theme == name;
-            clicked => { root.save("theme", name); }
-        }
-    }
-    Label { text: @tr("Language"); font-size: 14px; font-weight: 600; }
-    Rectangle {
-        height: 38px;
-        border-radius: 10px;
-        background: Theme.background;
-        HorizontalLayout {
-            padding: 3px;
-            spacing: 2px;
-            for name in ["system", "en", "zh"]: Button {
-                accessible-id: "language-" + name;
-                segment: true;
-                preferred-width: 0px;
-                horizontal-stretch: 1;
-                height: 32px;
-                label: name == "system" ? @tr("System") : name == "zh" ? "简体中文" : "English";
-                accessible-role: radio-button;
-                accessible-checkable: true;
-                accessible-checked: self.selected;
-                selected: root.language == name;
-                clicked => { root.save("language", name); }
-            }
-        }
-    }
-    if root.tray: VerticalLayout {
-        spacing: 4px;
-        Preference {
-            hint: @tr("Start minimized");
-            selected: root.start-minimized;
-            clicked => { root.save("start_minimized", root.start-minimized ? "false" : "true"); }
-        }
-        Preference {
-            hint: @tr("Close to system tray");
-            selected: root.close-to-tray;
-            clicked => { root.save("close_to_tray", root.close-to-tray ? "false" : "true"); }
-        }
-    }
-    Rectangle { height: 1px; background: Theme.border; }
-    HorizontalLayout {
-        spacing: 12px;
-        Image {
-            width: 28px;
-            height: 28px;
-            source: @image-url("assets/branding/owls-compact.svg");
-            colorize: Theme.brand;
-        }
-        VerticalLayout {
-            spacing: 4px;
-            Label { text: @tr("Local monitoring"); font-weight: 600; }
-            Caption { text: @tr("Charts keep up to one hour of readings in memory. The Owls service runs independently."); wrap: word-wrap; }
-            Caption { text: @tr("Built with Slint. Icons by Lucide."); wrap: word-wrap; }
-        }
-    }
-}
-
 component CurvePlot inherits Rectangle {
     in property <string> curve;
     in property <[CurvePoint]> points;
@@ -742,8 +435,61 @@ export struct LevelReview {
     title: string, previous: string, labels: [string], checked: int, selection: int,
 }
 
+export struct GraphicsReview {
+    previous: string, target: string, reboot: bool,
+}
+
+component GraphicsRoute inherits Rectangle {
+    in property <GraphicsReview> route;
+    private property <bool> stacked: route.reboot && modes.preferred-width + restart.preferred-width + 36px > self.width;
+    height: stacked ? 62px : 43px;
+    background: Theme.background;
+    border-radius: 8px;
+    pure function mode(key: string) -> string {
+        return key == "eco" ? @tr("iGPU") : Words.title(key);
+    }
+    modes := HorizontalLayout {
+        x: 12px;
+        width: self.preferred-width;
+        height: root.stacked ? 35px : root.height;
+        y: 0px;
+        spacing: 10px;
+        cross-axis-alignment: center;
+        Label { text: root.mode(root.route.previous); color: Theme.subtle; }
+        Path {
+            width: 16px;
+            height: 16px;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            stroke: Theme.subtle;
+            stroke-width: 1.8px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+            commands: "M4 12H20M14 6L20 12L14 18";
+        }
+        Label { text: root.mode(root.route.target); font-weight: 650; }
+    }
+    restart := HorizontalLayout {
+        visible: root.route.reboot;
+        x: root.stacked ? 12px : root.width - self.width - 12px;
+        y: root.stacked ? 31px : 0px;
+        width: self.preferred-width;
+        height: root.stacked ? 25px : root.height;
+        spacing: 6px;
+        cross-axis-alignment: center;
+        Image {
+            source: @image-url("assets/icons/refresh-cw.svg");
+            width: 14px;
+            height: 14px;
+            colorize: Theme.brand;
+        }
+        Caption { text: @tr("Takes effect after restart"); font-weight: 550; color: Theme.brand; }
+    }
+}
+
 export component Preview inherits Rectangle {
     in property <LevelReview> levels;
+    in property <GraphicsReview> graphics;
     callback tune(int, bool);
     private property <bool> tuning: levels.labels.length > 1;
     private property <bool> actionable: confirmable || tuning;
@@ -755,6 +501,7 @@ export component Preview inherits Rectangle {
     in property <bool> can-edit;
     in property <bool> risky;
     in property <bool> gpu-warning;
+    out property <bool> route: confirmable && gpu-warning && graphics.target != "";
     in property <bool> busy;
     in property <string> note;
     in property <color> note-ink;
@@ -784,10 +531,18 @@ export component Preview inherits Rectangle {
         padding: 18px;
         spacing: 12px;
         HorizontalLayout {
-            spacing: 6px;
+            spacing: root.route ? 10px : 6px;
             cross-axis-alignment: center;
+            if root.route: Image {
+                source: Words.icon("gpu");
+                width: 22px;
+                height: 22px;
+                colorize: Theme.brand;
+            }
             Label {
-                text: root.tuning ? root.levels.title : root.quitting ? @tr("Quit Owls?") : root.confirmable ? @tr("Review changes") : root.curve != "" ? @tr("Fan curve") : @tr("Details");
+                text: root.route ? @tr("Switch graphics mode?") : root.tuning ? root.levels.title
+                    : root.quitting ? @tr("Quit Owls?") : root.confirmable ? @tr("Review changes")
+                    : root.curve != "" ? @tr("Fan curve") : @tr("Details");
                 font-weight: 650;
                 font-size: 16px;
                 horizontal-stretch: 1;
@@ -800,7 +555,7 @@ export component Preview inherits Rectangle {
                 width: self.preferred-width;
             }
         }
-        Rectangle { height: 1px; background: Theme.border; }
+        if !root.route: Rectangle { height: 1px; background: Theme.border; }
         review := ScrollView {
             horizontal-scrollbar-policy: always-off;
             preferred-height: body.preferred-height;
@@ -808,13 +563,20 @@ export component Preview inherits Rectangle {
             content-height: body.preferred-height;
             body := VerticalLayout {
                 width: review.visible-width;
-                padding-right: 7px;
+                padding-right: root.route ? 0px : 7px;
                 spacing: 10px;
+                if root.route: GraphicsRoute { route: root.graphics; }
                 if root.risky || root.gpu-warning: Label {
                     text: root.gpu-warning ? Words.title("gpu_warning")
                         : @tr("This can interrupt the display or require a restart. Save your work first.");
-                    color: Theme.warning;
-                    font-weight: 600;
+                    color: root.route ? Theme.text : Theme.warning;
+                    font-weight: root.route ? 450 : 600;
+                    wrap: word-wrap;
+                    overflow: clip;
+                }
+                if root.route && root.graphics.reboot: Rectangle { height: 1px; background: Theme.border; }
+                if root.route && root.graphics.reboot: Caption {
+                    text: @tr("Keep AC power connected and restart manually after confirming.");
                     wrap: word-wrap;
                     overflow: clip;
                 }
@@ -834,7 +596,7 @@ export component Preview inherits Rectangle {
                     selection: root.levels.selection;
                     settle(index, ready) => { root.tune(index, ready); }
                 }
-                if !root.tuning: TextInput {
+                if !root.tuning && !root.route: TextInput {
                     read-only: true;
                     single-line: false;
                     color: Theme.text;
@@ -860,7 +622,8 @@ export component Preview inherits Rectangle {
             }
             accept-button := StepButton {
                 accessible-id: "review-confirm";
-                label: root.tuning ? (root.busy ? @tr("Waiting…") : Words.title("apply"))
+                label: root.route ? @tr("Confirm switch")
+                    : root.tuning ? (root.busy ? @tr("Waiting…") : Words.title("apply"))
                     : root.confirmation == "quit" ? @tr("Quit") : root.confirmation == "wait" ? @tr("Retry")
                     : root.confirmation == "save" ? @tr("Save")
                     : root.confirmation == "delete" ? @tr("Delete") : @tr("Confirm changes");
@@ -868,6 +631,7 @@ export component Preview inherits Rectangle {
                 max-width: root.actionable ? root.width : 0px;
                 enabled: root.confirmable && !root.busy;
                 solid: !root.quitting;
+                accent: root.route;
                 clicked => { root.accept(); }
             }
         }

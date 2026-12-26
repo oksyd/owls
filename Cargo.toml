@@ -2,7 +2,7 @@
 name = "owls"
 version = "0.1.6"
 edition = "2024"
-rust-version = "1.100.1"
+rust-version = "1.101.0"
 description = "System tray app and CLI for hardware control and monitoring on Windows and Linux, with ASUS ROG and Lenovo ThinkPad support"
 repository = "https://github.com/oksyd/owls"
 license = "Apache-2.0"
@@ -74,14 +74,14 @@ slint = { version = "1.19.1", default-features = false, optional = true, feature
 slint-snapshot = { version = "0.1.6", default-features = false, optional = true, features = ["system-fonts"] }
 sys-locale = { version = "0.3.2", default-features = false }
 tempfile = { version = "3.27.0", default-features = false }
-thiserror = { version = "2.0.21", default-features = false }
+thiserror = { version = "2.0.24", default-features = false }
 tiny-skia = { version = "0.12.0", default-features = false, optional = true, features = ["png-format"] }
-tokio = { version = "1.54.2", default-features = false, features = ["rt", "macros", "time", "sync", "signal", "process", "net", "io-util"] }
+tokio = { version = "1.55.0", default-features = false, features = ["rt", "macros", "time", "sync", "signal", "process", "net", "io-util"] }
 toml = { version = "1.2.3", default-features = false, features = ["serde", "parse", "display"] }
 tracing = { version = "0.1.45", default-features = false }
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt"] }
 url = { version = "2.5.9", default-features = false, optional = true, features = ["std"] }
-zip = { version = "9.9.0", default-features = false }
+zip = { version = "9.10.1", default-features = false }
 
 [build-dependencies]
 slint-build = { version = "1.19.1", default-features = false, optional = true, features = ["compat-1-18"] }
@@ -91,7 +91,7 @@ embed-resource = { version = "3.0.12", default-features = false, optional = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.13.2", default-features = false, optional = true }
-rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "process"] }
+rustix = { version = "1.1.7", default-features = false, features = ["std", "fs", "process"] }
 sha2 = { version = "0.11.3", default-features = false }
 zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
 

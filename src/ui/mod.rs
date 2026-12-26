@@ -19,6 +19,7 @@ mod flyout;
 mod fonts;
 mod history;
 mod instance;
+mod levels;
 mod placement;
 mod profiles;
 mod receipt;
@@ -52,6 +53,7 @@ struct App {
     snapshot: RefCell<Option<Snapshot>>,
     history: RefCell<History>,
     minutes: Cell<u64>,
+    quick_levels: levels::Quick,
     pending: RefCell<Option<Request>>,
     editing: RefCell<Option<editor::Draft>>,
     queued: RefCell<Option<Request>>,
@@ -78,6 +80,7 @@ impl App {
             snapshot: RefCell::default(),
             history: RefCell::default(),
             minutes: Cell::new(1),
+            quick_levels: Default::default(),
             pending: RefCell::default(),
             unread_success: RefCell::default(),
             flight: Cell::default(),
@@ -122,7 +125,7 @@ impl App {
                 self.tray.as_ref().and_then(slint::Weak::upgrade),
                 self.snapshot.borrow().as_ref(),
             ) {
-                view::quick::render_tray(&tray, snapshot);
+                view::quick::render_tray(&tray, &ui, snapshot);
             }
         }
         Ok(())
@@ -178,8 +181,10 @@ impl App {
             ui.set_connecting(ui.get_connection_error().is_empty());
             ui.set_pages(Default::default());
             ui.set_sections(Default::default());
-            if !matches!(ui.get_page().as_str(), "settings" | "updates" | "shortcuts")
-                && !self.dialog()
+            if !matches!(
+                ui.get_page().as_str(),
+                "settings" | "updates" | "shortcuts" | "about"
+            ) && !self.dialog()
                 && !self.share.has_draft(&ui)
             {
                 ui.set_page("overview".into());
@@ -212,6 +217,9 @@ impl App {
             self.trail
                 .borrow_mut()
                 .push((ui.get_page(), ui.get_target(), ui.get_scroll_offset()));
+        }
+        if page == "settings" {
+            refresh_login(&ui);
         }
         ui.set_target(target);
         ui.set_returning(restore.is_some());
@@ -256,6 +264,12 @@ impl App {
             },
         );
     }
+}
+
+fn refresh_login(ui: &Flyout) {
+    let state = settings::login_enabled();
+    ui.set_login_available(state.is_ok());
+    ui.set_launch_at_login(state.unwrap_or(false));
 }
 
 fn refresh_change(action: &Action) -> bool {
@@ -365,6 +379,7 @@ fn start(
 
 fn bind(ui: &Flyout, tray: Option<&Tray>, app: &Rc<App>) -> Result<(), slint::PlatformError> {
     flyout::bind_panel(app, ui);
+    levels::bind(app, ui);
     service::bind(app, ui);
     updates::bind(app, ui);
     share::bind(app, ui);
@@ -415,6 +430,24 @@ fn bind(ui: &Flyout, tray: Option<&Tray>, app: &Rc<App>) -> Result<(), slint::Pl
             return;
         }
         let Some(ui) = a.ui.upgrade() else { return };
+        if key == "launch_at_login" {
+            if ui.get_page() != "settings" || !ui.get_login_available() || a.updater.replacing.get()
+            {
+                return;
+            }
+            let Ok(enabled) = input.parse::<bool>() else {
+                return;
+            };
+            let result = settings::set_login_enabled(enabled);
+            refresh_login(&ui);
+            if result.is_err() || !ui.get_login_available() || ui.get_launch_at_login() != enabled {
+                ui.set_error("login_error".into());
+            } else {
+                ui.set_error("".into());
+                a.notify_success(&ui, "OK");
+            }
+            return;
+        }
         if key == "http_proxy" && updates::validate_proxy(input.trim()).is_err() {
             ui.set_update_error("proxy".into());
             return;

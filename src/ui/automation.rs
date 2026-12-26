@@ -1,5 +1,6 @@
 //! Present the effective policy, including temporary overrides, in both menus.
-use super::{Action, Row, Snapshot, choice, model, row};
+use super::super::AutomationSummary;
+use super::{Action, Choice, Row, Snapshot, choice, model, row};
 use crate::core::{
     AutomationStatus,
     policy::{Rule, Trigger},
@@ -12,14 +13,69 @@ fn usable(status: &AutomationStatus) -> bool {
     })
 }
 
-pub(super) fn pause_action(status: &AutomationStatus) -> Option<&'static str> {
-    if !status.enabled {
-        None
-    } else if status.paused || status.override_until.is_some() {
-        usable(status).then_some("resume")
+fn state(a: &AutomationStatus) -> &'static str {
+    if !a.enabled {
+        "disabled"
+    } else if a.paused || a.config_error.is_some() {
+        "paused"
+    } else if a.override_until.is_some() {
+        "manual_override"
+    } else if !usable(a) {
+        "unavailable"
     } else {
-        Some("pause")
+        "enabled"
     }
+}
+
+fn command(name: &str) -> Choice {
+    choice(
+        name,
+        Action::Automation {
+            command: name.into(),
+        },
+        false,
+    )
+}
+
+pub(super) fn pause_action(a: &AutomationStatus) -> Option<Choice> {
+    if !a.enabled || a.config_error.is_some() {
+        None
+    } else if a.paused || a.override_until.is_some() {
+        usable(a).then(|| command("resume"))
+    } else {
+        Some(command("pause"))
+    }
+}
+
+pub(super) fn summary(s: &Snapshot) -> AutomationSummary {
+    let a = &s.automation;
+    if s.service == "local" || !a.enabled {
+        return AutomationSummary::default();
+    }
+    let status = state(a);
+    let mut bar = AutomationSummary {
+        status: status.into(),
+        ..Default::default()
+    };
+    if status == "enabled"
+        && let Some(rule) = &a.active_rule
+    {
+        bar.rule = rule.as_str().into();
+    }
+    if status == "manual_override"
+        && let Some(until) = a.override_until
+    {
+        // Both timestamps belong to the owner. The next status poll, not
+        // the UI clock, decides when rules start running again.
+        let minutes = until.saturating_sub(s.timestamp).div_ceil(60_000);
+        bar.minutes = i32::try_from(minutes).unwrap_or(i32::MAX);
+    }
+    if matches!(status, "manual_override" | "paused")
+        && let Some(action) = pause_action(a)
+    {
+        bar.resume = action.token;
+    }
+    bar
 }
 
 pub(crate) fn profile_name(name: &str, title: &impl Fn(&str) -> String) -> String {
@@ -68,17 +124,7 @@ pub(crate) fn describe(rule: &Rule, title: &impl Fn(&str) -> String) -> String {
 pub(super) fn rows(s: &Snapshot, title: &impl Fn(&str) -> String) -> Vec<Row> {
     let a = &s.automation;
     let editable = a.config_revision != 0 && a.config_error.is_none();
-    let status = if !a.enabled {
-        "disabled"
-    } else if a.paused {
-        "paused"
-    } else if a.override_until.is_some() {
-        "manual_override"
-    } else if !usable(a) {
-        "unavailable"
-    } else {
-        "enabled"
-    };
+    let status = state(a);
     let detail = if let Some(reason) = &a.config_error {
         title(reason)
     } else if a.config_revision == 0 {
@@ -104,15 +150,7 @@ pub(super) fn rows(s: &Snapshot, title: &impl Fn(&str) -> String) -> Vec<Row> {
     } else {
         None
     };
-    first.choices = model(toggle.into_iter().chain(pause_action(a)).map(|command| {
-        choice(
-            command,
-            Action::Automation {
-                command: command.to_owned(),
-            },
-            false,
-        )
-    }));
+    first.choices = model(toggle.into_iter().map(command).chain(pause_action(a)));
     let mut result = vec![first];
     let add = |previous: Option<String>, rule: Rule| {
         let key = if previous.is_some() {
@@ -192,4 +230,72 @@ pub(super) fn rows(s: &Snapshot, title: &impl Fn(&str) -> String) -> Vec<Row> {
     }
     result.extend(s.history.iter().rev().map(|h| row("history", "", h)));
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::RuleStatus;
+
+    fn active() -> Snapshot {
+        let rule = Rule {
+            name: "quiet".into(),
+            profile: "balanced".into(),
+            event: Trigger::AcConnected,
+            disabled: false,
+            threshold: None,
+            restore_threshold: None,
+            duration_ms: None,
+            cooldown_ms: None,
+        };
+        Snapshot {
+            service: "ready".into(),
+            timestamp: 100_000,
+            automation: AutomationStatus {
+                enabled: true,
+                active_rule: Some(rule.name.clone()),
+                automatic_profiles: vec![rule.profile.clone()],
+                rule_details: vec![RuleStatus { rule, error: None }],
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn home_only_reports_active_automation_from_the_service() {
+        let mut s = active();
+        let bar = summary(&s);
+        assert_eq!(bar.status, "enabled");
+        assert_eq!(bar.rule, "quiet");
+        assert!(bar.resume.is_empty());
+        s.automation.enabled = false;
+        assert_eq!(summary(&s), AutomationSummary::default());
+        s.automation.enabled = true;
+        s.service = "local".into();
+        assert_eq!(summary(&s), AutomationSummary::default());
+    }
+
+    #[test]
+    fn manual_override_uses_service_time_and_requires_a_runnable_rule_to_resume() {
+        let mut s = active();
+        s.automation.override_until = Some(s.timestamp + 60_001);
+        let bar = summary(&s);
+        assert_eq!(bar.status, "manual_override");
+        assert!(bar.rule.is_empty());
+        assert_eq!(bar.minutes, 2);
+        assert!(matches!(
+            serde_json::from_str::<Action>(&bar.resume).unwrap(),
+            Action::Automation { command } if command == "resume"
+        ));
+        s.timestamp += 1;
+        assert_eq!(summary(&s).minutes, 1);
+        s.automation.paused = true;
+        let paused = summary(&s);
+        assert_eq!(paused.status, "paused");
+        assert_eq!(paused.minutes, 0);
+        assert_eq!(paused.resume, bar.resume);
+        s.automation.automatic_profiles.clear();
+        assert!(summary(&s).resume.is_empty());
+    }
 }

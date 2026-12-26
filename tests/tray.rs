@@ -198,6 +198,20 @@ fn mode(binary: &Path) -> Option<String> {
     Some(state["mode"].as_str().unwrap().to_owned())
 }
 
+fn brightness(binary: &Path) -> Option<u64> {
+    let output = run(binary, &["--json", "capabilities"]);
+    if !output.status.success() {
+        return None;
+    }
+    let state: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(state["simulated"], true);
+    state["capabilities"]
+        .as_array()?
+        .iter()
+        .find(|cap| cap["kind"] == "display_brightness")?["current"]
+        .as_u64()
+}
+
 fn clipboard(target: &str) -> Output {
     run(
         "xclip",
@@ -230,7 +244,7 @@ fn copy_text(window: &str, expected: &str) -> String {
 
 async fn share_specs(window: &str, outside: &str, item: &Proxy<'_>) {
     let tap = |x, y| click(window, x, y);
-    tap(145, 24); // Device name opens Share specs.
+    tap(253, 470); // Share in the footer opens the hardware card.
     sleep(FRAME);
     tap(193, 74); // Memory
     sleep(FRAME);
@@ -290,7 +304,7 @@ async fn share_specs(window: &str, outside: &str, item: &Proxy<'_>) {
     assert!(!copy_text(window, "A-die (User note)").contains("BIOS"));
     xdo(&["key", "Escape"]);
     sleep(FRAME);
-    tap(145, 24);
+    tap(253, 470);
     sleep(FRAME);
     let fresh = copy_text(window, "BIOS SIM-1");
     assert!(!fresh.contains("A-die") && fresh.contains("Simulated NVIDIA GPU"));
@@ -311,6 +325,19 @@ fn controls(binary: &Path, window: &str, outside: &str) {
     assert_eq!(compact().as_deref(), Some(window));
     xdo(&["windowfocus", window]);
     tap(303, 27);
+    // A level gesture in the panel must reach the mock device without
+    // opening a second sheet. Undo must issue a fresh, verified change.
+    let original = brightness(binary).unwrap();
+    tap(189, 278);
+    wait("inline brightness", || {
+        brightness(binary).filter(|v| *v < original)
+    });
+    sleep(FRAME);
+    tap(305, 424); // Undo in the temporary feedback row.
+    wait("undo brightness", || {
+        brightness(binary).filter(|v| *v == original)
+    });
+    sleep(FRAME);
     let unchanged = || {
         assert_eq!(compact().as_deref(), Some(window));
         assert_eq!(mode(binary).as_deref(), Some("balanced"));

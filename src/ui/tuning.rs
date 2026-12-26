@@ -2,6 +2,7 @@
 //! immediately. Only the device's fresh reply can authorize the new value.
 use super::{Action, App, Flyout, LevelReview, Request, Response, Words, model, view};
 use crate::core::{Change, Snapshot, safety};
+use serde_json::Value;
 use slint::{ComponentHandle, Model, SharedString, TimerMode};
 use std::{rc::Rc, time::Duration};
 
@@ -28,26 +29,37 @@ fn levels(state: &Snapshot, change: &Change) -> Option<Vec<i64>> {
     view::editor_levels(state, cap).filter(|v| v.len() > 1)
 }
 
-/// Exclude anything with an additional acknowledgement or warning. These
-/// require the full review, including any impact on an automation rule.
-pub(super) fn preview(ui: &Flyout, confirm: &Request, reply: &Response) -> Option<LevelReview> {
-    let Action::Set { change } = &confirm.action else {
-        return None;
-    };
+/// Both kinds of level adjustment defer to the full review when an
+/// acknowledgement or warning is required, including automation overrides.
+pub(super) fn plain_row(reply: &Response) -> Option<&Value> {
     let [row] = reply.data.as_array()?.as_slice() else {
         return None;
     };
-    if !ui.get_editor().is_empty()
-        || row["driver_cached"] == true
+    if row["driver_cached"] == true
         || row["software_readback"] == true
         || row["command"] == true
         || row.get("confirmation").is_some()
         || row.get("override_minutes").is_some()
+        || row.get("warning").is_some()
+        || row.get("error").is_some()
+        || row["save_all_bios"] == true
+        || row.get("pwm_points").is_some()
         || row["manual_only"] == true
         || row["reboot"] == true
     {
         return None;
     }
+    Some(row)
+}
+
+pub(super) fn preview(ui: &Flyout, confirm: &Request, reply: &Response) -> Option<LevelReview> {
+    let Action::Set { change } = &confirm.action else {
+        return None;
+    };
+    if !ui.get_editor().is_empty() {
+        return None;
+    }
+    let row = plain_row(reply)?;
     let values = levels(reply.snapshot.as_ref()?, change)?;
     let checked = values.iter().position(|v| change.value == *v)? as i32;
     let title = |key: &str| ui.global::<Words>().invoke_title(key.into());

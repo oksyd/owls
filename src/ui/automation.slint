@@ -1,0 +1,89 @@
+import { Action, Caption, Theme, Words } from "components.slint";
+
+export struct AutomationSummary {
+    status: string, rule: string, minutes: int, resume: string,
+}
+
+export component AutomationBar inherits Rectangle {
+    in property <AutomationSummary> data;
+    in property <bool> busy;
+    callback navigate(string);
+    callback submit(string);
+    private property <bool> manual: data.status == "manual_override";
+    private property <bool> resumable: data.resume != "";
+    private property <color> ink: manual ? Theme.brand : data.status == "enabled" ? Theme.success : Theme.warning;
+    private property <string> title: manual ? @tr("Tray" => "Manual") : Words.title("automation");
+    private property <string> detail: manual
+        ? (data.minutes > 0 ? @tr("Resumes in {} min", data.minutes) : @tr("Resuming…"))
+        : data.rule != "" ? @tr("Applied “{}”", data.rule) : Words.title(data.status);
+    height: 37px;
+    HorizontalLayout {
+        height: parent.height - 1px;
+        spacing: 3px;
+        Action {
+            accessible-id: "quick-automation";
+            enabled: !root.busy;
+            horizontal-stretch: 1;
+            hint: root.title + " · " + root.detail + " · " + @tr("Manage");
+            Tooltip { text: @markdown("\{parent.hint}"); }
+            clicked => { root.navigate("automation"); }
+            HorizontalLayout {
+                padding-left: 2px;
+                cross-axis-alignment: center;
+                spacing: 7px;
+                if !root.manual: Image {
+                    width: 16px;
+                    height: 16px;
+                    source: Words.icon("automation");
+                    colorize: root.ink;
+                }
+                if root.manual: Path {
+                    width: 16px;
+                    height: 16px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: "M12 3A9 9 0 1 1 12 21A9 9 0 1 1 12 3M12 7V12L16 14";
+                    stroke: root.ink;
+                    stroke-width: 2px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                }
+                Caption {
+                    text: root.title;
+                    width: self.preferred-width;
+                    font-size: 12.5px;
+                    font-weight: 600;
+                    color: root.ink;
+                }
+                Rectangle { width: 2px; height: 2px; border-radius: 1px; background: Theme.subtle; }
+                Caption { text: root.detail; horizontal-stretch: 1; }
+                if !root.resumable: Caption { text: @tr("Manage"); width: self.preferred-width; }
+                if !root.resumable: Path {
+                    width: 10px;
+                    height: 16px;
+                    viewbox-width: 10;
+                    viewbox-height: 16;
+                    commands: "M2 4L6 8L2 12";
+                    stroke: Theme.subtle;
+                    stroke-width: 1.5px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                }
+            }
+        }
+        if root.resumable: Action {
+            accessible-id: "quick-resume";
+            enabled: !root.busy;
+            width: resume.preferred-width + 8px;
+            hint: Words.title("automation") + " · " + resume.text;
+            clicked => { root.submit(root.data.resume); }
+            resume := Caption {
+                text: @tr("Resume now");
+                font-weight: 600;
+                color: Theme.brand;
+                horizontal-alignment: center;
+            }
+        }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+}

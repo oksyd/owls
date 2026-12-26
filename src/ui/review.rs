@@ -1,8 +1,8 @@
 //! Render the service's actual plan. Only a matching preview may yield a
 //! confirmed request, always bound to the revision that produced that plan.
 use super::{
-    Action, Flyout, Request, Response, Snapshot, Words, editor, flyout, profiles, session_change,
-    view,
+    Action, Flyout, GraphicsReview, Request, Response, Snapshot, Words, editor, flyout, profiles,
+    session_change, view,
 };
 use crate::core::{Change, profile::Profile, safety};
 use serde_json::Value;
@@ -52,7 +52,7 @@ fn matches_profile(state: &Snapshot, name: &str, response: &Response) -> bool {
     true
 }
 
-fn verify(request: &Request, response: &Response) -> Result<(), &'static str> {
+pub(super) fn verify(request: &Request, response: &Response) -> Result<(), &'static str> {
     const STALE: &str = "Settings changed after preview. Review the current values.";
     let Some(state) = &response.snapshot else {
         return Err(STALE);
@@ -97,6 +97,40 @@ fn verify(request: &Request, response: &Response) -> Result<(), &'static str> {
     ok.then_some(()).ok_or(STALE)
 }
 
+// Only shorten a verified manual transition. Policy changes, BIOS warnings
+// and any additional acknowledgements need the complete service plan.
+fn graphics_route(data: &Value) -> Option<GraphicsReview> {
+    let [row] = data.as_array()?.as_slice() else {
+        return None;
+    };
+    if row["policy"] != "manual"
+        || row["desired"] != row["target"]
+        || row["previous"] == row["target"]
+        || !row.as_object()?.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "kind"
+                    | "device"
+                    | "status"
+                    | "previous"
+                    | "desired"
+                    | "target"
+                    | "actual"
+                    | "policy"
+                    | "reboot"
+                    | "gpu_firmware"
+            )
+        })
+    {
+        return None;
+    }
+    Some(GraphicsReview {
+        previous: row["previous"].as_str()?.into(),
+        target: row["target"].as_str()?.into(),
+        reboot: row["reboot"].as_bool()?,
+    })
+}
+
 pub(super) fn show(ui: &Flyout, request: &Request, response: &Response) -> Option<Request> {
     let gpu_change = matches!(&request.action, Action::Set {change} | Action::FirmwareGraphics {change} if change.kind=="gpu_switch");
     let preview = response.success && request.dry_run;
@@ -125,6 +159,11 @@ pub(super) fn show(ui: &Flyout, request: &Request, response: &Response) -> Optio
     ui.set_gpu_warning(confirmable && (gpu_change || matches!(
                 response.data.as_array().map(Vec::as_slice), Some([row]) if row["kind"] == "gpu_switch"
             )));
+    ui.set_graphics_review(if confirmable && gpu_change {
+        graphics_route(&response.data).unwrap_or_default()
+    } else {
+        GraphicsReview::default()
+    });
     ui.set_risky(
         confirmable
             && response.data.as_array().is_some_and(|changes| {
@@ -332,4 +371,38 @@ fn details(response: &Response, ui: &Flyout) -> String {
         return label(&response.message).to_string();
     }
     serde_json::to_string_pretty(data).unwrap_or_else(|_| response.message.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::graphics_route;
+    use serde_json::json;
+
+    #[test]
+    fn graphics_route_preserves_reboot_and_leaves_extended_plans_intact() {
+        let mut plan = json!([{
+            "kind": "gpu_switch", "device": "system", "status": "preview",
+            "previous": "hybrid", "actual": "hybrid", "desired": "discrete",
+            "target": "discrete", "reboot": true, "policy": "manual"
+        }]);
+        let route = graphics_route(&plan).unwrap();
+        assert_eq!(route.previous, "hybrid");
+        assert_eq!(route.target, "discrete");
+        assert!(route.reboot);
+        for (key, value) in [
+            ("policy", json!("auto")),
+            ("desired", json!("auto")),
+            ("save_all_bios", json!(true)),
+            ("override_minutes", json!(15)),
+            ("confirmation", json!("Additional instructions")),
+        ] {
+            let mut extended = plan.clone();
+            extended[0][key] = value;
+            assert!(graphics_route(&extended).is_none(), "{key}");
+        }
+        plan[0]["target"] = json!("eco");
+        plan[0]["desired"] = json!("eco");
+        plan[0]["reboot"] = json!(false);
+        assert!(!graphics_route(&plan).unwrap().reboot);
+    }
 }

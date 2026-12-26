@@ -64,6 +64,7 @@ impl App {
     // Closing and cancelling a pending recheck both retire the current
     // preview. A late result cannot restore it or approve another value.
     fn cancel_reads(&self, panel: &Flyout) {
+        self.quick_levels.cancel_pending(panel);
         self.panel_epoch.set(self.panel_epoch.get().wrapping_add(1));
         if self.queued.borrow().as_ref().is_some_and(cancel_on_hide) {
             self.queued.take();
@@ -242,6 +243,7 @@ impl App {
         if let Some(ui) = self.ui.upgrade() {
             ui.set_preview("".into());
             ui.set_levels(Default::default());
+            ui.set_graphics_review(Default::default());
             ui.set_confirmable(false);
             ui.set_curve("".into());
             ui.set_points(Default::default());

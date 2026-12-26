@@ -28,6 +28,8 @@ export global Theme {
     out property <color> border: dark ? #414144 : #DEDEE2;
     out property <color> active-edge: dark ? #616166 : #C9C9CE;
     out property <color> text: dark ? #F5F5F6 : #1D1D20;
+    out property <color> accent: dark ? #F2CE94 : #89591F;
+    out property <color> on-accent: dark ? #2B2115 : #FFFFFF;
     out property <color> control: dark ? #D7D7DC : #414148;
     out property <color> highlight: dark ? #EBEBEE : #303034;
     out property <color> on-highlight: dark ? #202023 : #FFFFFF;
@@ -59,7 +61,7 @@ export struct Section { title: string, items: [string] }
 export struct Row {
     name: string, detail: string, value: string, status: string,
     literal-name: bool, literal-value: bool,
-    choices: [Choice], has-preset: bool, selector: string, reading: string, level: float,
+    choices: [Choice], has-preset: bool, selector: string, reading: string, level: float, direct: bool,
 }
 export struct Metric {
     icon: string, title: string, value: string, unit: string, hint: string, percent: float,
@@ -144,6 +146,8 @@ export global Words {
         if (key == "firmware") { return @tr("Firmware"); }
         if (key == "share") { return @tr("Share specs"); }
         if (key == "settings") { return @tr("Settings"); }
+        if (key == "about") { return @tr("About Owls"); }
+        if (key == "login_error") { return @tr("Cannot manage launch at login. Check your system startup settings."); }
         if (key == "diagnostics") { return @tr("Diagnostics"); }
         if (key == "memory" || key == "Memory") { return @tr("Memory"); }
         if (key == "available") { return @tr("Available"); }
@@ -614,6 +618,7 @@ export component Action inherits Rectangle {
     in property <bool> marked;
     in property <bool> prominent;
     in property <bool> solid;
+    in property <bool> accent;
     callback clicked();
     accessible-role: button;
     accessible-label: hint;
@@ -621,11 +626,12 @@ export component Action inherits Rectangle {
     accessible-action-default => { if (root.enabled) { root.clicked(); } }
     border-radius: 10px;
     border-width: 1px;
-    border-color: focused ? Theme.focus : selected && prominent ? Theme.brand.mix(Theme.active-edge, 0.50)
+    border-color: focused ? Theme.focus : solid ? transparent : selected && prominent ? Theme.brand.mix(Theme.active-edge, 0.50)
         : selected ? Theme.active-edge
         : framed && !solid ? Theme.border : transparent;
     private property <float> feedback: !enabled ? 0 : touch.pressed ? 0.20 : touch.has-hover ? 0.12 : 0;
-    background: solid ? Theme.on-highlight.mix(Theme.highlight, feedback)
+    background: solid && accent ? Theme.on-accent.mix(Theme.accent, feedback)
+        : solid ? Theme.on-highlight.mix(Theme.highlight, feedback)
         : selected && prominent ? Theme.brand.mix(Theme.active, 0.10)
         : selected ? Theme.active
         : framed ? Theme.subtle.mix(Theme.raised, feedback)
@@ -646,7 +652,7 @@ export component Action inherits Rectangle {
         height: parent.height - 5px;
         border-radius: 7px;
         border-width: 1.5px;
-        border-color: Theme.on-highlight;
+        border-color: root.accent ? Theme.on-accent : Theme.on-highlight;
     }
     touch := TouchArea {
         enabled: root.enabled;
@@ -681,7 +687,7 @@ export component Button inherits Action {
     min-width: 24px;
     height: 30px;
     horizontal-stretch: 0;
-    private property <color> ink: self.solid ? Theme.on-highlight : segment && !self.selected ? Theme.subtle : Theme.text;
+    private property <color> ink: self.solid ? (self.accent ? Theme.on-accent : Theme.on-highlight) : segment && !self.selected ? Theme.subtle : Theme.text;
     content := HorizontalLayout {
         alignment: center;
         padding-left: root.label == "" ? 0px : root.segment ? 7px : 11px;

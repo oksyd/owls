@@ -101,7 +101,10 @@ impl CpuTime {
         let total = self.total.checked_sub(previous.total)?;
         let idle = self.idle.checked_sub(previous.idle)?;
         let busy = total.checked_sub(idle)?;
-        (total != 0).then(|| busy as f64 * 100.0 / total as f64)
+        if total == 0 {
+            return None;
+        }
+        Some(busy as f64 * 100.0 / total as f64)
     }
 }
 

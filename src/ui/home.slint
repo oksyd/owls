@@ -1,5 +1,7 @@
+import { Brightness, LevelChange } from "levels.slint";
+import { AutomationBar } from "automation.slint";
 import { ColorChoice } from "lighting.slint";
-import { HomeItem, Theme, Action, Button, LevelRail, Words, Label, NumberLabel, Caption, Metric, Row, Choice, GraphicsState } from "components.slint";
+import { HomeItem, Theme, Action, Button, Words, Label, NumberLabel, Caption, Metric, Row, Choice, GraphicsState } from "components.slint";
 import { Mark, Arrow, Quick, ModeBar, QuickState } from "flyout.slint";
 
 // Stay reachable while a long list of hardware controls scrolls.
@@ -57,16 +59,15 @@ component Presets inherits Rectangle {
         }
         if root.name == "gpu" {
             if key == "eco" { return @tr("iGPU"); }
-            if key == "discrete" { return @tr("dGPU"); }
             if key == "auto" { return @tr("Auto"); }
         }
         return Words.title(key);
     }
-    height: 35px;
+    height: 32px;
     border-radius: 10px;
     background: Theme.background;
     HorizontalLayout {
-        padding: 3px;
+        padding: 2px;
         spacing: 2px;
         for choice[i] in root.choices: item := Action {
             private property <string> text: root.title(choice.label, i);
@@ -104,51 +105,6 @@ component Presets inherits Rectangle {
     }
 }
 
-component Brightness inherits HorizontalLayout {
-    in property <Row> channel;
-    in property <bool> busy;
-    callback submit(string);
-    callback adjusting(bool);
-    // Keyboard adjustments stay local until Enter. A pointer release still
-    // opens the usual preview, without applying a change.
-    private property <float> current: channel.level;
-    private property <[Choice]> levels: channel.choices;
-    private property <int> draft: -1;
-    private property <float> position: draft < 0 ? current : draft;
-    changed current => { root.draft = -1; }
-    changed levels => { root.draft = -1; }
-    changed busy => { root.draft = -1; }
-    changed draft => { root.adjusting(root.draft >= 0); }
-    function review() {
-        if root.busy || root.draft < 0 || root.draft >= root.channel.choices.length { return; }
-        let choice = root.channel.choices[root.draft];
-        root.draft = -1;
-        if !choice.selected && choice.token != "" { root.submit(choice.token); }
-    }
-    cross-axis-alignment: center;
-    spacing: 4px;
-    LevelRail {
-        accessible-id: "quick-brightness";
-        accessible-label: Words.title("display_brightness") + " " + readout.text;
-        count: root.channel.choices.length;
-        enabled: !root.busy && self.count > 1;
-        position: root.position;
-        cancelable: root.draft >= 0;
-        adjust(index) => { root.draft = index; }
-        released => { root.review(); }
-        accept-level => { root.review(); }
-        abandon => { root.draft = -1; }
-        leave => { root.draft = -1; }
-    }
-    readout := NumberLabel {
-        width: 37px;
-        text: root.draft >= 0 ? root.channel.choices[root.draft].label : root.channel.value;
-        color: root.draft >= 0 ? Theme.focus : Theme.text;
-        font-weight: 550;
-        horizontal-alignment: right;
-    }
-}
-
 component GraphicsControl inherits VerticalLayout {
     in property <GraphicsState> data;
     in property <bool> prominent;
@@ -176,7 +132,9 @@ component GraphicsControl inherits VerticalLayout {
             cross-axis-alignment: center;
             spacing: 8px;
             Mark { kind: "gpu"; ink: Theme.subtle; }
-            Label { text: Words.title("gpu_switch"); font-weight: 550; horizontal-stretch: 1; }
+            Label { text: Words.title("gpu_switch"); font-weight: 550; width: self.preferred-width; }
+            Arrow {}
+            Rectangle { horizontal-stretch: 1; }
             if !root.editable: Caption {
                 text: root.status;
                 max-width: root.width * 0.49;
@@ -185,19 +143,24 @@ component GraphicsControl inherits VerticalLayout {
                 color: root.data.status == "available" ? Theme.subtle : Theme.status-ink(root.data.status);
             }
             if root.editable && root.data.policy == "auto": Caption { text: root.active; }
+            if root.editable && (root.restart || root.data.offers-discrete) && root.data.policy != "auto": Image {
+                source: @image-url("assets/icons/refresh-cw.svg");
+                colorize: Theme.subtle;
+                width: 13px;
+                height: 13px;
+            }
             if root.editable && root.restart: Caption {
                 text: @tr("Restart to switch");
                 color: Theme.warning;
             }
             if root.editable && !root.restart && root.data.offers-discrete: Caption {
                 text: @tr("dGPU requires restart");
-                color: Theme.warning;
+                color: Theme.subtle;
             }
-            Arrow {}
         }
     }
     if root.editable: Presets {
-        height: root.prominent ? 51px : 37px;
+        height: root.prominent ? 45px : 35px;
         prominent: root.prominent;
         name: "gpu";
         choices: root.data.choices;
@@ -232,11 +195,12 @@ component Shortcut inherits Rectangle {
         : kind == "rgb_color" ? @tr("Static color")
         : kind == "battery_charge_threshold" ? @tr("Thresholds") : Words.title(kind);
     private property <string> current: channel.literal-value ? channel.value : Words.title(channel.value);
-    private property <bool> adjusting;
-    private property <string> note: slider && adjusting ? @tr("Enter to preview") : channel.status != "available" ? Words.title(channel.status)
+    in-out property <LevelChange> level-draft;
+    private property <string> note: channel.status != "available" ? Words.title(channel.status)
         : cooling ? current : !details-only && !slider && !channel.has-preset ? current : "";
-    private property <length> space: min(197px, root.width * 0.605);
-    height: light ? 81px : cooling ? 69px : spacious ? 59px : 47px;
+    // Keep a single control column, allowing for longer English labels.
+    private property <length> space: min(207px, root.width * (@tr("en") == "zh" ? 0.63 : 0.55));
+    height: light ? 81px : cooling ? 69px : spacious ? 51px : 45px;
 
     Action {
         x: 0px;
@@ -252,13 +216,19 @@ component Shortcut inherits Rectangle {
             padding-left: 3px;
             padding-right: 3px;
             cross-axis-alignment: center;
-            spacing: 8px;
+            spacing: 6px;
             Mark { kind: root.kind; width: 20px; height: 20px; ink: Theme.subtle; }
             VerticalLayout {
                 height: self.preferred-height;
                 horizontal-stretch: 1;
                 spacing: 2px;
-                Label { text: root.title; font-weight: 550; }
+                HorizontalLayout {
+                    spacing: 2px;
+                    cross-axis-alignment: center;
+                    Label { text: root.title; font-weight: 550; max-width: self.preferred-width; }
+                    if !root.details-only && !root.light && !root.cooling: Arrow {}
+                    Rectangle { horizontal-stretch: 1; }
+                }
                 if root.show-device || root.note != "": Caption {
                     text: (root.show-device ? Words.title(root.channel.detail) : "")
                         + (root.show-device && root.note != "" ? " · " : "") + root.note;
@@ -280,7 +250,7 @@ component Shortcut inherits Rectangle {
         height: 34px;
         busy: root.busy;
         channel: root.channel;
-        adjusting(active) => { root.adjusting = active; }
+        level-draft <=> root.level-draft;
         submit(token) => { root.submit(token); }
     }
     if root.colors: HorizontalLayout {
@@ -329,6 +299,14 @@ export component Home inherits VerticalLayout {
     callback locate(string, string);
     callback submit(string);
     in property <[HomeItem]> items;
+    in-out property <LevelChange> level-draft;
+    private property <bool> automation: data.automation.status != "";
+    if root.automation && (root.items.length == 0 || root.items[0].kind != "performance_profile"): AutomationBar {
+        data: root.data.automation;
+        busy: root.busy;
+        navigate(name) => { root.navigate(name); }
+        submit(token) => { root.submit(token); }
+    }
     private property <bool> modes: data.mode.has-preset && data.mode.choices.length <= 6;
     for item[i] in root.items: VerticalLayout {
         if item.kind == "performance_profile" && root.modes: ModeBar {
@@ -342,8 +320,14 @@ export component Home inherits VerticalLayout {
             busy: root.busy;
             details => { root.navigate("performance"); }
         }
-        if item.kind == "performance_profile" && root.modes: Rectangle {
-            height: root.data.mode.choices.length > 4 ? 2px : 5px;
+        if i == 0 && item.kind == "performance_profile" && root.automation: AutomationBar {
+            data: root.data.automation;
+            busy: root.busy;
+            navigate(name) => { root.navigate(name); }
+            submit(token) => { root.submit(token); }
+        }
+        if item.kind == "performance_profile" && root.modes && !(i == 0 && root.automation): Rectangle {
+            height: root.data.mode.choices.length > 4 ? 2px : 7px;
         }
         if item.kind == "gpu_switch": GraphicsControl {
             data: root.data.graphics;
@@ -356,7 +340,8 @@ export component Home inherits VerticalLayout {
         if item.kind != "performance_profile" && item.kind != "gpu_switch": Shortcut {
             channel: root.data.shortcuts[item.index];
             last: i == root.items.length - 1;
-            spacious: root.data.mode.name == "" && root.data.graphics.status != "" && root.items.length <= 5;
+            spacious: !root.automation && root.items.length <= 6;
+            level-draft <=> root.level-draft;
             busy: root.busy;
             show-device: item.multiple && item.kind != "fan_curve" && item.kind != "pump_mode";
             submit(token) => { root.submit(token); }

@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+mod autostart;
+pub(super) use autostart::{login_enabled, set_login_enabled};
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct Settings {

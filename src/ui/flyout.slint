@@ -1,6 +1,9 @@
 import { Theme, Action, Button, Words, Label, Caption, Metric, Row, Choice, GraphicsState } from "components.slint";
 
+import { AutomationSummary } from "automation.slint";
+
 export struct QuickState {
+    automation: AutomationSummary,
     device: string, battery: string, ac: bool, metrics: [Metric],
     mode: Row, graphics: GraphicsState, shortcuts: [Row], alerts: int, usage: [Metric],
 }
@@ -52,10 +55,9 @@ export component Mark inherits Rectangle {
             return "M12 2V4M12 20V22M2 12H4M20 12H22M5 5L6.4 6.4M17.6 17.6L19 19M5 19L6.4 17.6M17.6 6.4L19 5M17 12A5 5 0 1 1 7 12A5 5 0 1 1 17 12";
         }
         if kind == "quiet" || kind == "low-power" {
-            return "M3 21L15 9M6 18L6.7 11.8Q6.8 10 8.2 8.6L13 3.8C18-1.2 25.2 6 20.2 11L18.2 13H14.5L16 15L14.9 16.1Q13.6 17.4 12 17.5L6 18Z";
+            return "M3 21L15 9M5 19L5.25 12.8L13.35 4.7A4.35 4.35 0 0 1 19.5 10.85L17 13.4H13.55M15 15.4L11.65 18.75L5 19";
         }
-        if kind == "balanced" { return "M3.6 18.5A10 10 0 1 1 20.4 18.5M12 14L16 10M5.5 14H6.5M12 7.5V8.5M17.5 14H18.5"; }
-        if kind == "performance" || kind == "balanced-performance" || kind == "airflow" { return "M4 12L12 5L20 12M4 20L12 13L20 20"; }
+        if kind == "performance" || kind == "balanced-performance" || kind == "airflow" { return "M4 12L12 4L20 12M4 20L12 12L20 20"; }
         if kind == "turbo" || kind == "auto" { return "M14 1L3 14H11L10 23L21 9H13Z"; }
         if kind == "custom" { return "M3 7H6M11 7H21M3 17H13M18 17H21M6 7a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M13 17a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0"; }
         if kind == "cool" { return "M12 2V22M3.34 7L20.66 17M3.34 17L20.66 7M9 4L12 7L15 4M9 20L12 17L15 20"; }
@@ -77,7 +79,8 @@ export component Mark inherits Rectangle {
         commands: root.path;
     }
     if root.path == "": Image {
-        source: root.kind == "discrete" ? Words.icon("gpu") : Quick.icon(root.kind);
+        source: root.kind == "discrete" ? Words.icon("gpu")
+            : root.kind == "balanced" ? Words.icon("performance") : Quick.icon(root.kind);
         colorize: root.ink;
     }
 }
@@ -91,7 +94,7 @@ export component ModeBar inherits Rectangle {
     private property <bool> stacked: prominent && count <= 4;
     private property <int> lines: stacked ? 1 : max(1, ceil(count / 3));
     private property <int> columns: max(1, ceil(count / lines));
-    height: stacked ? 72px : lines == 1 ? 46px : lines * 35px + 6px;
+    height: stacked ? 61px : lines == 1 ? 46px : lines * 35px + 6px;
     border-radius: 12px;
     background: Theme.background;
     for choice[i] in root.channel.choices: option := Action {
@@ -99,13 +102,16 @@ export component ModeBar inherits Rectangle {
         private property <int> items: min(root.columns, root.count - line * root.columns);
         private property <length> step: (root.width - 6px) / max(1, self.items);
         private property <bool> compact: self.width < 120px && self.hint.character-count > 8;
+        private property <color> ink: self.solid ? Theme.on-accent : self.selected ? Theme.text : Theme.subtle;
         selected: choice.selected;
-        marked: true;
-        prominent: true;
+        marked: !root.prominent;
+        solid: self.selected && root.prominent;
+        accent: true;
+        border-radius: 9px;
         x: 4px + mod(i, root.columns) * self.step;
-        y: self.line * 35px + 4px;
+        y: root.stacked ? 3px : self.line * 35px + 4px;
         width: self.step - 2px;
-        height: root.stacked ? 64px : root.count > 3 ? 33px : 38px;
+        height: root.stacked ? 55px : root.count > 3 ? 33px : 38px;
         accessible-id: "quick-mode-" + choice.label;
         hint: Words.title(choice.label);
         Tooltip { text: @markdown("\{option.hint}"); }
@@ -114,27 +120,23 @@ export component ModeBar inherits Rectangle {
         accessible-checkable: true;
         accessible-checked: choice.selected;
         clicked => { if !choice.selected { root.submit(choice.token); } }
-        if root.stacked: Rectangle {
-            VerticalLayout {
-                alignment: center;
-                padding-bottom: 3px;
-                spacing: 4px;
-                HorizontalLayout {
-                    alignment: center;
-                    Mark {
-                        kind: choice.label;
-                        width: 24px;
-                        height: 24px;
-                        ink: choice.selected ? Theme.brand : Theme.subtle;
-                    }
-                }
-                Label {
-                    text: option.hint;
-                    font-size: option.compact ? 11.5px : 13px;
-                    color: choice.selected ? Theme.text : Theme.subtle;
-                    horizontal-alignment: center;
-                    font-weight: choice.selected ? 700 : 500;
-                }
+        if root.stacked: VerticalLayout {
+            alignment: center;
+            cross-axis-alignment: center;
+            spacing: 2px;
+            Mark {
+                kind: choice.label;
+                width: 22px;
+                height: 22px;
+                ink: option.ink;
+            }
+            Label {
+                text: option.hint;
+                width: option.width;
+                font-size: option.compact ? 11.5px : 13.5px;
+                color: option.ink;
+                horizontal-alignment: center;
+                font-weight: choice.selected ? 700 : 500;
             }
         }
         if !root.stacked: HorizontalLayout {
@@ -147,11 +149,11 @@ export component ModeBar inherits Rectangle {
                 kind: choice.label;
                 width: option.compact ? 16px : 19px;
                 height: self.width;
-                ink: choice.selected ? Theme.brand : Theme.subtle;
+                ink: option.ink;
             }
             measure := Label {
                 text: option.hint;
-                color: choice.selected ? Theme.text : Theme.subtle;
+                color: option.ink;
                 font-size: option.compact ? 11.5px : 13px;
                 font-weight: choice.selected ? 650 : 500;
                 horizontal-alignment: center;

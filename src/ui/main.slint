@@ -2,14 +2,18 @@ import { BatteryPanel, BatteryState } from "battery.slint";
 import { LightingPanel, RgbCodec } from "lighting.slint";
 export { RgbCodec }
 import { BoardPanel, BoardState, ChipPanel, CoolingPanel } from "instruments.slint";
+import { AutomationSummary } from "automation.slint";
+export { AutomationSummary }
 import { Home, Readouts } from "home.slint";
+import { LevelFeedback, LevelChange } from "levels.slint";
 import { GraphicsModes, QuickState } from "flyout.slint";
 import { Header, Footer, Directory } from "navigation.slint";
 import { Palette, ScrollView } from "std-widgets.slint";
 import { Theme, Words, Label, Caption, Button, Choice, Group, Section, HomeItem, Metric, Row, Reading, Graph, CurvePoint } from "components.slint";
 import { GraphicsState } from "components.slint";
-import { Trends, Table, Rows, EmptyActivity, Settings, ShortcutEditor, Preview, LevelReview } from "panels.slint";
-export { LevelReview }
+import { Settings, ShortcutEditor, About } from "preferences.slint";
+import { Trends, Table, Rows, EmptyActivity, Preview, LevelReview, GraphicsReview } from "panels.slint";
+export { LevelReview, GraphicsReview, LevelChange }
 import { Editor, EditFields } from "editor.slint";
 export { EditFields }
 import { ProfileEditor, ProfileField } from "profiles.slint";
@@ -110,8 +114,20 @@ export component Flyout inherits Window {
     in property <[HomeItem]> home-visible;
     in property <[HomeItem]> home-order;
     callback arrange(string,string);
-    private property <bool> preferences: page == "settings" || page == "updates" || page == "shortcuts";
+    private property <bool> preferences: page == "settings" || page == "updates" || page == "shortcuts" || page == "about";
     in property <bool> start-minimized;
+    in property <bool> launch-at-login;
+    in property <bool> login-available: true;
+    in property <GraphicsReview> graphics-review;
+    in property <LevelChange> undo-change;
+    private property <LevelChange> level-draft;
+    // Keep the visual deadline across navigation and temporary loss of focus.
+    // Expiry and permission to restore always belong to the verified receipt.
+    in property <duration> undo-timeout;
+    private property <duration> undo-start;
+    changed undo-change => { root.undo-start = animation-tick(); }
+    callback undo-level();
+    callback adjust(string);
     in-out property <bool> expanded;
     in-out property <bool> pinned;
     in property <bool> returning;
@@ -230,15 +246,21 @@ export component Flyout inherits Window {
     changed lock-shortcuts => { root.shortcuts-locked(root.lock-shortcuts); }
     private property <string> note: !online ? "" : local ? @tr("Local mode") : simulated ? @tr("Simulation") : degraded ? Words.title("degraded") : "";
     private property <color> note-ink: local || simulated ? Theme.info : Theme.warning;
-    private property <length> heading: home ? 54px : 60px;
+    private property <length> heading: home ? 51px : 60px;
     private property <length> top: heading + (notice.visible ? notice.height + 6px : 0px);
-    private property <length> bottom: !home ? 16px : online ? 100px : 58px;
+    private property <bool> feedback: home && online && !busy && (level-draft.kind != "" || undo-change.kind != "");
+    private property <bool> show-readouts: home && online && data.metrics.length > 0;
+    private property <length> bottom: !home ? 16px : show-readouts || feedback ? 92px : 56px;
     in property <length> available-width: 520px;
     in property <length> available-height: 642px;
     out property <length> panel-width: min(available-width, expanded ? 520px : 360px);
     out property <length> panel-height: min(available-height, desired-height);
-    // Reserve the same space through navigation, preview and confirmation.
-    private property <length> desired-height: !online && !connecting && home && !modal ? 316px : expanded ? 594px : 498px;
+    // Keep full pages and reviews stable. A short list of shortcuts can
+    // fit in a smaller flyout without moving its anchor on the taskbar.
+    private property <length> home-height: top + body.preferred-height + bottom + 10px;
+    private property <length> desired-height: expanded ? 594px
+        : !home || modal || connecting || home-height >= 456px ? 498px
+        : max(online ? 218px : 248px, home-height);
     width: panel-width;
     height: panel-height;
 
@@ -250,6 +272,7 @@ export component Flyout inherits Window {
         triggered => { root.entering = false; root.opening = false; }
     }
     changed page => {
+        root.level-draft = {};
         root.technical = false;
         scroll.content-y = -clamp(root.resume-offset, 0px, max(0px, scroll.content-height - scroll.visible-height));
         root.resume-offset = 0px;
@@ -303,7 +326,7 @@ export component Flyout inherits Window {
                 Header {
                     x: 0px;
                     y: 0px;
-                    height: 51px;
+                    height: root.home ? 48px : 51px;
                     width: frame.width;
                     data: root.data;
                     page: root.page;
@@ -374,7 +397,11 @@ export component Flyout inherits Window {
                             modified: root.home-order.length > 0;
                             edit(key, action) => { root.arrange(key, action); }
                         }
+                        if root.page == "about": About { version: root.app-version; }
                         if root.page == "settings": Settings {
+                            version: root.app-version;
+                            login-available: root.login-available;
+                            launch-at-login: root.launch-at-login;
                             failed: root.settings-failed;
                             recover => {root.recover-settings();}
                             shortcuts: root.home-items.length > 0 || root.home-order.length > 0;
@@ -431,9 +458,10 @@ export component Flyout inherits Window {
                         if root.online && root.home: Home {
                             locate(kind, device) => { root.locate(kind, device); }
                             items: root.home-visible;
+                            level-draft <=> root.level-draft;
                             data: root.data;
                             busy: root.busy;
-                            submit(token) => { root.submit(token); }
+                            submit(token) => { root.adjust(token); }
                             navigate(name) => { root.navigate(name); }
                         }
                         if root.last-change.status != "" && (root.page == "diagnostics" || root.page == "all" || (root.home && !root.online)): Button {
@@ -568,11 +596,22 @@ export component Flyout inherits Window {
                         }
                     }
                 }
-                if root.home && root.online: Readouts {
+                if root.feedback: LevelFeedback {
                     x: 12px;
-                    y: frame.height - 91px;
+                    y: frame.height - 87px;
                     width: frame.width - 24px;
-                    height: 40px;
+                    height: 35px;
+                    draft: root.level-draft.kind != "";
+                    remaining: self.draft || root.undo-timeout <= 0ms ? 0
+                        : clamp(1 - (animation-tick() - root.undo-start) / root.undo-timeout, 0, 1);
+                    change: self.draft ? root.level-draft : root.undo-change;
+                    undo => { root.undo-level(); }
+                }
+                if root.show-readouts && !root.feedback: Readouts {
+                    x: 12px;
+                    y: frame.height - 87px;
+                    width: frame.width - 24px;
+                    height: 35px;
                     metrics: root.data.metrics;
                     enabled: !root.busy;
                     clicked => { root.navigate("monitoring"); }
@@ -580,9 +619,9 @@ export component Flyout inherits Window {
                 if root.home: Footer {
                     profiles: root.online && root.has-profiles;
                     x: 0px;
-                    y: frame.height - 49px;
+                    y: frame.height - 46px;
                     width: frame.width;
-                    height: 49px;
+                    height: 46px;
                     online: root.online;
                     busy: root.busy;
                     update-available: root.update-state == "available" || root.update-state == "managed";
@@ -600,11 +639,13 @@ export component Flyout inherits Window {
             }
             sheet := Rectangle {
                 visible: root.modal;
-                width: frame.width;
-                height: min(frame.height, root.showing-result ? result.preferred-height + 6px
+                private property <length> inset: root.reviewing && review.route ? 10px : 0px;
+                x: self.inset;
+                width: frame.width - 2 * self.inset;
+                height: min(frame.height - 2 * self.inset, root.showing-result ? result.preferred-height + 6px
                     : root.reviewing ? max(190px, review.preferred-height + 6px)
                     : root.editor == "import" || root.editor == "rule" || root.editor == "profile" ? frame.height : root.editor == "rgb_color" ? 337px : 272px);
-                y: frame.height - (root.modal && !root.opening ? self.height : 0px);
+                y: frame.height - (root.modal && !root.opening ? self.height + self.inset : 0px);
                 animate y { duration: root.transitions && root.modal && !root.opening ? 180ms : 0ms; easing: ease-out; }
                 background: Theme.dark ? Theme.raised : Theme.surface;
                 border-radius: 17px;
@@ -623,6 +664,7 @@ export component Flyout inherits Window {
                     visible: root.reviewing;
                     details: root.quitting ? root.exit-details : root.preview;
                     levels: root.levels;
+                    graphics: root.graphics-review;
                     tune(index, settled) => { root.tune(index, settled); }
                     curve: root.curve;
                     points: root.points;

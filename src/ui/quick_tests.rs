@@ -76,29 +76,26 @@ pub(super) fn check(ui: &Flyout, app: &Rc<App>) {
     laptop.sensors.last_mut().unwrap().status = "cached".into();
     view::render_flyout(ui, &laptop);
     let next = ui.get_data();
-    assert!(original.metrics == next.metrics);
+    assert_eq!(next.metrics.row_count(), 0);
     assert!(original.mode.choices == next.mode.choices);
     assert!(original.graphics.choices == next.graphics.choices);
     assert!(original.shortcuts == next.shortcuts);
     assert!(brightness.choices == next.shortcuts.row_data(1).unwrap().choices);
-    assert!(
-        next.metrics
-            .iter()
-            .all(|m| m.value == "—" && m.unit.is_empty())
-    );
 
     // Only the active GPU supplies the compact status line.
     laptop.cpu.temperature_celsius = Some(85.);
     laptop.gpu[1].temperature_celsius = Some(42.);
     view::render_flyout(ui, &laptop);
     let hot = ui.get_data().metrics;
+    assert_eq!(hot.row_count(), 2);
     assert_eq!(hot.row_data(0).unwrap().warmth, 0.5);
     assert_eq!(hot.row_data(1).unwrap().value, "42");
     laptop.cpu.temperature_celsius = Some(48.);
     laptop.sensors[0].status = "cached".into();
     view::render_flyout(ui, &laptop);
-    let cached = ui.get_data().metrics.row_data(0).unwrap();
-    assert_eq!(cached.value, "—");
+    let remaining = ui.get_data().metrics;
+    assert_eq!(remaining.row_count(), 1);
+    assert_eq!(remaining.row_data(0).unwrap().title, "GPU");
     brightness_levels(ui, &laptop);
     let mut lights = laptop.clone();
     lights
@@ -276,7 +273,7 @@ fn navigation(panel: &Flyout, app: &Rc<App>, ready: &Response) {
     assert_eq!(panel.get_page(), "all");
     assert_eq!(panel.get_panel_height(), height);
     let sections = panel.get_sections();
-    assert_eq!(sections.row_count(), 4);
+    assert_eq!(sections.row_count(), 3);
     panel.set_expanded(true);
     assert_eq!(panel.get_panel_height(), 594.);
     assert!(panel.get_pages().iter().any(|p| p == "monitoring"));
@@ -342,6 +339,12 @@ fn navigation(panel: &Flyout, app: &Rc<App>, ready: &Response) {
     panel.invoke_back();
     assert_eq!(panel.get_page(), "overview");
     panel.invoke_navigate("settings".into());
+    panel.invoke_navigate("about".into());
+    app.receive(Request::new(Action::Status), Response::new(5, "Offline"));
+    assert_eq!(panel.get_page(), "about");
+    panel.invoke_back();
+    assert_eq!(panel.get_page(), "settings");
+    app.receive(Request::new(Action::Status), ready.clone());
     panel.invoke_navigate("updates".into());
     panel.set_proxy_draft("http://gateway:8080".into());
     app.hide_panel();
@@ -434,6 +437,98 @@ fn results(panel: &Flyout, app: &Rc<App>, ready: &Response) {
     app.receive(Request::new(Action::Status), other);
     assert!(panel.get_last_change().status.is_empty());
     app.receive(Request::new(Action::Status), ready.clone());
+}
+
+fn quick_level_guards(panel: &Flyout, app: &Rc<App>, ready: &Response) {
+    let token = panel
+        .get_data()
+        .shortcuts
+        .iter()
+        .find(|row| row.name == "display_brightness")
+        .unwrap()
+        .choices
+        .iter()
+        .find(|c| c.label == "40%")
+        .unwrap()
+        .token;
+    let poll = Request::new(Action::Status);
+
+    // A change detected during a background read must cancel the gesture
+    // before it can even request a preview.
+    panel.invoke_adjust(token.clone());
+    assert!(app.queued.borrow().as_ref().unwrap().dry_run);
+    let mut newer = ready.clone();
+    let state = newer.snapshot.as_mut().unwrap();
+    state
+        .capabilities
+        .iter_mut()
+        .find(|cap| cap.kind == "display_brightness")
+        .unwrap()
+        .current = json!(60);
+    app.receive(poll.clone(), newer);
+    assert!(app.queued.borrow().is_none() && !panel.get_busy());
+    assert!(!panel.get_error().is_empty());
+    panel.set_error("".into());
+    app.receive(poll.clone(), ready.clone());
+
+    let mut preview = ready.clone();
+    preview.data = json!([{"kind":"display_brightness","device":"internal","status":"preview",
+        "previous":75, "desired":40, "actual":75, "override_minutes":15}]);
+    panel.invoke_adjust(token.clone());
+    let request = app.queued.take().unwrap();
+    app.receive(request, preview.clone());
+    assert!(panel.get_confirmable() && !panel.get_preview().is_empty());
+    assert!(app.queued.borrow().is_none());
+    panel.invoke_answer(false);
+
+    // Hiding the panel invalidates an outstanding inline preview too.
+    preview.data[0]
+        .as_object_mut()
+        .unwrap()
+        .remove("override_minutes");
+    let epoch = app.panel_epoch.get();
+    panel.invoke_adjust(token.clone());
+    let request = app.queued.take().unwrap();
+    app.hide_panel();
+    app.show_panel(false).unwrap();
+    app.receive_for_epoch(epoch, request, preview);
+    assert!(!panel.get_busy() && !app.dialog() && app.queued.borrow().is_none());
+    assert!(panel.get_undo_change().kind.is_empty());
+    app.receive(poll.clone(), ready.clone());
+
+    // A completed receipt survives dismissal without carrying any permission
+    // to write. Reopening and undoing must still queue a dry run.
+    let mut preview = ready.clone();
+    preview.data = json!([{"kind":"display_brightness","device":"internal","status":"preview",
+        "previous":75, "desired":40, "actual":75}]);
+    panel.invoke_adjust(token);
+    app.receive(app.queued.take().unwrap(), preview.clone());
+    let write = app.queued.take().unwrap();
+    assert!(write.confirmed && !write.dry_run);
+    let state = preview.snapshot.as_mut().unwrap();
+    state.revision += 1;
+    state
+        .capabilities
+        .iter_mut()
+        .find(|c| c.kind == "display_brightness")
+        .unwrap()
+        .current = json!(40);
+    preview.data[0]["status"] = json!("verified");
+    preview.data[0]["actual"] = json!(40);
+    app.receive(write, preview.clone());
+    let receipt = panel.get_undo_change();
+    assert_eq!(receipt.previous, "75%");
+    assert_eq!(receipt.next, "40%");
+    app.hide_panel();
+    app.show_panel(false).unwrap();
+    app.receive(poll.clone(), preview);
+    assert_eq!(panel.get_undo_change(), receipt);
+    panel.invoke_undo_level();
+    let undo = app.queued.take().unwrap();
+    assert!(undo.dry_run && !undo.confirmed);
+    assert!(matches!(undo.action, Action::Set { change } if change.value == 75));
+    assert!(panel.get_undo_change().kind.is_empty());
+    app.receive(poll, ready.clone());
 }
 
 fn tuning(panel: &Flyout, app: &Rc<App>, ready: &Response) {
@@ -959,6 +1054,7 @@ fn interactions(panel: &Flyout, app: &Rc<App>, state: Snapshot) {
     }
     navigation(panel, app, &ready);
     results(panel, app, &ready);
+    quick_level_guards(panel, app, &ready);
     tuning(panel, app, &ready);
     battery_navigation(panel, app, ready.clone());
     thresholds(panel, app, ready.clone());
@@ -1034,6 +1130,8 @@ fn interactions(panel: &Flyout, app: &Rc<App>, state: Snapshot) {
     panel.invoke_navigate("gpu".into());
     app.receive(submit(), preview.clone());
     assert!(panel.get_confirmable() && panel.get_gpu_warning() && panel.get_risky());
+    assert_eq!(panel.get_graphics_review().previous, "hybrid");
+    assert_eq!(panel.get_graphics_review().target, "eco");
     assert_eq!(panel.get_panel_height(), 498.);
     panel.set_available_height(387.);
     assert_eq!(panel.get_panel_height(), 387.);

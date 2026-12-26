@@ -140,6 +140,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|preview| preview.0)
             .chain([
                 "tray",
+                "tray-authorize",
+                "tray-auto",
+                "tray-undo",
+                "tray-keyboard",
+                "graphics-review",
+                "about",
                 "all",
                 "tray-gpu",
                 "review",
@@ -179,7 +185,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ));
         let theme = options.theme.as_deref().unwrap_or(theme);
         let page = match name {
-            "tray" | "tray-local" | "tray-authorize" | "tray-offline" | "tray-hot" | "review" => {
+            "tray" | "tray-local" | "tray-undo" | "tray-authorize" | "tray-offline"
+            | "tray-hot" | "review" | "tray-auto" | "tray-keyboard" | "graphics-review" => {
                 "overview"
             }
             "tray-gpu" | "tray-gpu-enable" | "tray-gpu-local" | "tray-gpu-unknown"
@@ -262,6 +269,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let ui = view::new_flyout()?;
         ui.set_can_start_service(linux_local);
+        if matches!(
+            name,
+            "tray-auto" | "tray-undo" | "graphics-review" | "tray-keyboard"
+        ) {
+            office_rule(&mut snapshot, name == "tray-undo");
+        }
         if page == "profiles" {
             snapshot.automation.config_revision = 1;
         }
@@ -374,6 +387,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ..Default::default()
             });
         }
+        if name == "tray-undo" {
+            ui.set_undo_timeout(6000);
+            ui.set_undo_change(brightness_change());
+        }
+        if name == "graphics-review" {
+            ui.set_graphics_review(GraphicsReview {
+                previous: "hybrid".into(),
+                target: "discrete".into(),
+                reboot: true,
+            });
+            ui.set_gpu_warning(true);
+            ui.set_preview("gpu_switch".into());
+            ui.set_confirmable(true);
+        }
         if name == "last-change" {
             ui.set_last_change(partial_report());
             ui.set_showing_result(true);
@@ -445,6 +472,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = runtime.render(ui.window())?;
         let height = ui.get_panel_height().round() as u32;
         runtime.set_size(ui.window(), (width, height), scale)?;
+        if name == "tray-keyboard" {
+            runtime.render(ui.window())?;
+            runtime.click(&runtime.find_by_id(ui.window(), "quick-brightness")?)?;
+            runtime.press_key(ui.window(), slint::platform::Key::Home)?;
+            for _ in 0..7 {
+                runtime.press_key(ui.window(), slint::platform::Key::PageUp)?;
+            }
+            runtime.press_key(ui.window(), slint::platform::Key::LeftArrow)?;
+        }
         if name == "share-options" {
             runtime.render(ui.window())?;
             runtime.click(&runtime.find_by_id(ui.window(), "share-options")?)?;
@@ -532,6 +568,46 @@ fn partial_report() -> ChangeReport {
     )
 }
 
+fn brightness_change() -> LevelChange {
+    LevelChange {
+        kind: "display_brightness".into(),
+        previous: "45%".into(),
+        next: "70%".into(),
+        ..Default::default()
+    }
+}
+
+fn office_rule(s: &mut core::Snapshot, manual: bool) {
+    let rule = core::policy::Rule {
+        name: "Office".into(),
+        profile: "balanced".into(),
+        event: core::policy::Trigger::AcConnected,
+        disabled: false,
+        threshold: None,
+        restore_threshold: None,
+        duration_ms: None,
+        cooldown_ms: None,
+    };
+    s.automation = core::AutomationStatus {
+        enabled: true,
+        config_revision: 1,
+        active_rule: (!manual).then(|| rule.name.clone()),
+        override_until: manual.then_some(s.timestamp + 14 * 60_000),
+        rules: vec![rule.name.clone()],
+        automatic_profiles: vec![rule.profile.clone()],
+        rule_details: vec![core::RuleStatus { rule, error: None }],
+        ..Default::default()
+    };
+    for cap in &mut s.capabilities {
+        match cap.kind.as_str() {
+            "performance_profile" if manual => cap.current = "performance".into(),
+            "display_brightness" => cap.current = (if manual { 70 } else { 45 }).into(),
+            "display_refresh_rate" => cap.current = 120.into(),
+            _ => {}
+        }
+    }
+}
+
 fn brightness_review(ui: &Flyout) {
     let title = ui
         .global::<Words>()
@@ -564,6 +640,7 @@ fn tray_home_and_update_controls() -> Result<(), Box<dyn std::error::Error>> {
     dual_battery_profiles_keep_their_slot_assignments(&runtime)?;
     customize_the_tray_without_touching_hardware(&runtime)?;
     long_choices_wrap_and_active_settings_do_nothing(&runtime)?;
+    tray_preferences_and_compact_layout(&runtime)?;
     language_controls_switch_in_place(&runtime)
 }
 
@@ -1133,6 +1210,87 @@ fn customize_the_tray_without_touching_hardware(
 }
 
 #[cfg(test)]
+fn tray_preferences_and_compact_layout(
+    runtime: &SnapshotRuntime,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::{cell::Cell, rc::Rc};
+    let (mut state, mut history) = fixture::sample()?;
+    fixture::quick_panel(&mut state, &mut history, false);
+    let ui = view::new_flyout()?;
+    let window = ui.window();
+    ui.set_tray(true);
+    runtime.set_size(window, (360, 498), 1.)?;
+    let find = |id| runtime.find_by_id(window, id);
+    office_rule(&mut state, false);
+    view::render(&ui, &state, "overview", &history, 1);
+    runtime.render(window)?;
+    let bar = find("quick-automation")?;
+    assert!(find("quick-resume").is_err());
+    assert!(bar.bounds().y > find("quick-mode-balanced")?.bounds().y);
+    let managed = Rc::new(Cell::new(false));
+    let flag = managed.clone();
+    ui.on_navigate(move |page| flag.set(page == "automation"));
+    runtime.click(&bar)?;
+    assert!(managed.get());
+    office_rule(&mut state, true);
+    view::render(&ui, &state, "overview", &history, 1);
+    runtime.render(window)?;
+    let resume = Rc::new(Cell::new(false));
+    let flag = resume.clone();
+    ui.on_adjust(move |token| {
+        let action: core::Action = serde_json::from_str(&token).unwrap();
+        flag.set(matches!(action, core::Action::Automation { command } if command == "resume"));
+    });
+    runtime.click(&find("quick-resume")?)?;
+    assert!(resume.get());
+    fixture::local_rog(&mut state);
+    ui.set_can_elevate_controls(true);
+    runtime.set_size(window, (360, 498), 1.)?;
+    view::render(&ui, &state, "overview", &history, 1);
+    runtime.render(window)?;
+    let height = ui.get_panel_height();
+    assert!((218.0..330.0).contains(&height));
+    runtime.set_size(window, (360, height.round() as u32), 1.)?;
+    runtime.render(window)?;
+    assert!(find("quick-automation").is_err());
+    let share = find("footer-share")?.bounds();
+    assert!(share.y + share.height <= height && share.width > 55.);
+    assert!(find("footer-diagnostics").is_ok());
+    assert!(find("footer-monitoring").is_err());
+
+    ui.set_undo_change(brightness_change());
+    let undone = Rc::new(Cell::new(false));
+    let flag = undone.clone();
+    ui.on_undo_level(move || flag.set(true));
+    runtime.render(window)?;
+    runtime.click(&find("undo-level")?)?;
+    assert!(undone.get());
+    ui.set_undo_change(Default::default());
+
+    ui.set_page("settings".into());
+    runtime.set_size(window, (360, 498), 1.)?;
+    let weak = ui.as_weak();
+    ui.on_configure(move |key, value| {
+        assert_eq!(key, "launch_at_login");
+        weak.unwrap().set_launch_at_login(value == "true");
+    });
+    for expected in [true, false] {
+        runtime.render(window)?;
+        runtime.click(&find("launch-at-login")?)?;
+        assert_eq!(ui.get_launch_at_login(), expected);
+        assert!(!ui.get_start_minimized());
+    }
+    let weak = ui.as_weak();
+    ui.on_navigate(move |page| weak.unwrap().set_page(page));
+    runtime.render(window)?;
+    let about = find("settings-about")?;
+    assert!(about.bounds().y + about.bounds().height < 498.);
+    runtime.click(&about)?;
+    assert_eq!(ui.get_page(), "about");
+    Ok(())
+}
+
+#[cfg(test)]
 fn language_controls_switch_in_place(
     runtime: &SnapshotRuntime,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1271,11 +1429,21 @@ fn selected_presets_stand_out_in_both_themes(
         runtime.set_size(ui.window(), (360, 498), 1.0)?;
         view::render(&ui, &rog, "overview", &history, 1);
         let frame = runtime.render(ui.window())?;
-        for id in [
-            "quick-mode-balanced",
-            "quick-gpu-hybrid",
-            "quick-keyboard_backlight-2",
-        ] {
+        let mode_fill = |id: &str| -> Result<f64, Box<dyn std::error::Error>> {
+            let bounds = runtime.find_by_id(ui.window(), id)?.bounds();
+            let x = bounds.x.round() as usize + 14;
+            let y = bounds.y.round() as usize + 8;
+            Ok(luminance(
+                &frame.rgba8()[(y * frame.width() as usize + x) * 4..],
+            ))
+        };
+        let (selected, other) = (
+            mode_fill("quick-mode-balanced")?,
+            mode_fill("quick-mode-quiet")?,
+        );
+        let ratio = (selected.max(other) + 0.05) / (selected.min(other) + 0.05);
+        assert!(ratio >= 3.0, "{theme} mode fill contrast {ratio:.2}");
+        for id in ["quick-gpu-hybrid", "quick-keyboard_backlight-2"] {
             let bounds = runtime.find_by_id(ui.window(), id)?.bounds();
             let x = (bounds.x + bounds.width / 2.0).round() as usize;
             let y = (bounds.y + bounds.height).round() as usize - 5;
@@ -1302,7 +1470,7 @@ fn home_controls_respect_device_and_state(
     runtime.set_size(window, (360, 498), 1.0)?;
     let changes = Rc::new(RefCell::new(Vec::new()));
     let log = changes.clone();
-    ui.on_submit(move |token| {
+    ui.on_adjust(move |token| {
         let Action::Set { change } = serde_json::from_str(&token).unwrap() else {
             panic!("Expected a setting to preview")
         };
@@ -1354,14 +1522,18 @@ fn home_controls_respect_device_and_state(
     expect("keyboard_backlight", "keyboard", json!(0));
     let slider = find("quick-brightness")?;
     runtime.press(&slider)?;
+    assert!(find("level-keyboard").is_err());
     assert!(changes.borrow().is_empty());
     runtime.release(&slider)?;
     expect("display_brightness", "internal", json!(40));
     runtime.key_down(window, slint::platform::Key::Home)?;
     assert!(changes.borrow().is_empty());
     runtime.key_up(window, slint::platform::Key::Home)?;
+    assert!(find("level-keyboard").is_ok());
+    assert!(find("quick-monitor").is_err());
     assert!(changes.borrow().is_empty());
     runtime.press_key(window, slint::platform::Key::Escape)?;
+    assert!(find("level-keyboard").is_err() && find("quick-monitor").is_ok());
     runtime.press_key(window, slint::platform::Key::Return)?;
     assert!(changes.borrow().is_empty());
     runtime.press_key(window, slint::platform::Key::Home)?;
@@ -1384,7 +1556,7 @@ fn home_controls_respect_device_and_state(
     ui.on_navigate(move |page| log.borrow_mut().push(page.to_string()));
     click("quick-details-gpu")?;
     click("quick-monitor")?;
-    click("share-device")?;
+    click("footer-share")?;
     assert_eq!(pages.take(), ["gpu", "monitoring", "share"]);
     assert!(changes.borrow().is_empty());
 
