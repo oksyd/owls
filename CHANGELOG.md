@@ -1,8 +1,17 @@
+## [0.1.7] - 2026-12-26
+
+### 🚀 Features
+
+- Redesign tray controls and automation feedback
 ## [0.1.6] - 2026-12-26
 
 ### 🚀 Features
 
 - Expand tray hardware controls and automation management
+
+### ⚙️ Miscellaneous Tasks
+
+- Release owls version 0.1.6
 ## [0.1.5] - 2026-12-26
 
 ### 🐛 Bug Fixes
