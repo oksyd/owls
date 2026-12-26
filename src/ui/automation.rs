@@ -2,15 +2,36 @@
 use super::super::AutomationSummary;
 use super::{Action, Choice, Row, Snapshot, choice, model, row};
 use crate::core::{
-    AutomationStatus,
+    AutomationStatus, RuleStatus,
     policy::{Rule, Trigger},
     profile::BUILTINS,
 };
+
+const PROFILE_UNAVAILABLE: &str = "Profile unavailable for this device";
 
 fn usable(status: &AutomationStatus) -> bool {
     status.rule_details.iter().any(|entry| {
         !entry.rule.disabled && status.automatic_profiles.contains(&entry.rule.profile)
     })
+}
+
+// An enabled rule can be waiting for a fresh trigger after a failed
+// write, even while a different rule has applied successfully.
+fn problem<'a>(a: &AutomationStatus, entry: &'a RuleStatus) -> Option<&'a str> {
+    if entry.rule.disabled || a.config_error.is_some() {
+        return None;
+    }
+    entry.error.as_deref().or_else(|| {
+        (!a.automatic_profiles.contains(&entry.rule.profile)).then_some(PROFILE_UNAVAILABLE)
+    })
+}
+
+pub(super) fn warnings(s: &Snapshot) -> impl Iterator<Item = &RuleStatus> {
+    let a = &s.automation;
+    let running = s.service != "local" && a.enabled && !a.paused && a.override_until.is_none();
+    a.rule_details
+        .iter()
+        .filter(move |entry| running && problem(a, entry).is_some())
 }
 
 fn state(a: &AutomationStatus) -> &'static str {
@@ -57,6 +78,11 @@ pub(super) fn summary(s: &Snapshot) -> AutomationSummary {
         status: status.into(),
         ..Default::default()
     };
+    let mut warnings = warnings(s);
+    if let Some(first) = warnings.next() {
+        bar.attention = first.rule.name.as_str().into();
+        bar.issues = i32::try_from(1 + warnings.count()).unwrap_or(i32::MAX);
+    }
     if status == "enabled"
         && let Some(rule) = &a.active_rule
     {
@@ -121,6 +147,65 @@ pub(crate) fn describe(rule: &Rule, title: &impl Fn(&str) -> String) -> String {
     description
 }
 
+pub(crate) fn command_preview(
+    command: &str,
+    s: &Snapshot,
+    title: &impl Fn(&str) -> String,
+) -> String {
+    let mut lines = vec![format!(
+        "{}    →    {}",
+        title("automation"),
+        title(command)
+    )];
+    if matches!(command, "enable" | "resume") {
+        let a = &s.automation;
+        if command == "resume" && a.override_until.is_some() {
+            lines.push(title("override_ends"));
+        }
+        if usable(a) {
+            lines.push(title("rules_may_run"));
+        }
+        for entry in a.rule_details.iter().filter(|entry| !entry.rule.disabled) {
+            let rule = &entry.rule;
+            lines.push(format!("\n{}   ·   {}", rule.name, describe(rule, title)));
+            if let Some(error) = problem(a, entry) {
+                let hint = if a.automatic_profiles.contains(&rule.profile) {
+                    "rule_recheck"
+                } else {
+                    "rule_profile_unavailable"
+                };
+                lines.push(format!("{} · {}", title(error), title(hint)));
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+fn toggled(a: &AutomationStatus, rule: &Rule) -> Option<(&'static str, Rule)> {
+    // A missing profile can prevent enabling a rule, never disabling it.
+    if rule.disabled && !a.automatic_profiles.contains(&rule.profile) {
+        return None;
+    }
+    let mut next = rule.clone();
+    next.disabled = !rule.disabled;
+    Some((if next.disabled { "disable" } else { "enable" }, next))
+}
+
+pub(crate) fn toggle_label(a: &AutomationStatus, rule: &Rule) -> Option<&'static str> {
+    let previous = a.rule_details.iter().find(|r| r.rule.name == rule.name)?;
+    let (label, next) = toggled(a, &previous.rule)?;
+    (&next == rule).then_some(label)
+}
+
+// The editor and the shortcut share the service's verified save preview.
+// Only an exact change of the enabled flag may skip the editor.
+pub(crate) fn is_toggle(s: &Snapshot, action: &Action) -> bool {
+    let a = &s.automation;
+    matches!(action, Action::RuleSave { previous: Some(name), rule, revision }
+        if *revision != 0 && *revision == a.config_revision && a.config_error.is_none()
+            && *name == rule.name && toggle_label(a, rule).is_some())
+}
+
 pub(super) fn rows(s: &Snapshot, title: &impl Fn(&str) -> String) -> Vec<Row> {
     let a = &s.automation;
     let editable = a.config_revision != 0 && a.config_error.is_none();
@@ -131,7 +216,7 @@ pub(super) fn rows(s: &Snapshot, title: &impl Fn(&str) -> String) -> Vec<Row> {
         title("rule_service_update")
     } else if !a.rule_details.is_empty() && a.rule_details.iter().all(|entry| entry.rule.disabled) {
         title("Enable a rule before enabling automation")
-    } else if a.enabled
+    } else if status == "manual_override"
         && let Some(until) = a.override_until
     {
         let seconds = until.saturating_sub(s.timestamp).div_ceil(1000);
@@ -141,10 +226,17 @@ pub(super) fn rows(s: &Snapshot, title: &impl Fn(&str) -> String) -> Vec<Row> {
             seconds / 60,
             seconds % 60
         )
+    } else if status == "enabled"
+        && let Some(name) = &a.active_rule
+    {
+        format!("{} · {name}", title("active"))
     } else {
-        a.active_rule.clone().unwrap_or_default()
+        String::new()
     };
     let mut first = row("automation", &detail, status);
+    if warnings(s).next().is_some() {
+        first.status = "rule_attention".into();
+    }
     let toggle = if editable && (a.enabled || usable(a)) {
         Some(if a.enabled { "disable" } else { "enable" })
     } else {
@@ -152,12 +244,7 @@ pub(super) fn rows(s: &Snapshot, title: &impl Fn(&str) -> String) -> Vec<Row> {
     };
     first.choices = model(toggle.into_iter().map(command).chain(pause_action(a)));
     let mut result = vec![first];
-    let add = |previous: Option<String>, rule: Rule| {
-        let key = if previous.is_some() {
-            "edit_rule"
-        } else {
-            "create_rule"
-        };
+    let save = |key: &str, previous: Option<String>, rule: Rule| {
         choice(
             key,
             Action::RuleSave {
@@ -171,7 +258,8 @@ pub(super) fn rows(s: &Snapshot, title: &impl Fn(&str) -> String) -> Vec<Row> {
     if editable {
         let mut create = row("rules", "", &a.rules.len().to_string());
         if let Some(profile) = a.automatic_profiles.first() {
-            create.choices = model([add(
+            create.choices = model([save(
+                "create_rule",
                 None,
                 Rule {
                     name: String::new(),
@@ -198,17 +286,33 @@ pub(super) fn rows(s: &Snapshot, title: &impl Fn(&str) -> String) -> Vec<Row> {
         item.literal_name = true;
         if rule.disabled {
             item.value = "disabled".into();
-        } else if let Some(error) = &entry.error {
+        } else if let Some(error) = problem(a, entry) {
             item.detail = format!("{}\n{}", item.detail, title(error)).into();
+            if !a.automatic_profiles.contains(&rule.profile) {
+                item.detail =
+                    format!("{}\n{}", item.detail, title("rule_profile_unavailable")).into();
+            } else if status == "enabled" {
+                item.detail = format!("{}\n{}", item.detail, title("rule_wait_trigger")).into();
+            }
             item.status = "error".into();
-        } else if a.active_rule.as_ref() == Some(&rule.name) {
+        } else if status == "enabled" && a.active_rule.as_ref() == Some(&rule.name) {
             item.value = "active".into();
         }
         if editable {
-            // Keep editing available to disarm a blocked rule, even when
-            // every automatic profile currently needs missing hardware.
+            // Keep Delete in place if a device comes or goes during polling.
+            let switch = match toggled(a, rule) {
+                Some((label, next)) => save(label, Some(rule.name.clone()), next),
+                None => {
+                    item.detail = format!("{}\n{}", item.detail, title(PROFILE_UNAVAILABLE)).into();
+                    Choice {
+                        label: "enable".into(),
+                        ..Default::default()
+                    }
+                }
+            };
             item.choices = model([
-                add(Some(rule.name.clone()), rule.clone()),
+                save("edit_rule", Some(rule.name.clone()), rule.clone()),
+                switch,
                 choice(
                     "delete",
                     Action::RuleDelete {
@@ -235,7 +339,7 @@ pub(super) fn rows(s: &Snapshot, title: &impl Fn(&str) -> String) -> Vec<Row> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::RuleStatus;
+    use slint::Model;
 
     fn active() -> Snapshot {
         let rule = Rule {
@@ -273,6 +377,100 @@ mod tests {
         assert_eq!(summary(&s), AutomationSummary::default());
         s.automation.enabled = true;
         s.service = "local".into();
+        assert_eq!(summary(&s), AutomationSummary::default());
+    }
+
+    #[test]
+    fn only_an_exact_rule_switch_can_go_directly_to_review() {
+        let mut s = active();
+        s.automation.config_revision = 7;
+        let original = &mut s.automation.rule_details[0].rule;
+        original.event = Trigger::BatteryBelow;
+        original.threshold = Some(25.);
+        original.restore_threshold = Some(40.);
+        original.duration_ms = Some(2175);
+        original.cooldown_ms = Some(30_000);
+        let mut expected = original.clone();
+        expected.disabled = true;
+        s.automation.automatic_profiles.clear();
+        let page = rows(&s, &str::to_owned);
+        let action = |index| {
+            serde_json::from_str::<Action>(&page[2].choices.row_data(index).unwrap().token).unwrap()
+        };
+        assert!(!is_toggle(&s, &action(0)));
+        let mut disable = action(1);
+        assert!(is_toggle(&s, &disable));
+        let Action::RuleSave { rule, .. } = &mut disable else {
+            unreachable!()
+        };
+        assert_eq!(*rule, expected);
+        rule.cooldown_ms = None;
+        assert!(!is_toggle(&s, &disable));
+        s.automation.config_revision += 1;
+        assert!(!is_toggle(&s, &action(1)));
+        s.automation.rule_details[0].rule = expected;
+        let page = rows(&s, &str::to_owned);
+        assert!(page[2].choices.row_data(1).unwrap().token.is_empty());
+        assert_eq!(page[2].choices.row_data(2).unwrap().label, "delete");
+        assert!(page[2].detail.contains("Profile unavailable"));
+    }
+
+    #[test]
+    fn a_working_fallback_does_not_hide_a_failed_rule() {
+        let mut s = active();
+        s.automation.config_revision = 1;
+        let mut failed = s.automation.rule_details[0].clone();
+        failed.rule.name = "Office".into();
+        failed.error = Some("Readback mismatch".into());
+        s.automation.rule_details.push(failed);
+        let bar = summary(&s);
+        assert_eq!(bar.issues, 1);
+        assert_eq!(bar.attention, "Office");
+        assert!(bar.resume.is_empty());
+        let page = rows(&s, &str::to_owned);
+        assert_eq!(page[0].status, "rule_attention");
+        assert_eq!(page[0].detail, "active · quiet");
+        assert_eq!(page[2].value, "active");
+        assert_eq!(page[3].status, "error");
+        assert!(page[3].detail.contains("Readback mismatch"));
+        assert!(page[3].detail.contains("rule_wait_trigger"));
+        s.automation.rule_details[1].rule.disabled = true;
+        assert_eq!(summary(&s).issues, 0);
+        s.automation.rule_details[1].rule.disabled = false;
+        s.automation.rule_details[1].error = None;
+        assert_eq!(summary(&s).issues, 0);
+        assert!(rows(&s, &str::to_owned)[0].status.is_empty());
+    }
+
+    #[test]
+    fn resume_discloses_the_override_and_distinguishes_blocked_profiles() {
+        let mut s = active();
+        s.automation.active_rule = None;
+        let mut missing = s.automation.rule_details[0].clone();
+        missing.rule.name = "Dock".into();
+        missing.rule.profile = "Travel".into();
+        let mut disabled = missing.clone();
+        disabled.rule.name = "Skipped".into();
+        disabled.rule.disabled = true;
+        s.automation.rule_details[0].error = Some("Readback mismatch".into());
+        s.automation.rule_details.extend([missing, disabled]);
+        assert_eq!(summary(&s).issues, 2);
+        s.automation.override_until = Some(s.timestamp + 30_000);
+        assert_eq!(summary(&s).issues, 0);
+        let resume = command_preview("resume", &s, &str::to_owned);
+        assert!(resume.contains("override_ends") && resume.contains("rules_may_run"));
+        assert!(resume.contains("quiet   ·   plugged_in → balanced"));
+        assert!(resume.contains("Readback mismatch · rule_recheck"));
+        assert!(resume.contains("Dock") && resume.contains("rule_profile_unavailable"));
+        assert!(!resume.contains("Skipped"));
+        s.automation.override_until = None;
+        s.automation.paused = true;
+        assert_eq!(summary(&s).issues, 0);
+        assert!(!command_preview("pause", &s, &str::to_owned).contains("rules_may_run"));
+        s.automation.enabled = false;
+        s.automation.paused = false;
+        let enable = command_preview("enable", &s, &str::to_owned);
+        assert!(enable.contains("rules_may_run") && !enable.contains("override_ends"));
         assert_eq!(summary(&s), AutomationSummary::default());
     }
 

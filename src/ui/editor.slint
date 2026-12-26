@@ -1,13 +1,53 @@
 import { ComboBox, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
-import { Words, Theme, Label, Caption, Button, LevelRail } from "components.slint";
+import { Words, Theme, Label, Caption, Button, LevelRail, LevelScale } from "components.slint";
 import { ColorEditor, RgbCodec } from "lighting.slint";
 
 // The flyout owns these values across editor, review and temporary dismissal.
 // A draft contains no authorization to write hardware.
 export struct EditFields {
+    level-values: [float], level-unit: string, reported-level: float, reported-label: string,
     value: string, upper: string, selection: int, initial: int, initial-color: color, event: int,
     threshold: string, restore: string, delay: string, cooldown: string,
-    cpu-threshold: string, cpu-restore: string, disabled: bool, unavailable-profile: bool,
+    cpu-threshold: string, cpu-restore: string, disabled: bool,
+}
+
+export struct ChargeEdit {
+    start-down: string, start-up: string, stop-down: string, stop-up: string,
+    proposal: string, issue: string,
+}
+
+export global ChargeEditor {
+    pure callback inspect(string, string) -> ChargeEdit;
+}
+
+// Keep the field and its label together in short flyouts. Reopening a form
+// after review restores only the input, never the button that submitted it.
+export component DraftScroll inherits ScrollView {
+    in property <bool> editing;
+    private property <string> last-input;
+    private property <length> input-bottom;
+    out property <string> resume;
+    changed editing => { root.resume = self.editing ? root.last-input : ""; }
+    // A multi-line validation hint can shrink the viewport while typing.
+    changed visible-height => {
+        if root.editing {
+            root.content-y = min(root.content-y, self.visible-height - min(root.input-bottom, self.content-height));
+        }
+    }
+    public function reveal(key: string, top: length, extent: length) {
+        root.last-input = key;
+        root.input-bottom = top + extent;
+        root.content-y = clamp(root.content-y, -top, root.visible-height - top - min(extent, root.visible-height));
+    }
+    horizontal-scrollbar-policy: always-off;
+    content-width: self.visible-width;
+}
+
+export component DraftChoice inherits ComboBox {
+    in property <string> key;
+    in property <string> resume;
+    accessible-id: root.key;
+    changed resume => { if root.resume == root.key { self.focus(); } }
 }
 
 export component Field inherits VerticalLayout {
@@ -17,7 +57,12 @@ export component Field inherits VerticalLayout {
     in property <InputType> kind: InputType.number;
     in property <bool> enabled;
     in property <int> autofocus;
+    in property <string> resume;
+    out property <bool> focused: input.has-focus;
+    changed resume => { if root.resume == root.key { input.focus(); } }
     callback edit(string);
+    callback accept();
+    forward-focus: input;
     spacing: 4px;
     horizontal-stretch: 1;
     min-width: 0px;
@@ -30,9 +75,87 @@ export component Field inherits VerticalLayout {
         input-type: root.kind;
         text: root.value;
         edited(text) => { root.edit(text); }
+        accepted(_) => { root.accept(); }
     }
     init => { if root.autofocus > 0 { input.focus(); } }
     changed autofocus => { if root.autofocus > 0 { input.focus(); } }
+}
+
+export component ThresholdInput inherits VerticalLayout {
+    in property <string> label;
+    in property <string> key;
+    in property <string> value;
+    in property <string> lower;
+    in property <string> higher;
+    in property <int> autofocus;
+    in property <bool> enabled;
+    in property <string> resume;
+    out property <bool> focused: input.has-focus || decrease.focused || increase.focused;
+    changed resume => { if root.resume == root.key { input.focus(); } }
+    callback edit(string);
+    callback accept();
+    forward-focus: input;
+    min-width: 0px;
+    horizontal-stretch: 1;
+    spacing: 4px;
+    Caption { text: root.label; }
+    HorizontalLayout {
+        spacing: 3px;
+        decrease := Button {
+            accessible-id: root.key + "-down";
+            label: "−";
+            hint: root.label + " · " + @tr("Decrease by one step");
+            width: 34px;
+            height: 34px;
+            enabled: root.enabled && root.lower != "";
+            clicked => { root.edit(root.lower); }
+        }
+        input := LineEdit {
+            accessible-id: root.key;
+            accessible-label: root.label;
+            min-width: 0px;
+            horizontal-stretch: 1;
+            enabled: root.enabled;
+            input-type: InputType.number;
+            text: root.value;
+            edited(text) => { root.edit(text); }
+            accepted(_) => { root.accept(); }
+        }
+        increase := Button {
+            accessible-id: root.key + "-up";
+            label: "+";
+            hint: root.label + " · " + @tr("Increase by one step");
+            width: 34px;
+            height: 34px;
+            enabled: root.enabled && root.higher != "";
+            clicked => { root.edit(root.higher); }
+        }
+    }
+    init => { if root.autofocus > 0 { input.focus(); } }
+    changed autofocus => { if root.autofocus > 0 { input.focus(); } }
+}
+
+export component DraftHint inherits Label {
+    in property <string> issue;
+    in property <string> error;
+    in property <bool> online;
+    in property <bool> battery-rule;
+    accessible-id: "draft-hint";
+    wrap: word-wrap;
+    max-lines: 3;
+    color: error != "" || !online ? Theme.error
+        : issue == "Rule is unchanged" || issue == "missing_profile_name" || issue == "missing_rule_name" || issue == "Empty profile" || issue == "threshold_unchanged" ? Theme.subtle
+        : Theme.warning;
+    text: error != "" ? Words.title(error)
+        : !online ? @tr("Reconnect to preview this draft.")
+        : issue == "missing_rule_name" ? @tr("Enter a rule name.")
+        : issue == "missing_profile_name" ? @tr("Enter a profile name.")
+        : issue == "invalid_profile_name" ? @tr("Use letters, numbers, spaces, hyphens or underscores. Limit names to 64 characters and 128 bytes.")
+        : issue == "Empty profile" ? @tr("Choose at least one setting.")
+        : issue == "Invalid hysteresis thresholds" ? (battery-rule
+            ? @tr("Reset must be higher than the trigger. Use 0 to 100%.")
+            : @tr("Reset must be below the temperature trigger."))
+        : Words.title(issue);
 }
 
 component EditorButton inherits Button {
@@ -43,6 +166,8 @@ component EditorButton inherits Button {
 }
 
 export component LevelPicker inherits VerticalLayout {
+    in property <[float]> values;
+    in property <float> reported: -1;
     in property <string> label;
     in property <[string]> levels;
     in property <int> initial;
@@ -51,6 +176,9 @@ export component LevelPicker inherits VerticalLayout {
     in property <bool> enabled;
     in property <string> previous;
     in property <bool> reviewing;
+    in property <string> unit;
+    in property <string> typed;
+    callback edit(string, int);
     callback choose(int);
     callback settle(int, bool);
     out property <bool> rail-focused: rail.has-key-focus;
@@ -60,7 +188,8 @@ export component LevelPicker inherits VerticalLayout {
     }
     callback preview();
     spacing: 4px;
-    private property <string> reading: selection < 0 || selection >= levels.length ? Words.title("select_level") : levels[selection];
+    private property <string> reading: selection < 0 || selection >= levels.length
+        ? (previous == "" ? Words.title("select_level") : previous) : levels[selection] + root.unit;
     private property <bool> changed-value: selection >= 0 && initial != selection;
     HorizontalLayout {
         spacing: 6px;
@@ -70,11 +199,47 @@ export component LevelPicker inherits VerticalLayout {
             hint: @tr("Decrease by one step");
             label: "−";
             width: 38px; height: 34px;
-            enabled: root.enabled && root.selection > 0;
-            clicked => { root.pick(root.selection - 1, true); }
+            enabled: root.enabled && rail.adjacent(-1) >= 0;
+            clicked => { root.pick(rail.adjacent(-1), true); }
         }
-        Label {
-            text: root.reviewing ? root.previous + "  →  " + root.reading : root.changed-value && root.initial >= 0 ? root.levels[root.initial] + "  →  " + root.reading : root.reading;
+        if !root.reviewing: HorizontalLayout {
+            spacing: 4px;
+            cross-axis-alignment: center;
+            if root.previous != "": Label {
+                text: root.previous + " →";
+                width: min(self.preferred-width, root.width * 0.25);
+            }
+            LineEdit {
+                accessible-id: "level-value";
+                accessible-label: root.label + " " + root.unit;
+                min-width: 0px;
+                horizontal-stretch: 1;
+                enabled: root.enabled;
+                input-type: InputType.number;
+                placeholder-text: "—";
+                // The input owns its buffer while typing. Reflect an external
+                // step or drag without rewriting the buffer on every key.
+                private property <string> draft: root.typed != "" || root.selection < 0 || root.selection >= root.levels.length
+                    ? root.typed : root.levels[root.selection];
+                init => { self.text = self.draft; }
+                changed draft => { if self.text != self.draft { self.text = self.draft; } }
+                private property <int> activate: root.autofocus;
+                changed activate => { if self.activate > 1 && !decrease.enabled { self.focus(); } }
+                edited(value) => { root.edit(value, LevelScale.exact(root.levels, value)); }
+                accepted(_) => { if root.changed-value { root.preview(); } }
+                changed has-focus => { if self.has-focus { self.select-all(); } }
+                key-pressed(event) => {
+                    if event.modifiers.control || event.modifiers.alt || event.modifiers.meta || event.modifiers.shift { return reject; }
+                    if event.text != Key.UpArrow && event.text != Key.DownArrow { return reject; }
+                    let next = rail.adjacent(event.text == Key.UpArrow ? 1 : -1);
+                    if next >= 0 { root.pick(next, true); }
+                    return accept;
+                }
+            }
+            if root.unit != "": Caption { text: root.unit; width: self.preferred-width; }
+        }
+        if root.reviewing: Label {
+            text: root.previous + "  →  " + root.reading;
             color: root.changed-value ? Theme.focus : Theme.text;
             font-size: root.selection < 0 ? 13px : 18px;
             font-weight: 600;
@@ -86,15 +251,16 @@ export component LevelPicker inherits VerticalLayout {
             hint: @tr("Increase by one step");
             label: "+";
             width: 38px; height: 34px;
-            enabled: root.enabled && root.selection < root.levels.length - 1;
-            clicked => { root.pick(root.selection + 1, true); }
+            enabled: root.enabled && rail.adjacent(1) >= 0;
+            clicked => { root.pick(rail.adjacent(1), true); }
         }
     }
     rail := LevelRail {
         accessible-id: root.reviewing ? "review-level-picker" : "level-picker";
         accessible-label: root.label + " · " + root.reading;
-        count: root.levels.length;
-        position: root.selection;
+        values: root.values;
+        position: root.selection >= 0 && root.selection < root.values.length ? root.values[root.selection]
+            : root.typed.is-float() ? root.typed.to-float() : root.reported;
         enabled: root.enabled && self.count > 0;
         adjust(index) => { root.pick(index, !self.dragging); }
         released => { if root.reviewing { root.settle(root.selection, true); } }
@@ -102,25 +268,25 @@ export component LevelPicker inherits VerticalLayout {
         abandon => { root.pick(root.initial, true); }
     }
     HorizontalLayout {
-        Caption { text: root.levels.length > 0 ? root.levels[0] : ""; }
-        Caption { text: root.levels.length > 0 ? root.levels[root.levels.length - 1] : ""; horizontal-alignment: right; }
+        Caption { text: root.levels.length > 0 ? root.levels[0] + root.unit : ""; }
+        Caption { text: root.levels.length > 0 ? root.levels[root.levels.length - 1] + root.unit : ""; horizontal-alignment: right; }
     }
     init => { if !root.reviewing { rail.focus(); } }
     // Start on the keyboard-adjustable rail. When Tab wraps from the footer,
-    // visit the step buttons as well.
+    // visit the first enabled control, including the input at minimum.
     changed autofocus => {
-        if root.reviewing { rail.focus(); }
-        else if root.autofocus > 1 && decrease.enabled { decrease.focus(); }
-        else if root.autofocus > 1 && increase.enabled { increase.focus(); }
-        else { rail.focus(); }
+        if root.reviewing || root.autofocus == 1 { rail.focus(); }
+        else if decrease.enabled { decrease.focus(); }
     }
 }
 
 export component Editor inherits FocusScope {
     in property <string> name;
     in property <string> error;
+    in property <string> issue;
     in property <string> prompt;
     in property <bool> busy;
+    in property <bool> cancellable;
     in property <bool> online;
     in property <bool> can-start;
     in property <[string]> options;
@@ -128,26 +294,34 @@ export component Editor inherits FocusScope {
     callback next();
     callback retry();
     callback cancel();
+    callback edited();
+    changed fields => { root.edited(); }
     private property <bool> rule: name == "rule";
     private property <bool> color: name == "rgb_color";
     private property <bool> pair: name == "battery_charge_threshold";
+    private property <ChargeEdit> charge: ChargeEditor.inspect(fields.value, fields.upper);
+    private property <string> validation: root.issue == "" && root.pair ? root.charge.issue : root.issue;
     private property <bool> importing: name == "import";
     private property <bool> discrete: !rule && options.length > 0;
-    private property <bool> blocked-rule: rule && !fields.disabled && fields.unavailable-profile
-        && fields.selection == options.length - 1;
     private property <color> tone: color ? RgbCodec.decode(fields.value) : transparent;
-    private property <bool> can-preview: online && !busy && !blocked-rule
+    private property <bool> can-preview: online && !busy && validation == ""
         && (!color || (tone.alpha > 0 && tone != fields.initial-color))
         && (!discrete || (fields.selection >= 0 && fields.selection != fields.initial));
     // Limit tab traversal to the sheet. Shift-Tab on the first input reaches
     // this scope before the controls behind the sheet.
     private property <int> autofocus: 1;
+    changed enabled => { if self.enabled && !root.rule { root.autofocus += 1; } }
     changed has-focus => {
         if self.has-focus {
             if preview.enabled { preview.focus(); } else { cancel-button.focus(); }
         }
     }
     capture-key-pressed(event) => {
+        if (root.rule || root.importing) && event.text == Key.Return && event.modifiers.control
+            && !event.modifiers.shift && !event.modifiers.alt && !event.modifiers.meta {
+            if !event.repeat && root.can-preview { root.next(); }
+            return accept;
+        }
         if event.text == Key.Tab && !event.modifiers.shift
                 && (preview.focused || (!preview.enabled && cancel-button.focused)) {
             root.autofocus += 1;
@@ -185,9 +359,8 @@ export component Editor inherits FocusScope {
             }
         }
         Rectangle { height: 1px; background: Theme.border; }
-        editor := ScrollView {
-            horizontal-scrollbar-policy: always-off;
-            content-width: self.visible-width;
+        editor := DraftScroll {
+            editing: root.enabled && !root.busy;
             content-height: form.preferred-height;
             form := VerticalLayout {
                 width: editor.visible-width;
@@ -199,12 +372,24 @@ export component Editor inherits FocusScope {
                 }
                 if root.discrete: LevelPicker {
                     label: Words.title(root.name);
+                    values: root.fields.level-values;
+                    reported: root.fields.reported-level;
+                    previous: root.fields.reported-label;
                     levels: root.options;
                     selection: root.fields.selection;
                     initial: root.fields.initial;
                     autofocus: root.autofocus;
                     enabled: !root.busy;
-                    choose(level) => { root.fields.selection = level; }
+                    unit: root.fields.level-unit;
+                    typed: root.fields.value;
+                    edit(value, index) => {
+                        root.fields.selection = index;
+                        root.fields.value = index >= 0 && index == root.fields.initial && value == root.options[index] ? "" : value;
+                    }
+                    choose(level) => {
+                        root.fields.value = "";
+                        root.fields.selection = level;
+                    }
                     preview => { if root.can-preview { root.next(); } }
                 }
                 if root.importing: TextEdit {
@@ -221,19 +406,33 @@ export component Editor inherits FocusScope {
                     font-size: 14px;
                     wrap: word-wrap;
                 }
+                if root.pair && root.fields.reported-label != "": Label {
+                    accessible-id: "charge-preview-values";
+                    accessible-role: text;
+                    text: root.fields.reported-label + (root.charge.proposal == "" ? "" : "   →   " + root.charge.proposal);
+                    horizontal-alignment: center;
+                    font-weight: 600;
+                    color: root.charge.proposal == "" ? Theme.subtle : Theme.focus;
+                }
                 if root.pair: HorizontalLayout {
                     spacing: 12px;
-                    Field {
+                    ThresholdInput {
                         label: @tr("Start below (%)"); key: "charge-start";
                         value: root.fields.value;
+                        lower: root.charge.start-down;
+                        higher: root.charge.start-up;
                         autofocus: root.autofocus; enabled: !root.busy;
                         edit(value) => { root.fields.value = value; }
+                        accept => { stop.focus(); }
                     }
-                    Field {
+                    stop := ThresholdInput {
                         label: @tr("Stop at (%)"); key: "charge-stop";
                         value: root.fields.upper;
+                        lower: root.charge.stop-down;
+                        higher: root.charge.stop-up;
                         enabled: !root.busy;
                         edit(value) => { root.fields.upper = value; }
+                        accept => { if root.can-preview { root.next(); } }
                     }
                 }
                 if root.color: ColorEditor {
@@ -247,23 +446,23 @@ export component Editor inherits FocusScope {
                     key: "control-value"; value: root.fields.value;
                     enabled: !root.busy; autofocus: root.autofocus;
                     edit(value) => { root.fields.value = value; }
+                    accept => { if root.can-preview { root.next(); } }
                 }
                 if root.rule: Field {
+                    resume: editor.resume;
+                    changed focused => { if self.focused { editor.reveal(self.key, self.y, self.height); } }
                     key: "rule-name"; label: @tr("Rule name"); kind: InputType.text;
                     value: root.fields.value;
                     autofocus: root.autofocus; enabled: !root.busy;
                     edit(value) => { root.fields.value = value; }
                 }
-                if root.blocked-rule: Caption {
-                    text: Words.title("rule_profile_unavailable");
-                    color: Theme.warning;
-                    wrap: word-wrap;
-                }
                 if root.rule: VerticalLayout {
                     spacing: 4px;
                     Caption { text: @tr("When"); }
-                    ComboBox {
-                        accessible-id: "rule-trigger";
+                    DraftChoice {
+                        key: "rule-trigger";
+                        resume: editor.resume;
+                        changed has-focus => { if self.has-focus { editor.reveal(self.key, parent.y, parent.height); } }
                         accessible-label: @tr("When");
                         enabled: !root.busy;
                         model: [@tr("Plugged in"), @tr("On battery"), @tr("Battery below"), @tr("CPU temperature above")];
@@ -275,6 +474,8 @@ export component Editor inherits FocusScope {
                     spacing: 10px;
                     Field {
                         label: root.fields.event == 2 ? @tr("Below (%)") : @tr("Above (°C)");
+                        resume: editor.resume;
+                        changed focused => { if self.focused { editor.reveal(self.key, parent.y, parent.height); } }
                         key: "rule-threshold";
                         value: root.fields.event == 2 ? root.fields.threshold : root.fields.cpu-threshold;
                         kind: InputType.decimal; enabled: !root.busy;
@@ -285,6 +486,8 @@ export component Editor inherits FocusScope {
                     }
                     Field {
                         label: root.fields.event == 2 ? @tr("Reset at (%)") : @tr("Reset at (°C)");
+                        resume: editor.resume;
+                        changed focused => { if self.focused { editor.reveal(self.key, parent.y, parent.height); } }
                         key: "rule-reset";
                         value: root.fields.event == 2 ? root.fields.restore : root.fields.cpu-restore;
                         kind: InputType.decimal; enabled: !root.busy;
@@ -297,8 +500,10 @@ export component Editor inherits FocusScope {
                 if root.rule: VerticalLayout {
                     spacing: 4px;
                     Caption { text: @tr("Apply profile"); }
-                    ComboBox {
-                        accessible-id: "editor-choice";
+                    DraftChoice {
+                        key: "editor-choice";
+                        resume: editor.resume;
+                        changed has-focus => { if self.has-focus { editor.reveal(self.key, parent.y, parent.height); } }
                         accessible-label: @tr("Apply profile");
                         enabled: !root.busy;
                         min-width: 0px;
@@ -311,15 +516,20 @@ export component Editor inherits FocusScope {
                     spacing: 10px;
                     Field {
                         label: @tr("Hold for (s)"); key: "rule-duration";
+                        resume: editor.resume;
+                        changed focused => { if self.focused { editor.reveal(self.key, parent.y, parent.height); } }
                         value: root.fields.delay;
                         kind: InputType.decimal; enabled: !root.busy;
                         edit(value) => { root.fields.delay = value; }
                     }
                     Field {
                         label: @tr("Cooldown (s)"); key: "rule-cooldown";
+                        resume: editor.resume;
+                        changed focused => { if self.focused { editor.reveal(self.key, parent.y, parent.height); } }
                         value: root.fields.cooldown;
                         kind: InputType.decimal; enabled: !root.busy;
                         edit(value) => { root.fields.cooldown = value; }
+                        accept => { if root.can-preview { root.next(); } }
                     }
                 }
                 if root.rule && root.error == "": Caption {
@@ -328,20 +538,21 @@ export component Editor inherits FocusScope {
                 }
             }
         }
-        if root.error != "" || !root.online: Label {
-            text: root.error != "" ? Words.title(root.error) : @tr("Reconnect to preview this draft.");
-            color: Theme.error;
-            wrap: word-wrap;
-            max-lines: 3;
+        if root.error != "" || !root.online || (root.validation != "" && root.validation != "missing_toml"): DraftHint {
+            error: root.error;
+            issue: root.validation;
+            online: root.online;
+            battery-rule: root.fields.event == 2;
         }
         HorizontalLayout {
             spacing: 8px;
             cancel-button := EditorButton {
-                label: @tr("Cancel"); enabled: !root.busy;
+                label: @tr("Cancel"); enabled: !root.busy || root.cancellable;
                 clicked => { root.cancel(); }
             }
             preview := EditorButton {
                 accessible-id: "editor-preview";
+                hint: self.label + (root.online && (root.rule || root.importing) ? " · Ctrl+Enter" : "");
                 label: root.busy ? @tr("Waiting…") : root.can-start ? Words.title("start_service") : !root.online ? @tr("Retry") : @tr("Preview");
                 enabled: !root.busy && (!root.online || root.can-preview);
                 solid: true;

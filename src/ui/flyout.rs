@@ -1,11 +1,21 @@
 //! Closing the popup invalidates its preview, including replies still in flight.
 use super::{
-    Action, App, Flight, Flyout, Request, Response, Snapshot, Tray, Words, editor::Draft,
+    Action, Activity, App, Decision, Flight, Flyout, Request, Response, ResultView, Snapshot, Tray,
+    Words,
+    editor::{Draft, Editing},
     session_change, view,
 };
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
-use slint::{ComponentHandle, Image, Model, PlatformError};
+use slint::{ComponentHandle, Image, PlatformError};
 use std::rc::Rc;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum PanelState {
+    #[default]
+    Normal,
+    Minimized,
+    DismissWhenIdle,
+}
 
 pub(super) fn cancel_on_hide(request: &Request) -> bool {
     request.dry_run
@@ -15,46 +25,78 @@ pub(super) fn cancel_on_hide(request: &Request) -> bool {
         )
 }
 
-pub(super) fn process_list(ui: &Flyout, response: &Response) -> String {
-    let label = |key: &str| ui.global::<Words>().invoke_title(key.into()).to_string();
-    if !response.success {
-        return label(&response.message);
-    }
-    let Some(rows) = response.data.as_array() else {
-        return label("unavailable");
-    };
-    if rows.is_empty() {
-        return label("gpu_free");
-    }
-    let mut lines = vec![label("gpu_processes")];
-    for row in rows {
-        lines.push(format!(
-            "{}  ·  PID {}  ·  {}",
-            view::raw(&row["name"]),
-            view::raw(&row["pid"]),
-            view::raw(&row["device"])
-        ));
-    }
-    lines.join("\n")
-}
-
 impl App {
     pub(super) fn panel_visible(&self) -> bool {
-        self.ui.upgrade().is_some_and(|ui| ui.window().is_visible())
+        self.panel_state.get() != PanelState::Minimized
+            && self
+                .ui
+                .upgrade()
+                .is_some_and(|ui| ui.window().is_visible() && !ui.window().is_minimized())
     }
 
-    fn lost_focus(self: &Rc<Self>) {
-        // Without a tray there is no way to recall a hidden panel.
-        if !matches!(self.flight.get(), Flight::Authorizing | Flight::Writing)
-            && self.tray.is_some()
-            && self.ui.upgrade().is_some_and(|ui| !ui.get_pinned())
+    pub(super) fn focus_changed(self: &Rc<Self>, focused: bool) {
+        let Some(ui) = self.ui.upgrade().filter(|ui| ui.window().is_visible()) else {
+            return;
+        };
+        if !focused && ui.get_level_draft().dragging {
+            ui.set_level_draft(Default::default());
+        }
+        if focused {
+            if self.panel_state.replace(PanelState::Normal) == PanelState::Minimized {
+                ui.window().set_minimized(false);
+                self.paint();
+                self.resume_panel(&ui);
+            }
+        } else if self.panel_state.get() == PanelState::Minimized
+            || ui.window().is_minimized()
+            || ui
+                .window()
+                .with_winit_window(|native| native.is_minimized())
+                == Some(Some(true))
         {
+            self.minimized();
+        } else if ui.get_tray() && !ui.get_pinned() {
+            // Native permission prompts temporarily take focus. Keep the
+            // panel until the request settles or focus returns.
+            if matches!(self.flight.get(), Flight::Authorizing | Flight::Writing) {
+                self.panel_state.set(PanelState::DismissWhenIdle);
+                return;
+            }
             self.hide_panel();
         }
     }
 
+    fn minimized(&self) {
+        if self.panel_state.replace(PanelState::Minimized) != PanelState::Minimized {
+            self.history.borrow_mut().interrupt();
+        }
+    }
+
+    pub(super) fn settle_focus(&self, ui: &Flyout) {
+        if ui.window().is_minimized() {
+            self.minimized();
+        } else if self.flight.get() == Flight::Idle
+            && self.panel_state.get() == PanelState::DismissWhenIdle
+        {
+            self.panel_state.set(PanelState::Normal);
+            if ui.get_tray()
+                && !ui.get_pinned()
+                && !ui.get_busy()
+                && !ui.get_modal()
+                && ui.get_active_error().is_empty()
+                && ui.get_connection_error().is_empty()
+            {
+                let message = ui.get_message();
+                if !message.is_empty() {
+                    self.unread_success.replace(Some(message.to_string()));
+                }
+                self.conceal(ui);
+            }
+        }
+    }
+
     pub(super) fn dismiss_panel(self: &Rc<Self>, close: bool) {
-        if self.tray.is_none() || close && !self.config.borrow().ui.close_to_tray {
+        if self.tray.borrow().is_none() || close && !self.config.borrow().ui.close_to_tray {
             self.request_exit();
         } else if !self.updater.replacing.get() {
             self.hide_panel();
@@ -66,9 +108,24 @@ impl App {
     fn cancel_reads(&self, panel: &Flyout) {
         self.quick_levels.cancel_pending(panel);
         self.panel_epoch.set(self.panel_epoch.get().wrapping_add(1));
-        if self.queued.borrow().as_ref().is_some_and(cancel_on_hide) {
-            self.queued.take();
-            panel.set_busy(false);
+        match self.flight.get() {
+            Flight::Reading => {
+                self.flight.set(Flight::Idle);
+                if let Some(job) = self.read_abort.take() {
+                    job.abort();
+                }
+            }
+            Flight::StartQueued => self.flight.set(Flight::Poll),
+            Flight::Poll if !self.writing() => {
+                self.queued.take();
+            }
+            _ => {}
+        }
+        if !self.writing()
+            && self.flight.get() != Flight::Authorizing
+            && !self.updater.replacing.get()
+        {
+            panel.set_activity(Activity::Idle);
         }
         self.invalidate_review();
     }
@@ -77,45 +134,97 @@ impl App {
         let Some(panel) = self.ui.upgrade().filter(|p| p.window().is_visible()) else {
             return;
         };
-        self.cancel_reads(&panel);
-        panel.set_showing_result(false);
+        self.conceal(&panel);
+        self.schedule();
+    }
+
+    fn conceal(&self, panel: &Flyout) {
+        self.panel_state.set(PanelState::Normal);
+        self.history.borrow_mut().interrupt();
+        self.cancel_reads(panel);
+        // Browsing a receipt should not lock the native menu after dismissal.
+        // An unacknowledged failure or pending change must survive reopening.
+        if panel.get_result_view() == ResultView::History {
+            panel.set_result_view(ResultView::Closed);
+        }
+        panel.set_decision(Decision::None);
         panel.set_exit_warning(Default::default());
         self.feedback.stop();
         panel.set_message("".into());
         let _ = panel.hide();
         // Keep drafts in memory only. A fresh preview is required on return.
-        if !self.unsaved(&panel) {
+        let resume = self.edited(panel)
+            || panel.get_page() == "updates"
+                && (panel.get_unsaved_proxy() || self.updater.manual_in_progress())
+            || panel.get_page() == "share"
+                && (panel.get_share_editing()
+                    || self.share.has_draft(panel)
+                    || self.share.export_in_progress());
+        if !resume {
+            if self.editing.borrow().is_some() {
+                self.dismiss();
+            }
             self.trail.borrow_mut().clear();
             panel.set_page("overview".into());
-            self.share.clear(&panel);
+            panel.invoke_reset_home();
+            self.share.leave(panel);
         }
         panel.set_pinned(false);
         panel.set_expanded(false);
-        self.schedule();
     }
 
     pub(super) fn show_panel(self: &Rc<Self>, from_tray: bool) -> Result<(), PlatformError> {
         let Some(ui) = self.ui.upgrade() else {
             return Ok(());
         };
-        if self.panel_visible() {
-            return Ok(());
+        let previous = self.panel_state.replace(PanelState::Normal);
+        let restoring = ui.window().is_minimized() || previous == PanelState::Minimized;
+        if ui.window().is_minimized() {
+            ui.window().set_minimized(false);
         }
-        self.anchor.reset(from_tray && ui.get_tray());
-        self.paint();
-        self.anchor.prepare(&ui);
-        ui.show()?;
-        if let Some(message) = self.unread_success.take() {
-            self.notify_success(&ui, &message);
+        if ui.window().is_visible() {
+            ui.window().with_winit_window(|native| {
+                if restoring && native.is_minimized() == Some(true) {
+                    native.set_minimized(false);
+                }
+                native.focus_window();
+            });
+            if !restoring {
+                return Ok(());
+            }
+            self.paint();
+        } else {
+            self.anchor.reset(from_tray && ui.get_tray());
+            self.paint();
+            self.anchor.prepare(&ui);
+            ui.show()?;
+        }
+        self.resume_panel(&ui);
+        Ok(())
+    }
+
+    fn resume_panel(self: &Rc<Self>, ui: &Flyout) {
+        // A live undo strip already explains the result. After expiry the
+        // original receipt still gives feedback on the first reopening.
+        if let Some(message) = self.unread_success.take()
+            && ui.get_undo_change().kind.is_empty()
+        {
+            self.notify_success(ui, &message);
         }
         if self.flight.get() == Flight::Idle {
             self.send(Request::new(Action::Status));
         }
-        Ok(())
     }
 
     pub(super) fn dialog(&self) -> bool {
         self.ui.upgrade().is_some_and(|ui| ui.get_modal())
+    }
+
+    pub(super) fn edited(&self, ui: &Flyout) -> bool {
+        self.editing
+            .borrow()
+            .as_ref()
+            .is_some_and(|edit| edit.changed(ui))
     }
 
     pub(super) fn profile_editor(
@@ -127,7 +236,8 @@ impl App {
         match super::profiles::Draft::open(ui, state, profile) {
             Ok(draft) => {
                 ui.set_profile_copied(false);
-                self.editing.replace(Some(Draft::Profile(draft)));
+                self.editing
+                    .replace(Some(Editing::begin(ui, Draft::Profile(draft))));
             }
             Err(error) => ui.set_error(error.into()),
         }
@@ -152,14 +262,13 @@ impl App {
         if state.service == "local" && !session_change(state, &action) {
             return;
         }
-        if matches!(
-            &action,
-            Action::ProfileImport { .. } | Action::RuleSave { .. }
-        ) || matches!(&action, Action::Set { change } if change.value.is_null())
+        if matches!(&action, Action::ProfileImport { .. })
+            || matches!(&action, Action::RuleSave { .. } if !view::automation::is_toggle(state, &action))
+            || matches!(&action, Action::Set { change } if change.value.is_null())
         {
             match Draft::open(&ui, state, action) {
                 Ok(draft) => {
-                    self.editing.replace(Some(draft));
+                    self.editing.replace(Some(Editing::begin(&ui, draft)));
                 }
                 Err(error) => ui.set_error(error.into()),
             }
@@ -175,11 +284,12 @@ impl App {
 
     pub(super) fn finish_edit(self: &Rc<Self>) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if ui.get_busy() || ui.get_quitting() || !ui.get_online() || !ui.get_preview().is_empty() {
+        if ui.get_busy() || ui.get_deciding() || !ui.get_online() || ui.get_has_preview() {
             return;
         }
-        let (draft, snapshot) = (self.editing.borrow(), self.snapshot.borrow());
-        let (Some(draft), Some(s)) = (draft.as_ref(), snapshot.as_ref()) else {
+        let (editing, snapshot) = (self.editing.borrow(), self.snapshot.borrow());
+        let (Some(draft), Some(s)) = (editing.as_ref().map(|edit| &edit.draft), snapshot.as_ref())
+        else {
             return;
         };
         if !draft.connected(s) {
@@ -200,13 +310,10 @@ impl App {
     pub(super) fn answer(self: &Rc<Self>, yes: bool) {
         let Some(ui) = self.ui.upgrade() else { return };
         if ui.get_busy() {
-            if !yes && !self.writing() && ui.get_levels().labels.row_count() > 0 {
+            if !yes && ui.get_cancellable() && !self.writing() {
                 self.cancel_reads(&ui);
+                self.schedule();
             }
-            return;
-        }
-        if ui.get_showing_result() {
-            ui.set_showing_result(false);
             return;
         }
         if ui.get_quitting() {
@@ -217,10 +324,35 @@ impl App {
             }
             return;
         }
-        if ui.get_preview().is_empty() {
+        if ui.get_inspecting() {
+            ui.set_gpu_clients(Default::default());
+            return;
+        }
+        if ui.get_showing_result() {
+            ui.set_result_view(ResultView::Closed);
+            return;
+        }
+        let decision = ui.get_decision();
+        if decision != Decision::None {
+            ui.set_decision(Decision::None);
+            if yes {
+                self.accept_decision(&ui, decision);
+            }
+            return;
+        }
+        if !ui.get_has_preview() {
             if !yes {
-                self.dismiss();
-                self.paint();
+                if self
+                    .editing
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|edit| edit.confirm_discard(&ui))
+                {
+                    ui.set_decision(Decision::Discard);
+                } else {
+                    self.dismiss();
+                    self.paint();
+                }
             }
             return;
         }
@@ -242,8 +374,10 @@ impl App {
         self.recheck.stop();
         if let Some(ui) = self.ui.upgrade() {
             ui.set_preview("".into());
+            ui.set_plan(Default::default());
             ui.set_levels(Default::default());
             ui.set_graphics_review(Default::default());
+            ui.set_gpu_clients(Default::default());
             ui.set_confirmable(false);
             ui.set_curve("".into());
             ui.set_points(Default::default());
@@ -254,6 +388,7 @@ impl App {
         self.invalidate_review();
         self.editing.take();
         if let Some(ui) = self.ui.upgrade() {
+            ui.set_decision(Decision::None);
             ui.set_editor("".into());
             ui.set_edit_fields(Default::default());
             ui.set_edit_options(Default::default());
@@ -279,33 +414,128 @@ impl App {
     }
 }
 
-pub(super) fn tray_image() -> Result<Image, PlatformError> {
+pub(super) fn tray_image(light: bool) -> Result<Image, PlatformError> {
     // A native tray host consumes pixel data, not the desktop theme's SVG brush.
-    #[cfg(windows)]
-    let light = super::windows::light_taskbar();
-    #[cfg(target_os = "linux")]
-    let light = false;
     let svg = include_str!("assets/branding/owls-symbolic.svg")
         .replace("currentColor", if light { "#192536" } else { "#F2F3F4" });
     Image::load_from_svg_data(svg.as_bytes())
         .map_err(|_| PlatformError::Other("Cannot load Owls tray icon".into()))
 }
 
-pub(super) fn bind(app: &Rc<App>, tray: &Tray) {
-    if let Some(ui) = app.ui.upgrade() {
-        let menu = tray.as_weak();
-        ui.on_shortcuts_locked(move |locked| {
-            if let Some(tray) = menu.upgrade() {
-                tray.set_shortcuts_locked(locked);
+impl App {
+    /// The tray is optional and may come and go independently of the window.
+    /// Keep the existing window and all of its navigation and editor state.
+    pub(super) fn set_tray_host(
+        self: &Rc<Self>,
+        ui: &Flyout,
+        available: bool,
+    ) -> Result<(), PlatformError> {
+        if available == self.tray.borrow().is_some() {
+            return Ok(());
+        }
+        if !available {
+            // Restore the window before releasing the last Slint surface.
+            // Dropping the tray first would end the event loop.
+            if !ui.window().is_visible() && !self.updater.replacing.get() {
+                self.show_panel(false)?;
             }
-        });
+            ui.set_tray(false);
+            if let Some(tray) = self.tray.take() {
+                let _ = tray.hide();
+            }
+            return Ok(());
+        }
+
+        let tray = Tray::new()?;
+        tray.global::<Words>().on_localize(view::localize);
+        #[cfg(windows)]
+        let light = super::windows::light_taskbar().unwrap_or_default();
+        #[cfg(target_os = "linux")]
+        let light = false;
+        tray.set_symbol(tray_image(light)?);
+        #[cfg(windows)]
+        self.light_taskbar.set(light);
+        tray.set_has_result(!ui.get_last_change().status.is_empty());
+        tray.set_shortcuts_locked(ui.get_lock_navigation());
+        if let Some(state) = self.snapshot.borrow().as_ref() {
+            view::quick::render_tray(&tray, ui, state);
+        }
+        bind_tray(self, ui, &tray);
+        tray.show()?;
+        self.tray.replace(Some(tray));
+        ui.set_tray(true);
+        Ok(())
     }
-    let a = app.clone();
+}
+
+// Native menus can outlive the state in which they were opened. Check the
+// flyout again after revealing it, before navigation or a hardware preview.
+fn shortcut_panel(app: &Rc<App>) -> Option<Flyout> {
+    let ui = app.ui.upgrade()?;
+    if ui.get_lock_navigation() || app.updater.replacing.get() {
+        return None;
+    }
+    app.show_panel(true).ok()?;
+    (app.panel_visible() && !ui.get_lock_navigation()).then_some(ui)
+}
+
+fn bind_tray(app: &Rc<App>, ui: &Flyout, tray: &Tray) {
+    let menu = tray.as_weak();
+    ui.on_shortcuts_locked(move |locked| {
+        if let Some(tray) = menu.upgrade() {
+            tray.set_shortcuts_locked(locked);
+        }
+    });
+    let weak = Rc::downgrade(app);
+    tray.on_reveal(move || {
+        let Some(app) = weak.upgrade() else { return };
+        match app.show_panel(true) {
+            Ok(()) => app.quick_controls(),
+            Err(error) => eprintln!("Owls: {error}"),
+        }
+    });
+    let weak = Rc::downgrade(app);
+    tray.on_open_controls(move |kind, device| {
+        let Some(app) = weak.upgrade() else { return };
+        let Some(ui) = shortcut_panel(&app).filter(Flyout::get_online) else {
+            return;
+        };
+        match kind.as_str() {
+            "gpu_switch" => ui.invoke_navigate("gpu".into()),
+            "profiles" | "automation" | "shortcuts" => ui.invoke_navigate(kind),
+            _ => ui.invoke_locate(kind, device),
+        }
+    });
+    let weak = Rc::downgrade(app);
+    tray.on_last_change(move || {
+        if let Some(app) = weak.upgrade()
+            && let Some(ui) = shortcut_panel(&app)
+            && !ui.get_last_change().status.is_empty()
+        {
+            ui.set_result_view(ResultView::History);
+        }
+    });
+    let weak = Rc::downgrade(app);
     tray.on_quick(move || {
-        if a.panel_visible() {
-            a.hide_panel();
-        } else if let Err(err) = a.show_panel(true) {
+        let Some(app) = weak.upgrade() else { return };
+        if app.panel_visible() {
+            app.hide_panel();
+        } else if let Err(err) = app.show_panel(true) {
             eprintln!("Owls: {err}");
+        }
+    });
+    let weak = Rc::downgrade(app);
+    tray.on_submit(move |token| {
+        if let Some(app) = weak.upgrade()
+            && shortcut_panel(&app).is_some_and(|ui| ui.get_online())
+        {
+            app.submit(&token);
+        }
+    });
+    let weak = Rc::downgrade(app);
+    tray.on_quit(move || {
+        if let Some(app) = weak.upgrade() {
+            app.request_exit();
         }
     });
 }
@@ -317,20 +547,50 @@ pub(super) fn bind_panel(app: &Rc<App>, panel: &Flyout) {
     panel.window().on_winit_window_event(move |window, event| {
         let epoch = a.panel_epoch.get();
         let first = placed != Some(epoch);
+        if matches!(event, WindowEvent::RedrawRequested)
+            && a.panel_state.get() == PanelState::Minimized
+            && window.is_visible()
+            && !window.is_minimized()
+            && window.with_winit_window(|native| native.is_minimized()) != Some(Some(true))
+        {
+            // Taskbar restoration can redraw without taking keyboard focus.
+            a.focus_changed(true);
+        }
         match event {
-            WindowEvent::RedrawRequested | WindowEvent::Resized(_)
-                if window.is_visible() && (first || matches!(event, WindowEvent::Resized(_))) =>
+            #[cfg(windows)]
+            WindowEvent::ThemeChanged(_) => a.refresh_tray_theme(),
+            // Slint updates its minimized flag after this resize callback.
+            WindowEvent::Resized(size) if size.width == 0 || size.height == 0 => {
+                a.minimized();
+            }
+            WindowEvent::RedrawRequested
+            | WindowEvent::Resized(_)
+            | WindowEvent::Moved(_)
+            | WindowEvent::ScaleFactorChanged { .. }
+                if window.is_visible()
+                    && match event {
+                        WindowEvent::RedrawRequested => first,
+                        WindowEvent::Resized(_) => true,
+                        _ => !first,
+                    } =>
             {
-                if let Some(panel) = a.ui.upgrade()
+                let Some(panel) = a.ui.upgrade() else {
+                    return EventResult::Propagate;
+                };
+                let changed = !first && panel.get_pinned() && a.anchor.refresh(&panel);
+                if (changed || first || matches!(event, WindowEvent::Resized(_)))
                     && a.anchor.place(&panel, first)
                 {
                     placed = Some(epoch);
                 }
             }
-            WindowEvent::Focused(true) => focused = true,
+            WindowEvent::Focused(true) => {
+                focused = true;
+                a.focus_changed(true);
+            }
             WindowEvent::Focused(false) if focused => {
                 focused = false;
-                a.lost_focus();
+                a.focus_changed(false);
             }
             _ => {}
         }
@@ -338,13 +598,18 @@ pub(super) fn bind_panel(app: &Rc<App>, panel: &Flyout) {
     });
     let a = app.clone();
     panel.on_processes(move || {
-        if !a.dialog()
-            && a.ui
-                .upgrade()
-                .is_some_and(|p| p.get_can_inspect() && !p.get_busy())
-        {
-            a.send(Request::new(Action::GpuProcesses));
+        let Some(ui) = a.ui.upgrade() else { return };
+        if !ui.get_can_inspect() || ui.get_busy() || !ui.get_online() {
+            return;
         }
+        if ui.get_inspect_blocker() {
+            a.invalidate_review();
+            ui.set_result_view(ResultView::Closed);
+            ui.set_error("".into());
+        } else if ui.get_modal() && !ui.get_inspecting() {
+            return;
+        }
+        a.send(Request::new(Action::GpuProcesses));
     });
     let a = app.clone();
     panel.on_dismiss(move || a.dismiss_panel(true));

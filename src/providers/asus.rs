@@ -276,6 +276,8 @@ fn capability(attr: &Attribute, enabled: bool, timestamp: u64) -> Capability {
         verified: !current.is_null() && !cached && (!configurable || attr.trusted),
         current,
         choices,
+        choice_labels: Default::default(),
+        charge_restore: None,
         default: json!(attr.default),
         unit: unit.into(),
         min: attr.limits.map(|r| r.0.into()),

@@ -1,33 +1,79 @@
 //! Keep live observations, editable input and one-shot approvals separate.
 use super::{
-    Action, App, Flyout, History, Request, Response, Snapshot, review,
+    Action, Activity, App, Flyout, History, Request, Response, ResultView, Snapshot, Target,
+    review,
     state::{self, Transition},
     view,
 };
-use slint::{ComponentHandle, Model};
+use slint::Model;
+
+// Follow the item the user opened. Saving a profile under a different
+// name creates a copy, so the original link still points to the right item.
+fn edited_target(mut target: Target, action: &Action) -> Option<Target> {
+    match (target.kind.as_str(), action) {
+        (
+            "rule",
+            Action::RuleSave {
+                previous: Some(name),
+                rule,
+                ..
+            },
+        ) if target.device == name.as_str() && rule.name != *name => {
+            target.device = rule.name.as_str().into();
+            Some(target)
+        }
+        ("rule", Action::RuleDelete { name, .. }) | ("profile", Action::ProfileDelete { name })
+            if target.device == name.as_str() =>
+        {
+            Some(Target::default())
+        }
+        _ => None,
+    }
+}
 
 impl App {
     fn disconnect(&self, ui: &Flyout, message: &str) {
+        if ui.get_online()
+            && ui.get_device_page()
+            && ui.get_resume_offset() <= 0.
+            && !ui.get_page_unavailable()
+        {
+            ui.set_resume_offset(ui.get_scroll_offset());
+        }
         ui.set_connection_error(message.into());
+        ui.set_level_draft(Default::default());
         self.snapshot.take();
         self.invalidate_review();
-        self.queued.take();
+        // A user can click Retry while a background poll is failing. A
+        // fresh probe is independent of the disconnected controller.
+        if !self
+            .queued
+            .borrow()
+            .as_ref()
+            .is_some_and(|r| matches!(r.action, Action::Probe))
+        {
+            self.queued.take();
+        }
+        view::clear_details(ui);
+        ui.set_page_unavailable(false);
         ui.set_device("".into());
+        if ui.get_online() {
+            self.history.borrow_mut().interrupt();
+            ui.set_tools(Default::default());
+            ui.set_control_pages(Default::default());
+            ui.set_access_targets("".into());
+        }
         ui.set_online(false);
         ui.set_local(false);
         ui.set_timestamp("".into());
-        ui.set_rows(Default::default());
-        ui.set_selected_rows(Default::default());
+        ui.set_home_items(Default::default());
+        ui.set_home_visible(Default::default());
+        ui.set_control_targets(Default::default());
+        ui.set_guidance(Default::default());
         ui.set_data(Default::default());
         ui.set_can_inspect(false);
         ui.set_can_elevate_controls(false);
-        ui.set_readings(Default::default());
-        ui.set_board(Default::default());
-        ui.set_instruments(Default::default());
-        ui.set_packs(Default::default());
-        ui.set_lights(Default::default());
-        ui.set_graph(Default::default());
-        if let Some(tray) = self.tray.as_ref().and_then(slint::Weak::upgrade) {
+        if let Some(tray) = self.tray.borrow().as_ref() {
             tray.set_local(false);
             tray.set_summary("".into());
             tray.set_shortcuts(Default::default());
@@ -39,6 +85,9 @@ impl App {
         #[cfg(windows)]
         ui.set_can_elevate_controls(crate::client::laptop::can_elevate(s));
         let transition = self.inventory.borrow_mut().bind(s);
+        if s.service != "local" || transition == Transition::Machine {
+            ui.set_service_error("".into());
+        }
         let stale = |request: &Request| {
             transition != Transition::Stable
                 || sample
@@ -53,15 +102,23 @@ impl App {
         if transition != Transition::Stable {
             // Never project data or forward queued actions across controllers.
             self.snapshot.take();
+            self.history.replace(History::default());
+            ui.set_level_draft(Default::default());
             self.invalidate_review();
             self.queued.take();
         }
         if transition == Transition::Machine {
-            self.history.replace(History::default());
-            ui.set_showing_result(false);
-            ui.set_last_change(Default::default());
+            ui.set_result_view(ResultView::Closed);
+            ui.set_changes(Default::default());
+            if let Some(tray) = self.tray.borrow().as_ref() {
+                tray.set_has_result(false);
+            }
             self.share.clear(ui);
             ui.set_target(Default::default());
+            if ui.get_device_page() {
+                ui.set_page("overview".into());
+                ui.invoke_reset_home();
+            }
             self.trail.borrow_mut().clear();
             self.dismiss();
             self.unread_success.take();
@@ -84,7 +141,9 @@ impl App {
         let Some(ui) = self.ui.upgrade() else { return };
         let poll = matches!(request.action, Action::Status);
         let sample = poll || matches!(request.action, Action::Probe);
-        ui.set_busy(self.updater.replacing.get());
+        if !self.updater.replacing.get() {
+            ui.set_activity(Activity::Idle);
+        }
         let transition = if let Some(s) = response.snapshot.as_ref() {
             self.observe_session(&ui, s, sample)
         } else {
@@ -111,20 +170,35 @@ impl App {
                     .borrow_mut()
                     .observe(previous, &mut next, &request.action);
             }
-            if let Some(tray) = self.tray.as_ref().and_then(slint::Weak::upgrade) {
-                view::quick::render_tray(&tray, &ui, &next);
+            if response.success
+                && (matches!(request.action, Action::Probe)
+                    || self.snapshot.borrow().is_none()
+                    || transition != Transition::Stable)
+            {
+                self.share.recapture(&next);
             }
-            if sample && ui.window().is_visible() && !ui.window().is_minimized() {
+            if let Some(tray) = self.tray.borrow().as_ref() {
+                view::quick::render_tray(tray, &ui, &next);
+            }
+            if sample && self.panel_visible() {
                 self.history.borrow_mut().push(&next);
             }
             self.snapshot.replace(Some(next));
         }
-        if ui.window().is_visible() && !ui.window().is_minimized() {
+        if self.panel_visible() {
             self.paint();
         }
     }
 
     fn present(&self, ui: &Flyout, request: &Request, response: &Response) {
+        if matches!(request.action, Action::GpuProcesses) {
+            if ui.get_online() {
+                let cached = self.snapshot.borrow();
+                let state = response.snapshot.as_ref().or(cached.as_ref());
+                ui.set_gpu_clients(super::processes::report(state, response));
+            }
+            return;
+        }
         if request.dry_run && ui.get_levels().labels.row_count() > 0 {
             self.invalidate_review();
         }
@@ -139,11 +213,21 @@ impl App {
                 self.invalidate_review();
                 ui.set_message("".into());
                 ui.set_error("".into());
-            } else if ui.get_undo_change().kind.is_empty() {
+            } else if ui.get_undo_change().kind.is_empty()
+                || !self.panel_visible()
+                || self.panel_state.get() == super::flyout::PanelState::DismissWhenIdle
+            {
                 self.notify_success(ui, &report.status);
             }
-            ui.set_last_change(report);
-            ui.set_showing_result(attention);
+            super::receipt::record(ui, report);
+            if let Some(tray) = self.tray.borrow().as_ref() {
+                tray.set_has_result(true);
+            }
+            ui.set_result_view(if attention {
+                ResultView::Attention
+            } else {
+                ResultView::Closed
+            });
             return;
         }
         let gpu_change = matches!(&request.action, Action::Set { change } | Action::FirmwareGraphics { change } if change.kind == "gpu_switch");
@@ -169,9 +253,7 @@ impl App {
                 && (request.dry_run
                     || matches!(
                         request.action,
-                        Action::ProfileShow { .. }
-                            | Action::CurveShow { .. }
-                            | Action::GpuProcesses
+                        Action::ProfileShow { .. } | Action::CurveShow { .. }
                     ))
         {
             if self.continue_level(ui, request, response) {
@@ -183,7 +265,55 @@ impl App {
             }
             self.pending.replace(pending);
         } else if response.success {
+            if request.confirmed
+                && let Some(target) = edited_target(ui.get_target(), &request.action)
+            {
+                ui.set_target(target);
+            }
             self.notify_success(ui, &response.message);
         }
     }
+}
+
+#[test]
+fn linked_rules_follow_renames_and_only_the_deleted_target_is_cleared() {
+    use crate::core::policy::{Rule, Trigger};
+    let target = |kind: &str| Target {
+        kind: kind.into(),
+        device: "Office".into(),
+    };
+    let rename = Action::RuleSave {
+        previous: Some("Office".into()),
+        revision: 1,
+        rule: Rule {
+            name: "Work".into(),
+            disabled: false,
+            event: Trigger::AcConnected,
+            profile: "Office".into(),
+            threshold: None,
+            restore_threshold: None,
+            duration_ms: None,
+            cooldown_ms: None,
+        },
+    };
+    let renamed = edited_target(target("rule"), &rename).unwrap();
+    assert_eq!(renamed.device, "Work");
+    assert!(edited_target(target("profile"), &rename).is_none());
+    let remove = Action::RuleDelete {
+        name: "Office".into(),
+        revision: 2,
+    };
+    assert!(edited_target(renamed, &remove).is_none());
+    assert_eq!(
+        edited_target(target("rule"), &remove),
+        Some(Target::default())
+    );
+    let remove = Action::ProfileDelete {
+        name: "Office".into(),
+    };
+    assert!(edited_target(target("rule"), &remove).is_none());
+    assert_eq!(
+        edited_target(target("profile"), &remove),
+        Some(Target::default())
+    );
 }

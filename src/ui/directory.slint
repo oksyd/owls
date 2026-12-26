@@ -1,0 +1,326 @@
+import { Theme, Words, Action, Button, Label, Caption, Section, HomeItem, QuickControls, ShortcutStar } from "components.slint";
+import { WindowTool } from "navigation.slint";
+
+export struct Tool { title: string, page: string, kind: string, device: string, terms: string, detail: string, warning: bool, shortcut: HomeItem }
+
+export struct ToolChoice { query: string, page: string, kind: string, device: string, title: string }
+
+component ToolGroup inherits Rectangle {
+    in property <Section> data;
+    in property <string> current-page;
+    callback navigate(string);
+    callback reveal(length, length);
+    private property <bool> has-monitor: data.rows.length > 0 && data.rows[0][0] == "monitoring";
+    private property <bool> wide: self.width >= 400px;
+    private property <length> heading: wide ? 31px : 27px;
+    private property <length> row-height: wide ? 43px : 34px;
+    private property <int> count: data.rows.length - (has-monitor ? 1 : 0);
+    height: heading + count * row-height;
+    HorizontalLayout {
+        x: 6px;
+        y: 0px;
+        width: root.width - (root.has-monitor ? 6px : 12px);
+        height: root.heading;
+        spacing: 10px;
+        cross-axis-alignment: center;
+        Caption {
+            text: root.data.title == "device" ? @tr("Device controls")
+                : root.data.title == "rules" ? @tr("Profiles and rules") : @tr("System tools");
+            font-weight: 600;
+            font-size: root.wide ? 13px : 12px;
+            width: self.preferred-width;
+        }
+        Rectangle { height: 1px; horizontal-stretch: 1; background: Theme.border; }
+        if root.has-monitor: link := Action {
+            accessible-id: "tool-page-monitoring";
+            selected: root.current-page == "monitoring";
+            changed selected => { if self.selected { root.reveal(0px, root.heading); } }
+            changed focused => { if self.focused { root.reveal(0px, root.heading); } }
+            hint: Words.title("monitoring");
+            width: self.preferred-width;
+            height: root.heading;
+            border-radius: 8px;
+            clicked => { root.navigate("monitoring"); }
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                spacing: 6px;
+                cross-axis-alignment: center;
+                Image { source: Words.icon("monitoring"); width: 16px; height: 16px; colorize: Theme.control; }
+                Label { text: link.hint; color: Theme.text; font-size: root.wide ? 13px : 12px; font-weight: 500; }
+            }
+        }
+    }
+    for i in root.count: row := Rectangle {
+        y: root.heading + i * root.row-height;
+        height: root.row-height;
+        for page[column] in root.data.rows[i + (root.has-monitor ? 1 : 0)]: item := Action {
+            accessible-id: "tool-page-" + page;
+            selected: root.current-page == page;
+            changed selected => { if self.selected { root.reveal(row.y, row.height); } }
+            changed focused => { if self.focused { root.reveal(row.y, row.height); } }
+            x: column * (root.width + 6px) / 2;
+            width: (root.width - 6px) / 2;
+            height: root.row-height;
+            border-radius: 8px;
+            hint: Words.title(page);
+            clicked => { root.navigate(page); }
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                spacing: root.wide ? 12px : 10px;
+                alignment: start;
+                cross-axis-alignment: center;
+                Image {
+                    source: Words.icon(page);
+                    width: root.wide ? 20px : 18px;
+                    height: self.width;
+                    colorize: Theme.control;
+                }
+                Label { text: item.hint; font-size: root.wide ? 14px : 13px; font-weight: 500; }
+            }
+        }
+    }
+}
+
+export component ToolSearch inherits Rectangle {
+    in-out property <string> query;
+    in property <bool> enabled;
+    in property <[Tool]> results;
+    in-out property <ToolChoice> choice;
+    in property <int> index;
+    out property <int> current: input.has-focus ? index : -1;
+    out property <string> current-page: input.has-focus && query == "" && choice.query == "" ? choice.page : "";
+    callback browse(string) -> string;
+    callback open(Tool);
+    callback reveal(int);
+    callback reset();
+    // The same keyboard selection may move when a device returns.
+    changed current => {
+        if root.current >= 0 && root.choice.query == root.query && root.choice.page != "" {
+            root.reveal(root.current);
+        }
+    }
+    public function select-query() {
+        input.focus();
+        input.select-all();
+    }
+    public function clear() {
+        root.query = "";
+        root.choice = {};
+        root.reset();
+        input.focus();
+    }
+    public function remember(tool: Tool) {
+        root.choice = {query: root.query, page: tool.page, kind: tool.kind, device: tool.device, title: tool.title};
+    }
+    function select-result(index: int) {
+        let next = clamp(index, 0, root.results.length - 1);
+        root.remember(root.results[next]);
+        root.reveal(next);
+    }
+    forward-focus: input;
+    background: Theme.background;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.focus : Theme.border;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 4px;
+        spacing: 7px;
+        cross-axis-alignment: center;
+        Path {
+            width: 16px;
+            height: 16px;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            stroke: Theme.subtle;
+            stroke-width: 1.8px;
+            stroke-line-cap: round;
+            commands: "M18 10.5A7.5 7.5 0 1 1 3 10.5A7.5 7.5 0 0 1 18 10.5M16 16L21 21";
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            height: root.height;
+            clip: true;
+            if root.query == "": Caption {
+                width: parent.width;
+                text: input.has-focus ? @tr("Type to search or use arrow keys") : @tr("Find a control or tool");
+                horizontal-alignment: left;
+            }
+            input := TextInput {
+                width: parent.width;
+                height: parent.height;
+                accessible-id: "tool-search";
+                accessible-label: @tr("Find a control or tool");
+                text <=> root.query;
+                single-line: true;
+                enabled: root.enabled;
+                color: Theme.text;
+                vertical-alignment: center;
+                edited => {
+                    // Anchor the implicit first hit as well as arrow selections.
+                    // A poll can replace row zero before the first Enter.
+                    root.choice = {};
+                    if root.results.length > 0 { root.remember(root.results[0]); }
+                    root.reset();
+                }
+                key-pressed(event) => {
+                    if event.modifiers.alt || event.modifiers.meta || event.modifiers.shift { return reject; }
+                    if root.query == "" && !event.modifiers.control && event.text != Key.Return {
+                        let page = root.browse(event.text);
+                        if page == "" { return reject; }
+                        root.choice = { page: page };
+                        return accept;
+                    }
+                    if root.results.length == 0 { return reject; }
+                    if event.modifiers.control {
+                        if root.current < 0 || (event.text != "d" && event.text != "D") { return reject; }
+                        if !event.repeat {
+                            let tool = root.results[root.current];
+                            root.remember(tool);
+                            QuickControls.toggle(tool.shortcut);
+                        }
+                        return accept;
+                    }
+                    if event.text == Key.UpArrow { root.select-result(root.current - 1); }
+                    else if event.text == Key.DownArrow { root.select-result(root.current + 1); }
+                    else if event.text == Key.PageUp { root.select-result(0); }
+                    else if event.text == Key.PageDown { root.select-result(root.results.length - 1); }
+                    else { return reject; }
+                    return accept;
+                }
+                accepted => {
+                    if root.current >= 0 { root.open(root.results[root.current]); }
+                    else if root.current-page != "" { root.open({ page: root.browse(Key.Return) }); }
+                }
+            }
+        }
+        if root.query == "": Caption {
+            text: root.current-page == "" ? "Ctrl+K" : "Enter";
+            font-size: 11px;
+            width: 50px;
+            horizontal-alignment: center;
+        }
+        if root.results.length > 1 && root.index >= 0: Caption {
+            accessible-id: "search-position";
+            text: (root.index + 1) + " / " + root.results.length;
+            font-size: 11px;
+            width: self.preferred-width;
+        }
+        if root.query != "": WindowTool {
+            kind: "close";
+            hint: @tr("Clear");
+            accessible-id: "clear-search";
+            clicked => { root.clear(); }
+        }
+    }
+}
+
+export component Directory inherits VerticalLayout {
+    in property <bool> offline;
+    in property <bool> connecting;
+    in property <bool> can-start;
+    callback retry();
+    callback start-service();
+    in property <[Section]> sections;
+    in property <bool> searching;
+    in property <bool> busy;
+    in property <[Tool]> results;
+    in property <int> current;
+    in property <bool> missing-selection;
+    in property <string> current-page;
+    callback reveal(length, length);
+    in property <length> result-height;
+    callback navigate(string);
+    callback open(Tool);
+    spacing: searching ? 0px : self.width >= 400px ? 10px : 7px;
+    for section in root.sections: group := ToolGroup {
+        data: section;
+        current-page: root.current-page;
+        reveal(offset, extent) => { root.reveal(root.y + group.y + offset, extent); }
+        navigate(name) => { root.navigate(name); }
+    }
+    if (root.searching || root.offline) && root.results.length == 0: VerticalLayout {
+        padding-top: 8px;
+        spacing: 9px;
+        Caption {
+            accessible-id: root.searching ? "search-empty" : "service-status";
+            horizontal-alignment: center;
+            text: !root.offline ? @tr("No matches. Try a device or setting name.")
+                : root.connecting ? @tr("Connecting to the Owls service…")
+                : root.searching ? @tr("No local matches. Reconnect to search hardware controls.")
+                : @tr("Owls service unavailable");
+            wrap: word-wrap;
+        }
+        if root.offline && !root.connecting: HorizontalLayout {
+            spacing: 8px;
+            height: 35px;
+            if root.can-start: Button {
+                accessible-id: "start-service";
+                label: Words.title("start_service");
+                solid: true;
+                horizontal-stretch: 1;
+                enabled: !root.busy;
+                clicked => { root.start-service(); }
+            }
+            Button {
+                accessible-id: "retry-connection";
+                label: @tr("Retry");
+                hint: self.label + " · F5";
+                solid: !root.can-start;
+                horizontal-stretch: 1;
+                enabled: !root.busy;
+                clicked => { root.retry(); }
+            }
+        }
+    }
+    if root.missing-selection: Caption {
+        accessible-id: "search-selection-lost";
+        text: @tr("Selection unavailable. Choose another result.");
+        wrap: word-wrap;
+        color: Theme.warning;
+    }
+    for tool[i] in root.results: HorizontalLayout {
+        height: root.result-height;
+        cross-axis-alignment: center;
+        hit := Action {
+            accessible-id: "tool-result-" + i;
+            hint: tool.title + (tool.kind == "" ? "" : " · " + Words.title(tool.page))
+                + (tool.detail == "" ? "" : " · " + tool.detail);
+            selected: root.current == i;
+            horizontal-stretch: 1;
+            height: root.result-height;
+            clicked => { root.open(tool); }
+            Tooltip { text: @markdown("\{hit.hint}"); }
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 9px;
+                cross-axis-alignment: center;
+                Image { source: Words.icon(tool.page); width: 17px; height: 17px; colorize: Theme.control; }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 2px;
+                    alignment: center;
+                    Label { text: tool.title; font-weight: 550; }
+                    if tool.kind != "": Caption { text: Words.title(tool.page); font-size: 11px; }
+                }
+                if tool.detail != "": Caption {
+                    accessible-id: "tool-state-" + i;
+                    text: tool.detail;
+                    width: min(self.preferred-width, root.width * 0.35);
+                    color: tool.warning ? Theme.warning : Theme.text;
+                    horizontal-alignment: right;
+                }
+            }
+        }
+        if tool.shortcut.key != "": ShortcutStar {
+            item: tool.shortcut;
+            title: tool.title;
+            searchable: true;
+            enabled: !root.busy;
+        }
+    }
+}

@@ -1,14 +1,15 @@
-import { Theme, Words, Panel, Label, NumberLabel, Caption } from "components.slint";
+import { Action, Theme, Words, Panel, Label, NumberLabel, Caption } from "components.slint";
+import { DisclosureArrow } from "flyout.slint";
 
 export struct BatteryState {
     id: string, model: string, value: string, percent: float,
-    status: string, health: string, capacity: string, cycles: string,
+    status: string, health: string, cycles: string,
+    stored: string, power: string, full: string, design: string,
 }
 
 component ChargeGauge inherits Rectangle {
     in property <float> percent;
     in property <color> ink;
-    private property <bool> known: percent >= 0 && percent <= 100;
     height: 24px;
     horizontal-stretch: 1;
     Rectangle {
@@ -17,7 +18,7 @@ component ChargeGauge inherits Rectangle {
         border-radius: 6px;
         border-width: 1px;
         border-color: root.ink.with-alpha(0.55);
-        if root.known: HorizontalLayout {
+        HorizontalLayout {
             padding: 4px;
             spacing: 2px;
             // One cell is 4% of the battery. Preserve the partial cell.
@@ -33,7 +34,6 @@ component ChargeGauge inherits Rectangle {
                 }
             }
         }
-        if !root.known: Caption { text: Words.title("unavailable"); horizontal-alignment: center; }
     }
     Rectangle {
         x: parent.width - 4px;
@@ -50,85 +50,125 @@ component BatteryStat inherits VerticalLayout {
     spacing: 3px;
     Caption { text: root.title; horizontal-alignment: center; }
     NumberLabel {
-        text: root.value == "" ? "—" : root.value;
+        text: root.value;
         font-weight: 600;
         horizontal-alignment: center;
         wrap: word-wrap;
     }
 }
 
+component BatteryPair inherits HorizontalLayout {
+    in property <string> left-title;
+    in property <string> left-value;
+    in property <string> right-title;
+    in property <string> right-value;
+    spacing: 8px;
+    cross-axis-alignment: center;
+    if root.left-value != "": BatteryStat {
+        horizontal-stretch: 1;
+        preferred-width: 0px;
+        title: root.left-title;
+        value: root.left-value;
+    }
+    if root.left-value != "" && root.right-value != "": Rectangle {
+        width: 1px;
+        height: 26px;
+        background: Theme.border;
+    }
+    if root.right-value != "": BatteryStat {
+        horizontal-stretch: 1;
+        preferred-width: 0px;
+        title: root.right-title;
+        value: root.right-value;
+    }
+}
+
 export component BatteryPanel inherits Panel {
     in property <BatteryState> data;
+    private property <bool> expanded;
+    private property <string> pack: data.id == "" ? Words.title("battery") : data.id;
+    private property <string> status: data.status == "" || data.status == "Unknown"
+        ? Words.title("unknown") : Words.title(data.status);
     private property <bool> known: data.percent >= 0 && data.percent <= 100;
+    private property <bool> energy: data.stored != "" || data.power != "";
+    private property <bool> capacity: data.full != "" || data.design != "";
+    private property <bool> wear: data.health != "" || data.cycles != "";
+    private property <bool> details: energy || capacity || wear || data.model != "";
+    private property <string> charge: known && data.value != "" ? data.value : "—";
     private property <color> ink: !known ? Theme.subtle : data.percent <= 10 ? Theme.error
         : data.percent <= 20 ? Theme.warning : Theme.success;
+    changed pack => { root.expanded = false; }
     height: content.preferred-height;
     content := VerticalLayout {
-        padding: 14px;
-        spacing: 9px;
-        HorizontalLayout {
-            spacing: 7px;
-            cross-axis-alignment: center;
-            Label {
-                text: root.data.id == "" ? Words.title("battery") : root.data.id;
-                width: min(90px, self.preferred-width);
-                font-size: 14px;
-                font-weight: 650;
-                Tooltip { text: @markdown("\{root.data.id}"); }
+        Action {
+            height: 40px;
+            accessible-id: "battery-details-" + root.pack;
+            hint: @tr("Battery details") + " · " + root.pack + " · " + root.charge + " · " + root.status;
+            enabled: root.details;
+            accessible-expandable: root.details;
+            accessible-expanded: root.expanded && root.details;
+            accessible-action-expand => { if root.details { root.expanded = !root.expanded; } }
+            clicked => { self.focus(); root.expanded = !root.expanded; }
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Label {
+                    text: root.pack;
+                    horizontal-stretch: 1;
+                    font-weight: 600;
+                }
+                if root.data.status == "Charging": Image {
+                    source: Words.icon("battery");
+                    colorize: root.ink;
+                    width: 20px;
+                    height: 20px;
+                }
+                Caption {
+                    text: root.status;
+                    width: min(112px, self.preferred-width);
+                    color: root.ink;
+                    font-weight: 550;
+                    wrap: word-wrap;
+                    horizontal-alignment: right;
+                }
+                NumberLabel {
+                    text: root.charge;
+                    width: self.preferred-width;
+                    font-size: 16px;
+                    font-weight: 650;
+                }
+                if root.details: DisclosureArrow { expanded: root.expanded; }
             }
-            Caption {
+        }
+        if root.expanded && root.details: VerticalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-bottom: 12px;
+            spacing: 9px;
+            if root.data.model != "": Caption {
                 text: root.data.model;
-                horizontal-stretch: 1;
-                Tooltip { text: @markdown("\{root.data.model}"); }
-            }
-            if root.data.status == "Charging": Path {
-                width: 10px;
-                height: 14px;
-                viewbox-width: 10;
-                viewbox-height: 14;
-                commands: "M6 0L0 8H4L3 14L10 5H6Z";
-                fill: root.ink;
-            }
-            Caption {
-                text: root.data.status == "" || root.data.status == "Unknown"
-                    ? Words.title("unknown") : Words.title(root.data.status);
-                width: min(115px, self.preferred-width);
-                color: root.ink;
-                font-weight: 600;
                 wrap: word-wrap;
-                horizontal-alignment: right;
             }
-        }
-        HorizontalLayout {
-            spacing: 12px;
-            cross-axis-alignment: center;
-            NumberLabel {
-                text: root.known && root.data.value != "" ? root.data.value : "—";
-                font-size: 26px;
-                font-weight: 650;
-                width: self.preferred-width;
+            if root.known: ChargeGauge { percent: root.data.percent; ink: root.ink; }
+            if root.energy: BatteryPair {
+                left-title: @tr("Stored energy");
+                left-value: root.data.stored;
+                right-title: root.data.status == "Charging" ? @tr("Charge rate") : @tr("Power draw");
+                right-value: root.data.power;
             }
-            ChargeGauge { percent: root.data.percent; ink: root.ink; }
-        }
-        HorizontalLayout {
-            spacing: 4px;
-            cross-axis-alignment: center;
-            BatteryStat {
-                width: root.width * 0.2;
-                title: Words.title("health");
-                value: root.data.health;
+            if root.capacity: BatteryPair {
+                left-title: @tr("Full capacity");
+                left-value: root.data.full;
+                right-title: @tr("Design capacity");
+                right-value: root.data.design;
             }
-            Rectangle { width: 1px; height: 26px; background: Theme.border; }
-            BatteryStat {
-                horizontal-stretch: 1;
-                title: @tr("Capacity");
-                value: root.data.capacity;
-            }
-            Rectangle { width: 1px; height: 26px; background: Theme.border; }
-            BatteryStat {
-                width: root.width * 0.2;
-                title: Words.title("cycles");
-                value: root.data.cycles;
+            if root.wear: BatteryPair {
+                left-title: Words.title("health");
+                left-value: root.data.health;
+                right-title: Words.title("cycles");
+                right-value: root.data.cycles;
             }
         }
     }

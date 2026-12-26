@@ -3,6 +3,7 @@ import { Theme, Action, Button, Words, Label, Caption, Metric, Row, Choice, Grap
 import { AutomationSummary } from "automation.slint";
 
 export struct QuickState {
+    windows-plan: bool,
     automation: AutomationSummary,
     device: string, battery: string, ac: bool, metrics: [Metric],
     mode: Row, graphics: GraphicsState, shortcuts: [Row], alerts: int, usage: [Metric],
@@ -23,14 +24,15 @@ export global Quick {
         return "";
     }
     public pure function icon(key: string) -> image {
-        if key == "display_refresh_rate" || key == "display_brightness" { return Words.icon("display"); }
+        if key == "display_refresh_rate" || key == "display_brightness" || key == "display_panel_overdrive"
+            || key == "display_auto_brightness" { return Words.icon("display"); }
         if key == "battery_charge_limit" || key == "battery_charge_threshold" { return Words.icon("battery"); }
         if key == "keyboard_backlight" { return Words.icon("input"); }
-        if key == "trackpoint_scroll" { return Words.icon("input"); }
+        if key == "trackpoint_scroll" || key == "trackpoint_press_to_select" { return Words.icon("input"); }
         if key == "display_privacy_guard" { return Words.icon("firmware"); }
         if key == "fan_curve" || key == "pump_mode" || key == "fan" { return Words.icon("cooling"); }
-        if key == "rgb_effect" || key == "rgb_color" || key == "keyboard_thinklight" { return Words.icon("light"); }
-        if key == "performance_profile" || key == "thermal_profile" { return Words.icon("performance"); }
+        if key == "rgb_effect" || key == "rgb_color" || key == "rgb_lightbar" || key == "keyboard_thinklight" { return Words.icon("light"); }
+        if key == "performance_profile" || key == "thermal_profile" || key == "cpu_boost" { return Words.icon("performance"); }
         return Words.icon(key);
     }
 }
@@ -45,6 +47,11 @@ export component Arrow inherits Path {
     stroke-width: 1.7px;
     stroke-line-cap: round;
     stroke-line-join: round;
+}
+
+export component DisclosureArrow inherits Arrow {
+    in property <bool> expanded;
+    commands: expanded ? "M2 10L6 6L10 10" : "M2 6L6 10L10 6";
 }
 
 export component Mark inherits Rectangle {
@@ -87,9 +94,11 @@ export component Mark inherits Rectangle {
 
 export component ModeBar inherits Rectangle {
     in property <Row> channel;
+    in property <string> title: Words.title(channel.name);
     in property <bool> busy;
     callback submit(string);
     private property <int> count: channel.choices.length;
+    private property <int> focus-target: -1;
     in property <bool> prominent;
     private property <bool> stacked: prominent && count <= 4;
     private property <int> lines: stacked ? 1 : max(1, ceil(count / 3));
@@ -113,7 +122,12 @@ export component ModeBar inherits Rectangle {
         width: self.step - 2px;
         height: root.stacked ? 55px : root.count > 3 ? 33px : 38px;
         accessible-id: "quick-mode-" + choice.label;
+        group-index: i;
+        group-size: root.count;
+        column-step: root.lines == 1 ? 1 : root.columns;
+        focus-target <=> root.focus-target;
         hint: Words.title(choice.label);
+        accessible-label: root.title + " · " + option.hint;
         Tooltip { text: @markdown("\{option.hint}"); }
         enabled: !root.busy && choice.token != "";
         accessible-role: radio-button;
@@ -173,6 +187,7 @@ component GpuOption inherits Action {
     border-radius: 13px;
     selected: choice.selected;
     hint: Quick.gpu(choice.label) + " " + brand + " " + Quick.subtitle(choice.label);
+    accessible-label: Words.title("gpu_switch") + " · " + root.hint + (restart && !choice.selected ? " · " + @tr("Restart") : "");
     accessible-role: radio-button;
     accessible-checkable: true;
     accessible-checked: choice.selected;
@@ -221,6 +236,7 @@ component GpuOption inherits Action {
 export component GraphicsModes inherits VerticalLayout {
     in property <GraphicsState> data;
     in property <bool> busy;
+    private property <int> focus-target: -1;
     in property <bool> can-start-service;
     callback submit(string);
     callback retry();
@@ -229,13 +245,16 @@ export component GraphicsModes inherits VerticalLayout {
     private property <bool> recoverable: root.data.choices.length == 0 && !root.data.authorize
         && root.data.status != "pending_reboot";
     spacing: 5px;
-    if root.data.choices.length <= 1 && root.data.current != "unknown": HorizontalLayout {
+    if (root.data.choices.length <= 1 || root.data.policy == "auto")
+        && root.data.current != "unknown" && root.data.current != "auto" && root.data.current != "": HorizontalLayout {
         height: 36px;
         spacing: 8px;
         padding-left: 8px;
         padding-right: 8px;
         Caption { text: Words.title("gpu_active"); }
         Label {
+            accessible-id: "gpu-active-mode";
+            accessible-role: text;
             text: root.data.thinkpad ? Quick.gpu(root.data.current) : Words.graphics(root.data.current);
             font-weight: 600;
             horizontal-alignment: right;
@@ -255,7 +274,11 @@ export component GraphicsModes inherits VerticalLayout {
         text: Words.title("gpu_switch") + "   ·   " + Words.title(root.data.status);
         color: Theme.status-ink(root.data.status);
     }
-    for mode in root.data.choices: GpuOption {
+    for mode[i] in root.data.choices: GpuOption {
+        accessible-id: "gpu-mode-" + mode.label;
+        group-index: i;
+        group-size: root.data.choices.length;
+        focus-target <=> root.focus-target;
         choice: mode;
         thinkpad: root.data.thinkpad;
         restart: root.data.thinkpad || mode.label == "discrete"
@@ -275,7 +298,7 @@ export component GraphicsModes inherits VerticalLayout {
     }
     if root.recoverable: Button {
         accessible-id: "recover-graphics";
-        label: root.needs-service ? Words.title("start_service") : Words.title("gpu_retry");
+        label: root.needs-service ? Words.title("start_service") : Words.title("detect_hardware");
         horizontal-stretch: 1;
         height: 38px;
         solid: root.needs-service;

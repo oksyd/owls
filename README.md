@@ -17,18 +17,29 @@ Click the owl icon in the system tray. Open **All tools → Diagnostics** to see
 
 ## Adjust your hardware
 
-- **Quick controls** — Reorder or hide controls for power, cooling, display brightness, and keyboard lighting.
-- **Profiles** — Save settings together and review changes before applying them.
-- **Automation** — Switch profiles when you plug in or unplug, when the battery runs low, or when the CPU gets hot.
+- **Quick controls** — Click the star beside a setting to add it to the tray panel or remove it. Use **Edit quick controls** to change the order.
+- **Graphics** — If an app blocks a GPU switch, open **GPU processes** to see which apps use each GPU. Pin the panel to keep the list open while you close those apps. Press **F5** to check again, then retry the switch when ready.
+- **Profiles** — Review which settings will change and which already match before applying a profile.
+- **Automation** — Switch profiles on power, battery, or temperature events. Disable individual rules without deleting them.
 - **Monitoring** — Check temperatures, fan speeds, and battery health.
 
-After an adjustment, open **All tools → Last change** to compare the settings you requested with the values the device reported.
+Press **Ctrl+K** to browse tools with the arrow keys, or type a setting, device name, or refresh rate to search. Press **Enter** to open the selection or **Ctrl+D** to toggle a search result’s star. Searching and starring leave your hardware settings unchanged.
+
+In **Edit quick controls**, press **Ctrl+↑** or **Ctrl+↓** to move the focused control. Use **Ctrl+Z** to undo a layout change and **Ctrl+Shift+Z** to redo it. Leaving the editor clears the layout history.
+
+Press **Ctrl+Enter** to preview a profile, an imported TOML file, or an automation rule. Saving requires a separate confirmation.
+
+**Alt+Left** goes back one page. **Alt+Home** returns to quick controls. If the hardware service disconnects, search still finds settings, updates, and recent changes. Press **F5** to retry without clearing your search.
+
+In the custom level editor, type an exact supported value or use the arrow keys to step between levels. Press **Esc** while dragging the brightness slider to cancel. When **Undo** appears, press **Ctrl+Z** to restore the previous level.
+
+Open **All tools → Last change** to compare the previous value, your request, and the device reading. Use **Recent changes** and the arrow keys to browse the last ten manual adjustments. Select a setting marked with a chevron to reopen its controls. Opening a setting leaves the hardware unchanged. History stays in memory until you quit or switch devices.
 
 ## Share hardware specs
 
-Open **All tools → Share specs** to create a card with your CPU, GPU, motherboard, memory, storage, and operating system. Copy the specs as text, copy the image, or save a PNG.
+Open **All tools → Share specs** to create a card with your CPU, GPU, motherboard, memory, storage, and operating system. Press **Ctrl+C** to copy the current preview as an image or text, or **Ctrl+S** to save a PNG. **F5** rescans the hardware and keeps your card options.
 
-Owls generates cards locally and omits serial numbers, device IDs, hostnames, and network addresses. **Hardware models remain visible.** Check the preview before sharing. You can hide the BIOS version in **Card options**.
+Owls generates cards locally and omits serial numbers, device IDs, hostnames, and network addresses. Select the shield (**Essentials only**) to share just CPU, GPU, and memory specs, or memory specs alone on the **Memory** card. Both options hide manual notes. For finer control, **Card options** lets you hide the motherboard model and BIOS version independently. Check the preview before sharing.
 
 ## Command line
 

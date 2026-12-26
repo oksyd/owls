@@ -37,7 +37,7 @@ pub(super) fn bind(app: &Rc<App>, ui: &Flyout) {
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
-    use crate::ui::requests::Flight;
+    use crate::ui::{Activity, requests::Flight};
     use std::time::Duration;
     use tokio::time::{sleep, timeout};
     use zbus::{
@@ -53,7 +53,7 @@ mod linux {
     pub(super) fn start(app: &Rc<App>, ui: &Flyout) {
         if app.flight.get() == Flight::Poll && app.queued.borrow().is_none() {
             app.flight.set(Flight::StartQueued);
-            ui.set_busy(true);
+            ui.set_activity(Activity::Start);
             return;
         }
         if app.flight.get() != Flight::Idle {
@@ -62,7 +62,8 @@ mod linux {
         app.timer.stop();
         app.feedback.stop();
         app.flight.set(Flight::Writing);
-        ui.set_busy(true);
+        ui.set_activity(Activity::Start);
+        ui.set_service_error("".into());
         ui.set_error("".into());
         ui.set_message("".into());
         let owner = app.clone();
@@ -82,7 +83,7 @@ mod linux {
                 .unwrap_or(Err("service_failed"));
             owner.flight.set(Flight::Idle);
             let Some(ui) = owner.ui.upgrade() else { return };
-            ui.set_busy(false);
+            ui.set_activity(Activity::Idle);
             match result {
                 Ok(()) => owner.send(Request::new(Action::Probe)),
                 Err(reason) => {
@@ -91,13 +92,13 @@ mod linux {
                     if matches!(reason, "service_bus" | "service_missing" | "service_masked") {
                         ui.set_can_start_service(false);
                     }
-                    ui.set_error(reason.into());
+                    ui.set_service_error(reason.into());
                     owner.schedule();
                 }
             }
         }) {
             app.flight.set(Flight::Idle);
-            ui.set_busy(false);
+            ui.set_activity(Activity::Idle);
             ui.set_error(error.to_string().into());
             app.schedule();
         }

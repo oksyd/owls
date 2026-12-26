@@ -51,7 +51,7 @@ fn check_overview_mode(ui: &Flyout, app: &App, mut state: Snapshot, history: &Hi
     assert!(matches!(request.action, Action::Set { change }
         if change.kind == "performance_profile" && change.value == "quiet"));
     assert_eq!(ui.get_data().mode.value, "balanced");
-    ui.set_busy(false);
+    ui.set_activity(Activity::Idle);
 
     state.service = "local".into();
     app.snapshot.replace(Some(state.clone()));
@@ -115,7 +115,14 @@ fn check_graphics(ui: &Flyout, app: &App, mut state: Snapshot, history: &History
     }]);
     app.receive(request.clone(), reply.clone());
     assert!(ui.get_risky() && ui.get_gpu_warning() && ui.get_confirmable());
-    assert!(ui.get_preview().contains("手动"));
+    assert!(
+        ui.get_plan()
+            .entries
+            .row_data(0)
+            .unwrap()
+            .note
+            .contains("手动")
+    );
     assert_eq!(
         app.pending.borrow().as_ref().unwrap().expected_revision,
         Some(state.revision)
@@ -199,7 +206,7 @@ fn check_local_rog(ui: &Flyout, app: &App, mut state: Snapshot, history: &Histor
     assert_eq!(confirm.action, request.action);
     assert_eq!(confirm.expected_revision, Some(state.revision));
     app.flight.set(super::Flight::Idle);
-    ui.set_busy(false);
+    ui.set_activity(Activity::Idle);
 
     reply.data[0]["target"] = json!("discrete");
     app.receive(request.clone(), reply.clone());
@@ -268,6 +275,10 @@ fn check_rog_tray(ui: &Flyout, app: &App, mut state: Snapshot, history: &History
             .iter()
             .all(|row| row.value == "enable_controls" && row.choices.row_count() == 0)
     );
+    view::render(ui, &state, "light", history, 1);
+    assert!(ui.get_needs_permission());
+    view::render(ui, &state, "gpu", history, 1);
+    assert!(!ui.get_needs_permission());
 
     fixture::rog_compatibility(&mut state);
     ui.set_can_elevate_controls(false);
@@ -280,6 +291,7 @@ fn check_rog_tray(ui: &Flyout, app: &App, mut state: Snapshot, history: &History
                 && row.choices.row_count() == 0)
     );
     view::render(ui, &state, "light", history, 1);
+    assert!(!ui.get_needs_permission());
     let light = ui.get_lights().row_data(0).unwrap();
     assert!(!light.known && light.data.value.is_empty());
     assert_eq!(light.data.choices.row_count(), 5);
@@ -334,13 +346,20 @@ fn check_rog_tray(ui: &Flyout, app: &App, mut state: Snapshot, history: &History
             assert!(review::verify(&request, &incomplete).is_err());
         }
         app.receive(request.clone(), preview);
-        assert!(ui.get_confirmable() && ui.get_risky());
+        assert!(ui.get_confirmable() && !ui.get_risky());
         if kind == "thermal_profile" {
             let notice = ui
                 .global::<Words>()
                 .invoke_title(safety::ROG_UNCONFIRMED.into());
             assert_ne!(notice, safety::ROG_UNCONFIRMED);
-            assert!(ui.get_preview().contains(notice.as_str()));
+            assert!(
+                ui.get_plan()
+                    .entries
+                    .row_data(0)
+                    .unwrap()
+                    .note
+                    .contains(notice.as_str())
+            );
         }
         ui.invoke_answer(true);
         let sent = app.queued.take().unwrap();
@@ -360,9 +379,113 @@ fn check_rog_tray(ui: &Flyout, app: &App, mut state: Snapshot, history: &History
             assert!(state::stale(&sent, &state, &updated));
         }
         app.flight.set(Flight::Idle);
-        ui.set_busy(false);
+        ui.set_activity(Activity::Idle);
     }
     app.snapshot.take();
+}
+
+fn check_windows_plans(ui: &Flyout, app: &App, mut state: Snapshot, history: &History) {
+    let a = "scheme-0123456789abcdef0123456789abcdef";
+    let b = "scheme-fedcba9876543210fedcba9876543210";
+    let cap = state
+        .capabilities
+        .iter_mut()
+        .find(|c| c.kind == "performance_profile")
+        .unwrap();
+    cap.id = "windows.power_scheme".into();
+    cap.controller = "Windows Power API".into();
+    cap.choices = vec!["balanced".into(), b.into(), a.into()];
+    cap.current = json!(a);
+    assert!(
+        serde_json::to_value(&*cap)
+            .unwrap()
+            .get("choice_labels")
+            .is_none()
+    );
+    assert_eq!(
+        view::control_label(cap, &cap.current),
+        "Custom power plan 1"
+    );
+    cap.choice_labels = [(a.into(), "quiet".into()), (b.into(), "quiet".into())].into();
+    assert_eq!(view::plan_label(cap, a).unwrap(), "quiet · 1");
+    assert_eq!(view::plan_label(cap, b).unwrap(), "quiet · 2");
+    cap.choice_labels.insert(b.into(), b.into());
+    assert_eq!(view::control_label(cap, &json!(b)), "Custom power plan 2");
+    cap.choice_labels.insert(b.into(), "Studio".into());
+    view::render(ui, &state, "all", history, 1);
+    ui.set_tool_query("Studio".into());
+    let hit = ui.get_results().row_data(0).unwrap();
+    assert_eq!(hit.kind, "performance_profile");
+    assert_eq!(hit.detail, "quiet");
+    assert!(!hit.terms.contains("scheme-"));
+    ui.set_tool_query(Default::default());
+    view::render(ui, &state, "performance", history, 1);
+    let mode = ui.get_data().mode;
+    assert!(mode.literal_value && mode.value == "quiet" && !mode.has_preset);
+    let plan = ui
+        .get_rows()
+        .iter()
+        .find(|r| r.name == "windows.power_scheme")
+        .unwrap();
+    assert!(plan.literal_value && plan.value == "quiet");
+    let option = plan.choices.iter().find(|c| c.label == "Studio").unwrap();
+    assert!(option.literal && !option.selected);
+    let action: Action = serde_json::from_str(&option.token).unwrap();
+    assert!(matches!(&action, Action::Set { change } if change.value == b));
+    let mut response = Response::new(0, "OK");
+    response.snapshot = Some(state.clone());
+    response.data = json!([{"kind":"performance_profile","device":"system",
+        "previous":a,"desired":b,"actual":b,"status":"verified"}]);
+    let preview = plan::build(ui, None, &response)
+        .entries
+        .row_data(0)
+        .unwrap();
+    assert_eq!(preview.previous, "quiet");
+    assert_eq!(preview.requested, "Studio");
+    let line = receipt::report(&action, &response)
+        .entries
+        .row_data(0)
+        .unwrap();
+    assert!(line.previous_literal && line.requested_literal && line.reported_literal);
+    assert_eq!(line.previous, "quiet");
+    assert_eq!(line.requested, "Studio");
+    assert_eq!(line.reported, "Studio");
+    assert_eq!(
+        receipt::report(&action, &Response::new(5, "Offline"))
+            .entries
+            .row_data(0)
+            .unwrap()
+            .requested,
+        "custom_plan"
+    );
+
+    let draft = profiles::Draft::open(ui, &state, None).unwrap();
+    let title = ui
+        .global::<Words>()
+        .invoke_title("windows.power_scheme".into());
+    assert!(
+        ui.get_profile_fields()
+            .iter()
+            .any(|f| f.label == title && f.choices.iter().any(|v| v == "quiet"))
+    );
+    let profile = draft.compose("Work").unwrap();
+    assert_eq!(profile.performance.as_ref().unwrap().mode, a);
+    let preview = profiles::preview(ui, &profile, &response);
+    assert!(preview.contains("quiet") && !preview.contains("scheme-"));
+    response.data = json!({
+        "command":"create_rule",
+        "rule":{"name":"Travel","event":"ac_connected","profile":"Work"},
+        "changes":[
+            {"kind":"performance_profile","device":"system","value":a},
+            {"kind":"display_refresh_rate","device":"internal","value":120},
+            {"kind":"fan_curve","device":"cpu-fan","value":"balanced"}
+        ]
+    });
+    let rule = editor::rule_preview(&response, ui).unwrap();
+    assert!(rule.contains(&format!("{title} → quiet")));
+    assert!(rule.contains("→ 120 Hz") && rule.ends_with("→ balanced"));
+    assert!(!rule.contains("scheme-"));
+    app.dismiss();
 }
 
 #[test]
@@ -371,6 +494,7 @@ fn renders_and_navigates_one_localized_tray_panel() {
     slint::platform::set_platform(Box::new(Headless(Cell::new(Some(window.clone()))))).unwrap();
     let ui = view::new_flyout().unwrap();
     ui.show().unwrap();
+    super::share::check_export_state(&ui);
     let (mut snap, history) = fixture::sample().unwrap();
     let localized = fixture::PREVIEWS.map(|(name, theme)| (name, "zh", theme));
     for (name, language, theme) in std::iter::once(("overview", "en", "dark")).chain(localized) {
@@ -406,7 +530,7 @@ fn renders_and_navigates_one_localized_tray_panel() {
     }
     slint::select_bundled_translation("zh").unwrap();
     let runtime = Builder::new_current_thread().build().unwrap();
-    let app = App::new(&ui, None, runtime.handle().clone(), Settings::default());
+    let app = App::new(&ui, runtime.handle().clone(), Settings::default());
     for (selection, locale) in [
         ("zh", "zh"),
         ("en", "en"),
@@ -427,16 +551,23 @@ fn renders_and_navigates_one_localized_tray_panel() {
         assert_eq!(title("BAT0 temperature"), sensor);
         assert_eq!(title("ROG STRIX B650E-F"), "ROG STRIX B650E-F");
     }
-    bind(&ui, None, &app).unwrap();
+    bind(&ui, &app);
     // Custom names that coincide with translation keys must stay recognizable.
     let mut named = snap.clone();
     named.profiles = vec!["quiet".into(), "balanced".into()];
     named.profile = Some("quiet".into());
     named.automation.rules = vec!["active".into()];
     view::render(&ui, &named, "profiles", &history, 1);
-    let rows = ui.get_rows();
-    assert!(rows.iter().any(|r| r.name == "quiet" && r.literal_name));
-    assert!(rows.iter().any(|r| r.name == "balanced" && !r.literal_name));
+    let profiles = ui.get_profile_page().items;
+    let current = profiles.row_data(0).unwrap();
+    assert!(current.active && current.custom && current.apply.is_empty());
+    assert_eq!(current.title, "quiet");
+    let preset = profiles.row_data(1).unwrap();
+    assert!(!preset.custom && !preset.apply.is_empty());
+    assert_eq!(
+        preset.title,
+        ui.global::<Words>().invoke_title("balanced".into())
+    );
     for (page, key, value) in [
         ("diagnostics", "profile", "quiet"),
         ("automation", "rules", "active"),
@@ -562,23 +693,7 @@ fn renders_and_navigates_one_localized_tray_panel() {
                 .any(|r| r.name == "display_brightness" && r.choices.row_count() == 0)
         );
     }
-    let scheme = "scheme-0123456789abcdef0123456789abcdef";
-    let mut windows = snap.clone();
-    let plan = windows
-        .capabilities
-        .iter_mut()
-        .find(|c| c.kind == "performance_profile")
-        .unwrap();
-    plan.controller = "Windows Power API".into();
-    plan.choices = vec!["balanced".into(), scheme.into()];
-    view::render(&ui, &windows, "performance", &history, 1);
-    let plan = ui
-        .get_rows()
-        .iter()
-        .find(|r| r.name == "custom_plan")
-        .unwrap();
-    assert_eq!(plan.detail, scheme);
-    assert!(plan.choices.row_data(0).unwrap().token.contains(scheme));
+    check_windows_plans(&ui, &app, snap.clone(), &history);
 
     thinkpad.simulated = false;
     thinkpad.service = "local".into();

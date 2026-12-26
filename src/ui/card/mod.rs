@@ -2,14 +2,16 @@
 //! identifiers, sensor readings, process lists, service messages or logs.
 use super::{Flyout, ShareOptions};
 use crate::core::{MemoryModule, MemoryProfile, Snapshot};
-use std::fmt::Write;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+};
 
 mod draw;
 pub use draw::preview;
 #[cfg(test)]
 mod tests;
 
-const MISSING: &str = "—";
 const GIB: u64 = 1 << 30;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -28,11 +30,7 @@ struct Row {
 
 impl Row {
     fn new(icon: &'static str, key: &'static str, value: String) -> Self {
-        Self {
-            icon,
-            key,
-            value: present(value),
-        }
+        Self { icon, key, value }
     }
 }
 
@@ -42,7 +40,7 @@ pub struct Card {
     dark: bool,
     pub(super) memory: bool,
     stats: [Stat; 2],
-    rows: [Row; 5],
+    rows: Vec<Row>,
     annotation: &'static str,
     slots: Vec<(String, bool)>,
     footer: &'static str,
@@ -112,14 +110,6 @@ fn clean(value: &str) -> String {
     }
 }
 
-fn present(value: String) -> String {
-    if value.is_empty() {
-        MISSING.to_owned()
-    } else {
-        value
-    }
-}
-
 fn join(parts: &[&str]) -> String {
     parts
         .iter()
@@ -141,6 +131,37 @@ fn memory_size(bytes: u64) -> String {
     } else {
         size(bytes, GIB, "GB")
     }
+}
+
+// Only describe the complete set. A missing size or maker must not make
+// the known modules look like a matching kit.
+fn memory_layout(sticks: &[&MemoryModule]) -> Option<String> {
+    let mut counts = BTreeMap::new();
+    for stick in sticks {
+        *counts.entry(stick.size_bytes?).or_insert(0usize) += 1;
+    }
+    let mut parts = Vec::new();
+    for (&bytes, &count) in &counts {
+        let size = memory_size(bytes);
+        parts.push(if count == 1 && counts.len() > 1 {
+            size
+        } else {
+            format!("{count} × {size}")
+        });
+    }
+    Some(parts.join(" + "))
+}
+
+fn dram_makers(sticks: &[&MemoryModule]) -> String {
+    let mut makers = BTreeSet::new();
+    for stick in sticks {
+        let maker = clean(&stick.dram_manufacturer);
+        if maker.is_empty() {
+            return String::new();
+        }
+        makers.insert(maker);
+    }
+    makers.into_iter().collect::<Vec<_>>().join(" + ")
 }
 
 fn uniform<'a, T: PartialEq>(
@@ -221,7 +242,7 @@ fn adapter_index(s: &Specs, selected: &str) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
-fn specifications(sticks: &[&MemoryModule], zh: bool) -> (Row, Row) {
+fn specifications(sticks: &[&MemoryModule], zh: bool, include_module: bool) -> [Row; 2] {
     let tr = |cn: &'static str, en: &'static str| if zh { cn } else { en };
     if let Some(p) = common_profile(sticks) {
         let voltage = p
@@ -240,28 +261,32 @@ fn specifications(sticks: &[&MemoryModule], zh: bool) -> (Row, Row) {
         } else {
             tr("XMP 预设", "XMP preset")
         };
-        (
+        [
             Row::new(
                 "profile",
                 label,
                 join(&[&format!("{} MT/s", p.speed_mts), &voltage]),
             ),
             Row::new("clock", tr("预设时序", "Preset timings"), timing),
-        )
+        ]
     } else {
-        let kit = uniform(sticks, |m| {
-            join(&[&clean(&m.manufacturer), &clean(&m.part_number)])
-        })
-        .unwrap_or_default();
+        let kit = if include_module {
+            uniform(sticks, |m| {
+                join(&[&clean(&m.manufacturer), &clean(&m.part_number)])
+            })
+            .unwrap_or_default()
+        } else {
+            String::new()
+        };
         let max = uniform(sticks, |m| m.speed_mts)
             .flatten()
             .filter(|n| *n > 0)
             .map(|n| format!("{n} MT/s"))
             .unwrap_or_default();
-        (
+        [
             Row::new("memory", tr("模组", "Module"), kit),
             Row::new("clock", tr("固件最大速率", "Firmware max"), max),
-        )
+        ]
     }
 }
 
@@ -318,6 +343,8 @@ impl Specs {
 
     pub fn card(&self, ui: &Flyout) -> Card {
         let options = ui.get_share_options();
+        ui.set_share_has_board(!self.board.is_empty());
+        ui.set_share_has_bios(!self.bios.is_empty());
         if self.gpu.len() > 1
             && let Some(i) = adapter_index(self, &options.gpu)
         {
@@ -330,9 +357,13 @@ impl Specs {
             ui.set_share_adapter(Default::default());
             ui.set_share_next_adapter(Default::default());
         }
+        self.compose_for(ui)
+    }
+
+    pub(super) fn compose_for(&self, ui: &Flyout) -> Card {
         Card::compose(
             self,
-            &options,
+            &ui.get_share_options(),
             ui.get_system_language() == "zh",
             ui.get_share_dark(),
         )
@@ -349,7 +380,10 @@ impl Card {
         let tr = |cn: &'static str, en: &'static str| if zh { cn } else { en };
         let memory = options.memory;
         let cpu = &s.cpu;
-        let board = &s.board;
+        // Build both output formats from the same reduced card. Do not mutate
+        // the user's board/BIOS choices, GPU selection or manual annotations.
+        let details = !options.essentials;
+        let board = (details && !options.hide_board).then_some(s.board.as_str());
         let modules = &s.modules;
         // An unknown size is not an empty slot. Do not infer a kit from a partial table.
         let mut sticks: Vec<_> = modules.iter().filter(|m| m.size_bytes != Some(0)).collect();
@@ -372,35 +406,35 @@ impl Card {
             .map(memory_size)
             .unwrap_or_default();
         let kind = uniform(&sticks, |m| clean(&m.kind)).unwrap_or_default();
-        let layout = uniform(&sticks, |m| m.size_bytes)
-            .flatten()
-            .map(|bytes| format!("{} × {}", sticks.len(), memory_size(bytes)))
-            .unwrap_or_default();
+        let layout = memory_layout(&sticks).unwrap_or_default();
         let speed = uniform(&sticks, |m| m.configured_mts)
             .flatten()
             .filter(|n| *n > 0);
-        let manufacturer = match options.vendor.as_str() {
-            name @ ("SK hynix" | "Samsung" | "Micron") => name.into(),
-            _ => uniform(&sticks, |m| clean(&m.dram_manufacturer)).unwrap_or_default(),
-        };
-        let die = match options.die.as_str() {
-            d @ ("A" | "M" | "B" | "C" | "D" | "E") => format!("{d}-die"),
-            _ => String::new(),
-        };
-        let annotation = if !die.is_empty() || !options.vendor.is_empty() {
+        let mut rows = Vec::with_capacity(5);
+        let mut slots = Vec::new();
+        let annotation = if details && (!options.die.is_empty() || !options.vendor.is_empty()) {
             tr("用户标注", "User note")
         } else {
             ""
         };
-        let brand = if memory && zh && manufacturer == "SK hynix" {
-            "海力士 SK hynix"
-        } else {
-            manufacturer.as_str()
+        let chips = || {
+            let manufacturer = match options.vendor.as_str() {
+                "SK hynix" | "Samsung" | "Micron" => options.vendor.to_string(),
+                _ => dram_makers(&sticks),
+            };
+            let die = match options.die.as_str() {
+                d @ ("A" | "M" | "B" | "C" | "D" | "E") => format!("{d}-die"),
+                _ => String::new(),
+            };
+            let brand = if memory && zh && manufacturer == "SK hynix" {
+                "海力士 SK hynix"
+            } else {
+                manufacturer.as_str()
+            };
+            Row::new("die", tr("颗粒", "DRAM ICs"), join(&[brand, &die]))
         };
-        let chips = Row::new("die", tr("颗粒", "DRAM ICs"), join(&[brand, &die]));
-        let mut slots = Vec::new();
 
-        let (title, stats, rows) = if memory {
+        let (title, stats) = if memory {
             let rank = uniform(&sticks, |m| (m.ranks, m.device_width))
                 .and_then(|(r, w)| {
                     Some(format!(
@@ -410,23 +444,31 @@ impl Card {
                     ))
                 })
                 .unwrap_or_default();
-            let occupied = sticks
-                .iter()
-                .filter(|m| m.size_bytes.is_some())
-                .map(|m| slot_label(&m.slot))
-                .filter(|v| !v.is_empty())
-                .collect::<Vec<_>>()
-                .join(" + ");
-            if !incomplete {
-                slots = slot_map(modules);
+            if details {
+                let occupied = sticks
+                    .iter()
+                    .filter(|m| m.size_bytes.is_some())
+                    .map(|m| slot_label(&m.slot))
+                    .filter(|v| !v.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" + ");
+                if !incomplete {
+                    slots = slot_map(modules);
+                }
+                rows.push(chips());
+                rows.push(Row::new("slots", tr("插槽", "Slots"), occupied));
             }
-            let (profile, timings) = specifications(&sticks, zh);
-            let platform = join(&[
-                cpu.trim_start_matches("AMD ").trim_start_matches("Intel "),
-                board
-                    .trim_start_matches("ROG STRIX ")
-                    .trim_end_matches(" GAMING WIFI"),
-            ]);
+            rows.extend(specifications(&sticks, zh, details));
+            if details {
+                let platform = join(&[
+                    cpu.trim_start_matches("AMD ").trim_start_matches("Intel "),
+                    board
+                        .unwrap_or_default()
+                        .trim_start_matches("ROG STRIX ")
+                        .trim_end_matches(" GAMING WIFI"),
+                ]);
+                rows.push(Row::new("board", tr("平台", "Platform"), platform));
+            }
             (
                 tr("内存配置", "Memory specs"),
                 [
@@ -437,7 +479,7 @@ impl Card {
                         } else {
                             join(&[&layout, &rank])
                         },
-                        value: present(total),
+                        value: total,
                     },
                     Stat {
                         title: tr("配置速率", "Configured").into(),
@@ -446,17 +488,8 @@ impl Card {
                         } else {
                             String::new()
                         },
-                        value: speed
-                            .map(|n| format!("{n} MT/s"))
-                            .unwrap_or_else(|| MISSING.into()),
+                        value: speed.map(|n| format!("{n} MT/s")).unwrap_or_default(),
                     },
-                ],
-                [
-                    chips,
-                    Row::new("slots", tr("插槽", "Slots"), occupied),
-                    profile,
-                    timings,
-                    Row::new("board", tr("平台", "Platform"), platform),
                 ],
             )
         } else {
@@ -483,29 +516,32 @@ impl Card {
             } else {
                 join(&[&total, &layout, &rate])
             };
+            if let Some(board) = board {
+                rows.push(Row::new("board", tr("主板", "Board"), board.into()));
+            }
+            rows.push(Row::new("memory", tr("内存", "Memory"), ram));
+            if details {
+                rows.push(chips());
+                rows.push(Row::new("ssd", tr("存储", "Storage"), s.storage.clone()));
+                rows.push(Row::new("monitor", tr("系统", "OS"), s.os.clone()));
+            }
             (
                 tr("整机配置", "System specs"),
                 [
                     Stat {
                         title: "CPU".into(),
                         detail: cpu_info,
-                        value: present(cpu.clone()),
+                        value: cpu.clone(),
                     },
                     Stat {
                         title: "GPU".into(),
                         detail: vram,
-                        value: present(graphics.into()),
+                        value: graphics.into(),
                     },
-                ],
-                [
-                    Row::new("board", tr("主板", "Board"), board.clone()),
-                    Row::new("memory", tr("内存", "Memory"), ram),
-                    chips,
-                    Row::new("ssd", tr("存储", "Storage"), s.storage.clone()),
-                    Row::new("monitor", tr("系统", "OS"), s.os.clone()),
                 ],
             )
         };
+        rows.retain(|row| !row.value.is_empty());
         let bios = &s.bios;
         Self {
             title,
@@ -520,7 +556,7 @@ impl Card {
             } else {
                 tr("本机配置", "Local hardware")
             },
-            bios: if options.hide_bios || bios.is_empty() {
+            bios: if !details || options.hide_bios || bios.is_empty() {
                 String::new()
             } else {
                 format!("BIOS {bios}")
@@ -528,9 +564,23 @@ impl Card {
         }
     }
 
+    fn visible_stats(&self) -> impl Iterator<Item = (usize, &Stat)> {
+        self.stats
+            .iter()
+            .enumerate()
+            .filter(|(_, stat)| !stat.value.is_empty() || !stat.detail.is_empty())
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.visible_stats().next().is_none() && self.rows.is_empty() && self.bios.is_empty()
+    }
+
     pub fn text(&self) -> String {
+        if self.is_empty() {
+            return String::new();
+        }
         let mut out = format!("Owls · {}\n", self.title);
-        for stat in &self.stats {
+        for (_, stat) in self.visible_stats() {
             writeln!(
                 out,
                 "{}  {}",

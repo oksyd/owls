@@ -2,18 +2,23 @@ import { Action, Caption, Theme, Words } from "components.slint";
 
 export struct AutomationSummary {
     status: string, rule: string, minutes: int, resume: string,
+    issues: int, attention: string,
 }
 
 export component AutomationBar inherits Rectangle {
     in property <AutomationSummary> data;
     in property <bool> busy;
     callback navigate(string);
+    callback inspect(string);
     callback submit(string);
     private property <bool> manual: data.status == "manual_override";
     private property <bool> resumable: data.resume != "";
-    private property <color> ink: manual ? Theme.brand : data.status == "enabled" ? Theme.success : Theme.warning;
+    private property <bool> warning: data.issues > 0;
+    private property <color> ink: warning ? Theme.warning : manual ? Theme.brand : data.status == "enabled" ? Theme.success : Theme.warning;
     private property <string> title: manual ? @tr("Tray" => "Manual") : Words.title("automation");
-    private property <string> detail: manual
+    private property <string> detail: warning
+        ? (data.issues == 1 ? @tr("1 rule needs attention") : @tr("{} rules need attention", data.issues))
+        : manual
         ? (data.minutes > 0 ? @tr("Resumes in {} min", data.minutes) : @tr("Resuming…"))
         : data.rule != "" ? @tr("Applied “{}”", data.rule) : Words.title(data.status);
     height: 37px;
@@ -24,9 +29,12 @@ export component AutomationBar inherits Rectangle {
             accessible-id: "quick-automation";
             enabled: !root.busy;
             horizontal-stretch: 1;
-            hint: root.title + " · " + root.detail + " · " + @tr("Manage");
+            hint: root.title + " · " + root.detail + " · " + (root.warning ? root.data.attention : @tr("Manage"));
             Tooltip { text: @markdown("\{parent.hint}"); }
-            clicked => { root.navigate("automation"); }
+            clicked => {
+                if root.warning { root.inspect(root.data.attention); }
+                else { root.navigate("automation"); }
+            }
             HorizontalLayout {
                 padding-left: 2px;
                 cross-axis-alignment: center;
@@ -57,7 +65,7 @@ export component AutomationBar inherits Rectangle {
                 }
                 Rectangle { width: 2px; height: 2px; border-radius: 1px; background: Theme.subtle; }
                 Caption { text: root.detail; horizontal-stretch: 1; }
-                if !root.resumable: Caption { text: @tr("Manage"); width: self.preferred-width; }
+                if !root.resumable && !root.warning: Caption { text: @tr("Manage"); width: self.preferred-width; }
                 if !root.resumable: Path {
                     width: 10px;
                     height: 16px;

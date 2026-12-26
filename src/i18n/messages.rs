@@ -59,8 +59,20 @@ fn diagnostic(source: &str) -> Cow<'_, str> {
     if let Some(error) = source.strip_suffix(". Check the internal panel and run owls probe") {
         return format!("{}。请检查内置屏幕并运行 owls probe", lookup(error)).into();
     }
+    let pack_number = |id: &str| id.strip_prefix("Battery ")?.parse::<usize>().ok();
+    if let Some(number) = source.strip_prefix("Custom power plan ")
+        && let Ok(number) = number.parse::<usize>()
+    {
+        return format!("自定义电源计划 {number}").into();
+    }
+    if let Some(number) = pack_number(source) {
+        return format!("电池 {number}").into();
+    }
     if let Some((id, kind)) = source.rsplit_once(' ')
-        && (id.starts_with("BAT") || id.starts_with("battery-"))
+        && (id.starts_with("BAT")
+            || id.starts_with("battery-")
+            || id == "Battery"
+            || pack_number(id).is_some())
     {
         let label = match kind {
             "power" => "功耗",
@@ -69,6 +81,12 @@ fn diagnostic(source: &str) -> Cow<'_, str> {
             "voltage" => "电压",
             _ => return lookup(source),
         };
+        if id == "Battery" {
+            return format!("电池{label}").into();
+        }
+        if let Some(number) = pack_number(id) {
+            return format!("电池 {number} {label}").into();
+        }
         return format!("{id} {label}").into();
     }
     Cow::Borrowed(match source {
@@ -99,6 +117,10 @@ mod tests {
         for (source, zh) in [
             ("BAT0 voltage", "BAT0 电压"),
             ("battery-42 health", "battery-42 健康度"),
+            ("Battery 1", "电池 1"),
+            ("Battery 2 temperature", "电池 2 温度"),
+            ("Battery health", "电池健康度"),
+            ("Test alert", "测试告警"),
             (
                 "BAT0.capacity low (20 %)",
                 "BAT0.capacity 过低（阈值 20 %）",

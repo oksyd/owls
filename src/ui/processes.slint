@@ -1,0 +1,118 @@
+import { Theme, Label, Caption, Button, Words } from "components.slint";
+import { PinButton } from "navigation.slint";
+import { SheetScroll } from "panels.slint";
+
+export struct ClientRow { name: string, pid: string }
+export struct AdapterClients { title: string, role: string, rows: [ClientRow] }
+export struct GpuClients { open: bool, adapters: [AdapterClients], error: string, limited: bool, integrated-only: bool }
+
+export component ProcessSheet inherits VerticalLayout {
+    in property <GpuClients> data;
+    in-out property <bool> pinned;
+    in property <bool> busy;
+    in property <bool> authorizing;
+    in property <bool> available;
+    callback refresh();
+    callback close();
+    // A refresh replaces the model, even when every PID is unchanged.
+    // Keep the reading position until the list shrinks, clears or closes.
+    changed data => {
+        region.content-y = root.data.adapters.length == 0 ? 0px
+            : clamp(region.content-y, min(0px, region.visible-height - region.content-height), 0px);
+    }
+    private property <string> progress: authorizing ? @tr("Waiting for permission…") : @tr("Refreshing…");
+    public function scroll-key(key: string) -> bool {
+        return region.scroll-key(key);
+    }
+    public function cycle-focus(reverse: bool) {
+        // Refresh → Pin → Close. Permission prompts disable both actions.
+        if refresh-button.enabled && (reverse ? pin.focused : !pin.focused && !refresh-button.focused) {
+            refresh-button.focus();
+        } else if dismiss.enabled && (reverse ? !dismiss.focused : pin.focused) {
+            dismiss.focus();
+        } else { pin.focus(); }
+    }
+    padding: 18px;
+    spacing: 10px;
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        Label { text: Words.title("gpu_processes"); font-weight: 650; font-size: 16px; }
+        pin := PinButton {
+            accessible-id: "process-pin";
+            pinned <=> root.pinned;
+        }
+    }
+    // Keep the completeness warning visible even for very long lists.
+    if root.data.adapters.length > 0: Caption {
+        accessible-id: "process-guidance";
+        text: root.busy ? root.progress
+            : root.data.limited ? @tr("Only the first 128 entries are shown.")
+            : root.data.integrated-only ? @tr("Only integrated GPU processes were reported.")
+            : @tr("After closing an app, refresh to check again.");
+        wrap: word-wrap;
+        color: !root.busy && root.data.limited ? Theme.warning : Theme.subtle;
+    }
+    region := SheetScroll {
+        content-height: body.preferred-height;
+        preferred-height: body.preferred-height;
+        body := VerticalLayout {
+            width: region.visible-width;
+            padding-right: 6px;
+            spacing: 10px;
+            if root.data.adapters.length == 0: Label {
+                accessible-id: "process-status";
+                text: root.busy ? root.progress : root.data.error != "" ? Words.title(root.data.error) : Words.title("gpu_free");
+                color: !root.busy && root.data.error != "" ? Theme.error : Theme.text;
+                wrap: word-wrap;
+            }
+            for adapter[i] in root.data.adapters: VerticalLayout {
+                spacing: 7px;
+                Rectangle { height: 1px; background: Theme.border; }
+                HorizontalLayout {
+                    spacing: 7px;
+                    Label {
+                        accessible-id: "process-adapter-" + i;
+                        text: adapter.title;
+                        font-weight: 650;
+                        wrap: char-wrap;
+                    }
+                    if adapter.role != "": Caption {
+                        text: (adapter.role == "integrated" ? @tr("Integrated GPU") : @tr("Discrete GPU")) + " · " + adapter.rows.length;
+                        width: self.preferred-width;
+                    }
+                }
+                for client[j] in adapter.rows: HorizontalLayout {
+                    spacing: 6px;
+                    Label {
+                        accessible-id: "process-name-" + i + "-" + j;
+                        text: client.name == "" ? @tr("Unnamed process") : client.name;
+                        wrap: char-wrap;
+                    }
+                    Caption { text: "PID " + client.pid; width: self.preferred-width; }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        height: 36px;
+        dismiss := Button {
+            accessible-id: "process-close";
+            label: root.busy ? @tr("Cancel") : @tr("Close");
+            enabled: !root.authorizing;
+            height: parent.height;
+            horizontal-stretch: 1;
+            clicked => { root.close(); }
+        }
+        refresh-button := Button {
+            accessible-id: "process-refresh";
+            label: @tr("Refresh");
+            hint: self.label + " · F5";
+            enabled: root.available && !root.busy;
+            height: parent.height;
+            horizontal-stretch: 1;
+            solid: true;
+            clicked => { root.refresh(); }
+        }
+    }
+}

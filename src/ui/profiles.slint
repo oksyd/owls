@@ -1,10 +1,193 @@
-import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
-import { Button, Caption, Label, Theme, Words } from "components.slint";
-import { Field } from "editor.slint";
+import { LineEdit } from "std-widgets.slint";
+import { Action, Button, Caption, Choice, Label, Theme, Words } from "components.slint";
+import { ChargeEdit, DraftChoice, DraftHint, DraftScroll, ThresholdInput } from "editor.slint";
+import { Mark } from "flyout.slint";
+
+export struct ProfileLink { name: string, detail: string, status: string }
+export struct ProfileEntry {
+    key: string, title: string, custom: bool, active: bool, targeted: bool,
+    rules: [ProfileLink], open: Choice, apply: string, remove: string,
+}
+export struct ProfilePage {
+    items: [ProfileEntry], capture-token: string, import-token: string, error: string,
+}
+
+component GroupTitle inherits HorizontalLayout {
+    in property <string> title;
+    height: 26px;
+    spacing: 9px;
+    cross-axis-alignment: center;
+    Caption { text: root.title; font-weight: 600; width: self.preferred-width; }
+    Rectangle { height: 1px; horizontal-stretch: 1; background: Theme.border; }
+}
+
+export component ProfileList inherits VerticalLayout {
+    in property <ProfilePage> data;
+    in property <bool> busy;
+    callback submit(string);
+    callback locate-rule(string);
+    private property <string> expanded;
+    spacing: 4px;
+    if root.data.error != "": Caption { text: root.data.error; color: Theme.error; wrap: word-wrap; }
+    for item[i] in root.data.items: VerticalLayout {
+        if item.targeted || i == 0 || root.data.items[i - 1].targeted || root.data.items[i - 1].custom != item.custom: GroupTitle {
+            title: item.targeted ? @tr("Search result") : item.custom ? @tr("Saved profiles") : @tr("Built-in profiles");
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            cross-axis-alignment: center;
+            Action {
+                accessible-id: "profile-open-" + item.key;
+                hint: Words.title(item.open.label) + " · " + item.title;
+                enabled: !root.busy;
+                horizontal-stretch: 1;
+                height: max(48px, info.preferred-height + 8px);
+                clicked => { root.submit(item.open.token); }
+                info := VerticalLayout {
+                    padding-left: 6px;
+                    padding-right: 4px;
+                    alignment: center;
+                    spacing: 2px;
+                    Label {
+                        text: item.title;
+                        font-weight: 600;
+                        wrap: char-wrap;
+                        overflow: clip;
+                    }
+                    Caption {
+                        text: Words.title(item.open.label);
+                        font-size: 11px;
+                    }
+                }
+            }
+            if item.rules.length > 0: Action {
+                accessible-id: "profile-links-" + item.key;
+                hint: item.title + " · " + (item.rules.length == 1 ? @tr("1 linked rule") : @tr("{} linked rules", item.rules.length));
+                accessible-checkable: true;
+                accessible-checked: self.selected;
+                selected: root.expanded == item.key;
+                width: 56px;
+                height: 34px;
+                enabled: !root.busy;
+                clicked => { root.expanded = self.selected ? "" : item.key; }
+                Tooltip { text: @markdown("\{parent.hint}"); }
+                HorizontalLayout {
+                    alignment: center;
+                    cross-axis-alignment: center;
+                    spacing: 5px;
+                    Image { source: Words.icon("automation"); width: 16px; height: 16px; colorize: Theme.brand; }
+                    Caption { text: item.rules.length; color: Theme.brand; }
+                }
+            }
+            if item.remove != "": Action {
+                accessible-id: "profile-delete-" + item.key;
+                hint: Words.title("delete") + " · " + item.title;
+                width: 32px;
+                height: 34px;
+                enabled: !root.busy;
+                clicked => { root.submit(item.remove); }
+                Tooltip { text: @markdown("\{parent.hint}"); }
+                Path {
+                    width: 17px;
+                    height: 17px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: Theme.subtle;
+                    stroke-width: 1.7px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    commands: "M3 6H21M9 6V3H15V6M5 6L6 21H18L19 6M10 10V17M14 10V17";
+                }
+            }
+            if item.active: Label {
+                accessible-id: "profile-active-" + item.key;
+                accessible-role: text;
+                text: Words.title("active");
+                horizontal-alignment: center;
+                font-weight: 600;
+                color: Theme.success;
+                width: 83px;
+            }
+            if item.apply != "": Button {
+                accessible-id: "profile-apply-" + item.key;
+                label: Words.title("apply");
+                hint: self.label + " · " + item.title;
+                width: 83px;
+                height: 32px;
+                enabled: !root.busy;
+                clicked => { root.submit(item.apply); }
+            }
+        }
+        if item.rules.length > 0 && root.expanded == item.key: VerticalLayout {
+            padding-left: 12px;
+            padding-bottom: 6px;
+            spacing: 4px;
+            if item.custom: Caption {
+                text: @tr("To delete this profile, reassign or remove all linked rules, including disabled ones.");
+                wrap: word-wrap;
+            }
+            for link in item.rules: Action {
+                accessible-id: "profile-rule-" + link.name;
+                hint: link.name + " · " + Words.title(link.status) + " · " + link.detail;
+                enabled: !root.busy;
+                height: content.preferred-height + 12px;
+                clicked => { root.locate-rule(link.name); }
+                content := VerticalLayout {
+                    alignment: center;
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    spacing: 2px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Label { text: link.name; font-weight: 600; wrap: char-wrap; overflow: clip; }
+                        Caption {
+                            text: Words.title(link.status);
+                            width: self.preferred-width;
+                            color: link.status == "active" ? Theme.success : link.status == "error" ? Theme.error : Theme.subtle;
+                        }
+                    }
+                    Caption { text: link.detail; wrap: word-wrap; }
+                }
+            }
+        }
+    }
+    if root.data.import-token != "": GroupTitle { title: Words.title("new_profile"); }
+    if root.data.import-token != "": HorizontalLayout {
+        spacing: 6px;
+        if root.data.capture-token != "": Button {
+            accessible-id: "profile-capture";
+            horizontal-stretch: 1;
+            label: Words.title("capture");
+            height: 36px;
+            enabled: !root.busy;
+            clicked => { root.submit(root.data.capture-token); }
+        }
+        Button {
+            accessible-id: "profile-import";
+            label: Words.title("import");
+            horizontal-stretch: root.data.capture-token == "" ? 1 : 0;
+            height: 36px;
+            enabled: !root.busy;
+            clicked => { root.submit(root.data.import-token); }
+        }
+    }
+}
 
 export struct ProfileField {
-    label: string, choices: [string], selected: int,
-    custom: int, pair: bool, start: string, stop: string,
+    label: string, choices: [string], selected: int, initial: int, remembered: int,
+    custom: int, pair: bool, start: string, stop: string, range: string,
+    initial-start: string, initial-stop: string,
+}
+
+export struct ProfileSummary { count: int, modified: bool }
+
+export global ProfileSelection {
+    pure callback summary([ProfileField]) -> ProfileSummary;
+    pure callback inspect(int, string, string) -> ChargeEdit;
+    pure callback is-copy(string, string) -> bool;
+    callback clear([ProfileField]);
+    callback reset([ProfileField]);
+    callback choose([ProfileField], int, int);
 }
 
 export component ProfileEditor inherits FocusScope {
@@ -14,15 +197,30 @@ export component ProfileEditor inherits FocusScope {
     in property <bool> online;
     in property <bool> can-start;
     in property <bool> busy;
+    in property <bool> cancellable;
     in property <bool> copied;
     in property <string> error;
+    in property <string> issue;
+    private property <bool> unchanged: issue == "Profile is unchanged";
+    private property <ProfileSummary> summary: ProfileSelection.summary(fields);
+    callback edited();
     callback next();
     callback retry();
     callback cancel();
     callback copy();
-    changed has-focus => { if self.has-focus { preview.focus(); } }
+    changed has-focus => {
+        if self.has-focus {
+            if preview.enabled { preview.focus(); } else { cancel-button.focus(); }
+        }
+    }
     capture-key-pressed(event) => {
-        if event.text == Key.Tab && !event.modifiers.shift && preview.focused {
+        if event.text == Key.Return && event.modifiers.control
+            && !event.modifiers.shift && !event.modifiers.alt && !event.modifiers.meta {
+            if !event.repeat && root.online && preview.enabled { root.next(); }
+            return accept;
+        }
+        if event.text == Key.Tab && !event.modifiers.shift
+                && (preview.focused || (!preview.enabled && cancel-button.focused)) {
             name-input.focus();
             return accept;
         }
@@ -34,7 +232,9 @@ export component ProfileEditor inherits FocusScope {
         HorizontalLayout {
             spacing: 6px;
             Label {
-                text: root.original == "" ? Words.title("capture") : Words.title("profiles");
+                accessible-id: "profile-heading";
+                text: root.original == "" ? Words.title("capture")
+                    : ProfileSelection.is-copy(root.name, root.original) ? @tr("Save a copy") : @tr("Edit profile");
                 font-size: 17px;
                 font-weight: 650;
                 horizontal-stretch: 1;
@@ -42,14 +242,37 @@ export component ProfileEditor inherits FocusScope {
             Button {
                 label: root.copied ? @tr("Copied") : @tr("Copy TOML");
                 accessible-id: "profile-copy";
-                enabled: !root.busy;
+                enabled: !root.busy && (root.issue == "" || root.unchanged);
                 clicked => { root.copy(); }
             }
         }
         Rectangle { height: 1px; background: Theme.border; }
-        area := ScrollView {
-            horizontal-scrollbar-policy: always-off;
-            content-width: self.visible-width;
+        HorizontalLayout {
+            spacing: 6px;
+            cross-axis-alignment: center;
+            Caption {
+                accessible-id: "profile-count";
+                text: @tr("{} selected", root.summary.count);
+                horizontal-stretch: 1;
+            }
+            Button {
+                accessible-id: "profile-clear";
+                label: @tr("Clear");
+                enabled: !root.busy && root.summary.count > 0;
+                clicked => { ProfileSelection.clear(root.fields); root.edited(); }
+            }
+            Button {
+                accessible-id: "profile-reset";
+                label: @tr("Reset");
+                enabled: !root.busy && root.summary.modified;
+                clicked => {
+                    ProfileSelection.reset(root.fields);
+                    root.edited();
+                }
+            }
+        }
+        area := DraftScroll {
+            editing: root.enabled && !root.busy;
             content-height: form.preferred-height;
             form := VerticalLayout {
                 width: area.visible-width;
@@ -57,10 +280,14 @@ export component ProfileEditor inherits FocusScope {
                 spacing: 9px;
                 name-input := LineEdit {
                     accessible-id: "profile-name";
+                    changed has-focus => { if self.has-focus { area.reveal("profile-name", self.y, self.height); } }
+                    private property <string> resume: area.resume;
+                    changed resume => { if self.resume == "profile-name" { self.focus(); } }
                     accessible-label: @tr("Profile name");
                     placeholder-text: @tr("Profile name");
                     enabled: !root.busy;
                     text <=> root.name;
+                    edited(_) => { root.edited(); }
                     init => { self.focus(); }
                 }
                 Caption {
@@ -68,58 +295,112 @@ export component ProfileEditor inherits FocusScope {
                     text: root.original == "" ? @tr("Choose which current settings to save. Saving leaves hardware unchanged.") :
                         @tr("Use a new name to save a copy. Built-in profiles can only be copied.");
                 }
-                for field[i] in root.fields: VerticalLayout {
+                for field[i] in root.fields: entry := VerticalLayout {
                     spacing: 4px;
                     Caption { text: field.label; wrap: word-wrap; }
-                    ComboBox {
-                        accessible-id: "profile-field-" + i;
-                        accessible-label: field.label;
-                        min-width: 0px;
-                        enabled: !root.busy;
-                        model: field.choices;
-                        current-index: field.selected;
-                        selected(_) => { field.selected = self.current-index; }
-                    }
-                    if field.custom > 0 && field.selected == field.custom: HorizontalLayout {
-                        spacing: 10px;
-                        if field.pair: Field {
-                            key: "profile-start-" + i;
-                            label: @tr("Start below (%)");
-                            value: field.start;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        choice := DraftChoice {
+                            key: "profile-field-" + i;
+                            resume: area.resume;
+                            changed has-focus => { if self.has-focus { area.reveal(self.key, entry.y, parent.y + parent.height); } }
+                            accessible-label: field.label;
+                            min-width: 0px;
                             enabled: !root.busy;
-                            edit(value) => { field.start = value; }
+                            model: field.choices;
+                            current-index: field.selected;
+                            selected(_) => { ProfileSelection.choose(root.fields, i, self.current-index); root.edited(); }
                         }
-                        Field {
-                            key: "profile-stop-" + i;
-                            label: @tr("Stop at (%)");
-                            value: field.stop;
+                        Action {
+                            width: 34px;
+                            height: 32px;
+                            accessible-role: checkbox;
+                            accessible-id: "profile-include-" + i;
+                            changed focused => { if self.focused { area.reveal(choice.key, entry.y, parent.y + parent.height); } }
+                            accessible-checkable: true;
+                            accessible-checked: self.selected;
+                            hint: @tr("Include {}", field.label);
+                            Tooltip { text: @markdown("\{parent.hint}"); }
                             enabled: !root.busy;
-                            edit(value) => { field.stop = value; }
+                            selected: field.selected > 0;
+                            clicked => {
+                                ProfileSelection.choose(root.fields, i, self.selected ? 0 : field.remembered);
+                                root.edited();
+                            }
+                            Rectangle {
+                                width: 18px;
+                                height: 18px;
+                                border-radius: 5px;
+                                border-width: 1px;
+                                border-color: parent.selected ? Theme.control : Theme.subtle;
+                                background: parent.selected ? Theme.control : transparent;
+                                if field.selected > 0: Mark {
+                                    kind: "check";
+                                    width: 16px;
+                                    height: 16px;
+                                    ink: Theme.surface;
+                                }
+                            }
+                        }
+                    }
+                    if field.custom > 0 && field.selected == field.custom: limits := VerticalLayout {
+                        private property <ChargeEdit> charge: ProfileSelection.inspect(i, field.start, field.stop);
+                        spacing: 4px;
+                        if field.range != "": Caption {
+                            accessible-id: "profile-range-" + i;
+                            text: field.range;
+                            color: limits.charge.issue == "" ? Theme.subtle : Theme.warning;
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            if field.pair: ThresholdInput {
+                                key: "profile-start-" + i;
+                                resume: area.resume;
+                                changed focused => { if self.focused { area.reveal(self.key, entry.y + limits.y, limits.height); } }
+                                label: @tr("Start below (%)");
+                                value: field.start;
+                                lower: limits.charge.start-down;
+                                higher: limits.charge.start-up;
+                                enabled: !root.busy;
+                                edit(value) => { field.start = value; root.edited(); }
+                                accept => { stop.focus(); }
+                            }
+                            stop := ThresholdInput {
+                                key: "profile-stop-" + i;
+                                resume: area.resume;
+                                changed focused => { if self.focused { area.reveal(self.key, entry.y + limits.y, limits.height); } }
+                                label: @tr("Stop at (%)");
+                                value: field.stop;
+                                lower: limits.charge.stop-down;
+                                higher: limits.charge.stop-up;
+                                enabled: !root.busy;
+                                edit(value) => { field.stop = value; root.edited(); }
+                            }
                         }
                     }
                 }
             }
         }
-        if root.error != "" || !root.online: Label {
-            wrap: word-wrap;
-            max-lines: 3;
-            text: root.error != "" ? Words.title(root.error) : @tr("Reconnect to preview this draft.");
-            color: Theme.error;
+        if root.error != "" || !root.online || (root.issue != "" && !root.unchanged): DraftHint {
+            issue: root.issue;
+            error: root.error;
+            online: root.online;
         }
         HorizontalLayout {
             spacing: 8px;
-            Button {
+            cancel-button := Button {
                 height: 37px;
                 horizontal-stretch: 1;
                 label: @tr("Cancel");
-                enabled: !root.busy;
+                enabled: !root.busy || root.cancellable;
                 clicked => { root.cancel(); }
             }
             preview := Button {
                 height: 37px;
                 horizontal-stretch: 1;
                 accessible-id: "profile-preview";
-                enabled: !root.busy;
+                hint: self.label + (root.online ? " · Ctrl+Enter" : "");
+                enabled: !root.busy && (!root.online || root.issue == "");
                 solid: true;
                 label: root.busy ? @tr("Waiting…") : root.can-start ? Words.title("start_service") : root.online ? @tr("Preview") : @tr("Retry");
                 clicked => { if root.online { root.next(); } else { root.retry(); } }

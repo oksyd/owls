@@ -217,6 +217,9 @@ msgstr "键盘"
 msgid "Keyboard backlight"
 msgstr "键盘背光"
 
+msgid "Keyboard light"
+msgstr "键盘灯"
+
 msgid "Lighting effect"
 msgstr "灯效"
 
@@ -295,8 +298,29 @@ msgstr "zh"
 msgid "Simulation"
 msgstr "模拟设备"
 
-msgid "Waiting for the Owls service…"
-msgstr "正在等待 Owls 服务…"
+msgid "Checking change…"
+msgstr "正在检查更改…"
+
+msgid "Refreshing hardware…"
+msgstr "正在刷新硬件信息…"
+
+msgid "Reading device…"
+msgstr "正在读取设备…"
+
+msgid "Waiting for permission…"
+msgstr "正在等待授权…"
+
+msgid "Applying changes…"
+msgstr "正在应用更改…"
+
+msgid "Starting service…"
+msgstr "正在启动服务…"
+
+msgid "Installing update…"
+msgstr "正在安装更新…"
+
+msgid "Check the result on your device."
+msgstr "请在设备上检查实际效果。"
 
 msgid "Connecting to the Owls service…"
 msgstr "正在连接 Owls 服务…"
@@ -574,9 +598,6 @@ msgstr "无法验证待生效的显卡变更。请检查服务状态目录和本
 msgid "Target mode"
 msgstr "目标模式"
 
-msgid "Requested mode"
-msgstr "请求模式"
-
 msgid "Optimized uses Standard on AC power and Eco on battery. Select a manual mode to stop automatic switching."
 msgstr "自动策略在接通电源时使用混合模式，在电池供电时使用集显节能模式。选择任一手动模式即可退出自动切换。"
 
@@ -598,8 +619,8 @@ msgstr "请先保存工作并关闭占用显卡的应用。切换时可能黑屏
 msgid "The preview could not verify this GPU request. Detect hardware and try again."
 msgstr "预览无法确认显卡切换请求。请重新检测硬件后再试。"
 
-msgid "Close apps using the discrete GPU and try again. Run owls gpu processes to check for active apps."
-msgstr "请关闭占用独显的应用后重试，可运行 owls gpu processes 查看相关进程。"
+msgid "Close apps using the discrete GPU and try again."
+msgstr "请关闭占用独显的应用后重试。"
 
 msgid "Disconnect external displays and check that the laptop screen is active."
 msgstr "请断开外接显示器，并确认笔记本内置屏幕已启用。"
@@ -1021,11 +1042,29 @@ msgstr "修订版本"
 msgid "Quick controls"
 msgstr "快捷面板"
 
+msgid "Edit quick controls"
+msgstr "编辑快捷面板"
+
+msgid "On the panel"
+msgstr "面板上显示"
+
+msgid "Hidden"
+msgstr "已隐藏"
+
+msgid "Show all"
+msgstr "全部显示"
+
+msgid "No quick controls detected."
+msgstr "未检测到可用的快捷调节项。"
+
+msgid "All quick controls are hidden."
+msgstr "所有快捷调节项均已隐藏。"
+
 msgid "Fan"
 msgstr "风扇"
 
 msgid "GPU processes"
-msgstr "查看独显占用"
+msgstr "显卡占用进程"
 
 msgid "No GPU processes found"
 msgstr "没有检测到占用显卡的进程"
@@ -1174,6 +1213,21 @@ msgstr "保存"
 msgid "Clear"
 msgstr "清除"
 
+msgid "Clear notes"
+msgstr "清除标注"
+
+msgid "Saving PNG…"
+msgstr "正在保存图片…"
+
+msgid "Copying…"
+msgstr "正在复制…"
+
+msgid "Find a control or tool"
+msgstr "搜索调节项或工具"
+
+msgid "No matches. Try a device or setting name."
+msgstr "没有匹配项，试试设备或设置名称。"
+
 msgid "Cannot reach GitHub. Check your connection or proxy."
 msgstr "无法连接 GitHub，请检查网络或代理设置。"
 
@@ -1264,8 +1318,8 @@ msgstr "颗粒厂商"
 msgid "Die revision"
 msgstr "颗粒版本（Die）"
 
-msgid "Manual entries are marked on the card and cleared when you leave. Presets do not show live timings."
-msgstr "手动选择的颗粒会注明「用户标注」，退出分享页后清除。预设时序与实际运行时序可能不同。"
+msgid "Manual entries are marked on the card and kept until you quit. Presets do not show live timings."
+msgstr "手动选择的颗粒会注明「用户标注」，退出应用后清除。预设时序与实际运行时序可能不同。"
 
 msgid "Could not render card"
 msgstr "无法生成图片"
@@ -1287,9 +1341,6 @@ msgstr "保存失败，请检查文件夹权限"
 
 msgid "Clipboard unavailable. Try saving a PNG."
 msgstr "剪贴板不可用，请尝试保存 PNG"
-
-msgid "You can still copy the text."
-msgstr "仍可复制配置文字"
 
 msgid "Generated locally"
 msgstr "本地生成"
@@ -1597,8 +1648,8 @@ msgstr "无法加载偏好设置"
 msgid "Back up the original file and reset preferences? Profiles and rules are kept."
 msgstr "备份原文件并重置偏好设置？硬件方案和规则会保留。"
 
-msgid "Default preferences are in use. Repair the file or restore defaults."
-msgstr "正在使用默认设置。可手动修复文件或恢复默认设置。"
+msgid "Repair the file or restore defaults."
+msgstr "请修复配置文件或恢复默认设置。"
 
 msgid "Back up and reset"
 msgstr "备份并重置"
@@ -1614,6 +1665,42 @@ msgstr "显卡优化模式将停止随电源状态自动切换。"
 
 msgid "Unsaved edits will be lost."
 msgstr "尚未保存的编辑内容将丢失。"
+
+msgid "Discard changes?"
+msgstr "放弃更改？"
+
+msgid "Keep editing"
+msgstr "继续编辑"
+
+msgid "Discard"
+msgstr "放弃更改"
+
+msgid "Enter a rule name."
+msgstr "请输入规则名称。"
+
+msgid "Enter a profile name."
+msgstr "请输入方案名称。"
+
+msgid "Choose at least one setting."
+msgstr "请至少选择一项设置。"
+
+msgid "Use letters, numbers, spaces, hyphens or underscores. Limit names to 64 characters and 128 bytes."
+msgstr "名称可包含字母、数字、空格、连字符和下划线，最多 64 个字符，且不超过 128 字节。"
+
+msgid "Reset must be higher than the trigger. Use 0 to 100%."
+msgstr "恢复电量须高于触发电量，两者均须在 0% 至 100% 之间。"
+
+msgid "Reset must be below the temperature trigger."
+msgstr "恢复温度须低于触发温度。"
+
+msgid "Restarting Owls clears the manual notes on your hardware card."
+msgstr "重启后会清除分享卡片上的手动标注。"
+
+msgid "Restart Owls?"
+msgstr "重启 Owls？"
+
+msgid "Reopen as admin"
+msgstr "以管理员身份重启"
 
 msgid "A hardware operation is still running. Wait for it to finish and retry."
 msgstr "硬件操作仍在进行，请在完成后重试。"
@@ -1714,6 +1801,15 @@ msgstr "请在应用更新中保存或还原代理设置，再重新打开 Owls�
 msgid "Last change"
 msgstr "上次调节"
 
+msgid "Recent changes"
+msgstr "最近调节"
+
+msgid "Earlier change"
+msgstr "上一条调节记录"
+
+msgid "Later change"
+msgstr "下一条调节记录"
+
 msgid "Requested"
 msgstr "请求值"
 
@@ -1775,7 +1871,7 @@ msgstr "管理"
 msgid "Resume now"
 msgstr "立即恢复"
 
-msgid "Switch graphics mode?"
+msgid "Switch GPU mode?"
 msgstr "切换显卡模式？"
 
 msgid "Takes effect after restart"
@@ -1790,3 +1886,304 @@ msgstr "请保持电源连接，确认后请自行重启电脑。"
 msgctxt "Tray footer"
 msgid "Profiles"
 msgstr "方案"
+
+msgid "Search result"
+msgstr "搜索结果"
+
+msgid "Saved profiles"
+msgstr "已保存的方案"
+
+msgid "Built-in profiles"
+msgstr "内置方案"
+
+msgid "Battery details"
+msgstr "电池详情"
+
+msgid "Auto brightness"
+msgstr "自动亮度"
+
+msgid "Overdrive"
+msgstr "响应加速"
+
+msgid "Press to select"
+msgstr "按压选择"
+
+msgid "1 linked rule"
+msgstr "关联 1 条规则"
+
+msgid "{} linked rules"
+msgstr "关联 {} 条规则"
+
+msgid "Discrete GPU in use"
+msgstr "独显正在使用中"
+
+msgid "Check rules"
+msgstr "检查规则"
+
+msgid "Check the device. This rule can run again when the trigger clears and returns."
+msgstr "请检查设备。触发条件解除后再次满足时，规则可重新运行。"
+
+msgid "Matching rules can apply their profiles immediately."
+msgstr "符合条件的规则可能立即应用配置方案。"
+
+msgid "Resuming ends your manual override."
+msgstr "恢复自动化将结束手动接管。"
+
+msgid "The last attempt failed. This rule may run again."
+msgstr "上次执行失败，此规则可能再次运行。"
+
+msgid "1 rule needs attention"
+msgstr "1 条规则需要检查"
+
+msgid "{} rules need attention"
+msgstr "{} 条规则需要检查"
+
+msgid "Text"
+msgstr "文字"
+
+msgid "Preview copied text"
+msgstr "预览将要复制的文字"
+
+msgid "Preview PNG"
+msgstr "预览 PNG 图片"
+
+msgctxt "Card"
+msgid "System"
+msgstr "整机"
+
+msgid "copy"
+msgstr "副本"
+
+msgid "Choose a different name. This one is already in use."
+msgstr "此名称已被使用，请换个名称。"
+
+msgid "Rule is unchanged."
+msgstr "规则没有改动。"
+
+msgid "Profile is unchanged."
+msgstr "方案没有改动。"
+
+msgid "To delete this profile, reassign or remove all linked rules, including disabled ones."
+msgstr "如需删除此方案，请先为所有关联规则改选方案，或移除这些规则。已停用的规则也需处理。"
+
+msgid "{} settings"
+msgstr "{} 项设置"
+
+msgid "Applying these changes pauses automation for {} minutes. You can resume it early."
+msgstr "应用后，自动化将暂停 {} 分钟，可提前恢复。"
+
+msgid "Current"
+msgstr "当前值"
+
+msgid "Apply profile?"
+msgstr "应用方案？"
+
+msgid "Before"
+msgstr "调节前"
+
+msgid "Issues ({})"
+msgstr "仅看异常（{}）"
+
+msgid "Move to top"
+msgstr "移到顶部"
+
+msgid "Open controls…"
+msgstr "打开调节项…"
+
+msgid "Reset"
+msgstr "重置"
+
+msgid "Include motherboard model"
+msgstr "显示主板型号"
+
+msgid "Board model"
+msgstr "主板型号"
+
+msgid "BIOS version"
+msgstr "BIOS 版本"
+
+msgid "Change a threshold to preview it."
+msgstr "修改充电阈值后即可预览。"
+
+msgid "Release to apply"
+msgstr "松开应用"
+
+msgid "Release to review"
+msgstr "松开预览"
+
+msgid "Test proxy"
+msgstr "测试代理"
+
+msgid "Test direct"
+msgstr "测试直连"
+
+msgid "GitHub check succeeded."
+msgstr "GitHub 检查成功。"
+
+msgid "Unsaved proxy"
+msgstr "代理未保存"
+
+msgid "No details to share. Try the other card or check Card options."
+msgstr "暂无可分享的信息。请切换卡片或检查卡片选项。"
+
+msgid "Restore at full charge or by"
+msgstr "充满时恢复，最晚于"
+
+msgid "Restore pending"
+msgstr "等待恢复"
+
+msgid "Previous setting"
+msgstr "原设置"
+
+msgid "Automatic restore stopped. Check the battery before restoring manually."
+msgstr "自动恢复已停止。请检查电池后手动恢复。"
+
+msgid "Stored energy"
+msgstr "剩余电量"
+
+msgid "Power draw"
+msgstr "放电功率"
+
+msgid "Charge rate"
+msgstr "充电功率"
+
+msgid "Full capacity"
+msgstr "满充容量"
+
+msgid "Design capacity"
+msgstr "设计容量"
+
+msgid "{} selected"
+msgstr "已选 {} 项"
+
+msgid "Include {}"
+msgstr "包含{}"
+
+msgid "Save a copy"
+msgstr "另存为副本"
+
+msgid "Edit profile"
+msgstr "编辑方案"
+
+msgid "Administrator access needed for {}"
+msgstr "以下功能需要管理员权限 · {}"
+
+msgid "Service needed for {}"
+msgstr "以下功能需要启动服务 · {}"
+
+msgid "Available controls"
+msgstr "可用调节项"
+
+msgid "Open Diagnostics to check hardware support and permissions."
+msgstr "打开诊断，检查硬件支持情况和访问权限。"
+
+msgid "Some controls need administrator access."
+msgstr "部分调节项需要管理员权限。"
+
+msgid "Some controls are read-only in local mode."
+msgstr "本地模式下，部分调节项只能查看。"
+
+msgid "Release notes"
+msgstr "更新说明"
+
+msgid "Essentials only"
+msgstr "仅主要参数"
+
+msgid "CPU, graphics and RAM only · No notes"
+msgstr "仅处理器、显卡和内存 · 不含标注"
+
+msgid "Memory only · No models or notes"
+msgstr "仅内存参数 · 不含型号和标注"
+
+msgid "Hides the board, BIOS, storage, OS, memory chip details and notes."
+msgstr "隐藏主板、BIOS、存储、系统、内存颗粒和标注。"
+
+msgid "Hides the CPU, board, BIOS, modules, slots, chip details and notes."
+msgstr "隐藏处理器、主板、BIOS、模组型号、插槽、颗粒和标注。"
+
+msgid "Restore selected details"
+msgstr "恢复所选信息"
+
+msgid "Remove from quick controls"
+msgstr "从快捷面板移除"
+
+msgid "Add to quick controls"
+msgstr "添加到快捷面板"
+
+msgid "{} of {} unchanged"
+msgstr "{} / {} 项无需更改"
+
+msgid "All settings already match"
+msgstr "所有设置均已匹配"
+
+msgid "The screen may briefly go blank while the refresh rate changes."
+msgstr "切换刷新率时屏幕可能会短暂变黑。"
+
+msgid "Show Owls"
+msgstr "显示 Owls"
+
+msgid "After closing an app, refresh to check again."
+msgstr "关闭相关应用后，可重新检测占用情况。"
+
+msgid "Integrated GPU"
+msgstr "集成显卡"
+
+msgid "Discrete GPU"
+msgstr "独立显卡"
+
+msgid "Unnamed process"
+msgstr "未知进程"
+
+msgid "Only the first 128 entries are shown."
+msgstr "仅显示前 128 条记录。"
+
+msgid "Refreshing…"
+msgstr "正在重新检测…"
+
+msgid "Open control"
+msgstr "打开调节项"
+
+msgid "Turbo requires AC power"
+msgstr "接通电源后可使用增强模式"
+
+msgid "Choosing a color switches the keyboard to the Static effect."
+msgstr "选择颜色会将键盘灯效切换为常亮。"
+
+msgid "Use − or + to choose a supported percentage."
+msgstr "请用 − 或 + 调到支持的百分比。"
+
+msgid "Checks and downloads are paused until you repair preferences."
+msgstr "请先修复偏好设置，再检查和下载更新。"
+
+msgid "The level check timed out. Adjust the level again."
+msgstr "调节检查超时，请重新调节。"
+
+msgid "The control changed. Adjust it again."
+msgstr "控制状态已变化，请重新调节。"
+
+msgid "Local tools only"
+msgstr "仅本地工具"
+
+msgid "No local matches. Reconnect to search hardware controls."
+msgstr "没有匹配的本地工具。重新连接后可搜索硬件调节项。"
+
+msgid "Start the service to use this tool."
+msgstr "启动服务后即可使用此工具。"
+
+msgid "This tool is unavailable. Reconnect the device and try again."
+msgstr "此工具暂不可用。请重新连接设备后重试。"
+
+msgid "Every {} s"
+msgstr "每 {} 秒"
+
+msgid "Redo"
+msgstr "重做"
+
+msgid "Only integrated GPU processes were reported."
+msgstr "仅检测到使用集显的进程。"
+
+msgid "Type to search or use arrow keys"
+msgstr "输入关键词搜索，或按方向键浏览"
+
+msgid "Selection unavailable. Choose another result."
+msgstr "所选项已不可用，请重新选择。"

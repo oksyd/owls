@@ -1,16 +1,40 @@
 //! Exiting drops the tray's in-process policies. A daemon on another
 //! process, and ordinary popup dismissal, do not need this confirmation.
-use super::{App, ExitWarning, Flyout};
+use super::{App, Decision, ExitWarning, Flyout};
 use crate::daemon::{self, DesktopPolicy};
 use std::rc::Rc;
 
 impl App {
     pub(super) fn unsaved(&self, panel: &Flyout) -> bool {
-        self.editing.borrow().is_some() || panel.get_unsaved_proxy() || self.share.has_draft(panel)
+        self.edited(panel) || panel.get_unsaved_proxy() || self.share.has_draft(panel)
     }
 
     pub(super) fn request_exit(self: &Rc<Self>) {
         self.exit_with(None);
+    }
+
+    pub(super) fn request_restart(self: &Rc<Self>, ui: &Flyout, reason: Decision) {
+        if self.dialog() || ui.get_busy() {
+            return;
+        }
+        if self.share.has_draft(ui) {
+            ui.set_decision(reason);
+        } else {
+            self.accept_decision(ui, reason);
+        }
+    }
+
+    pub(super) fn accept_decision(self: &Rc<Self>, ui: &Flyout, decision: Decision) {
+        match decision {
+            Decision::Discard => {
+                self.dismiss();
+                self.paint();
+            }
+            Decision::Update => self.install_update(ui),
+            #[cfg(windows)]
+            Decision::Elevate => self.elevate(ui),
+            _ => {}
+        }
     }
 
     pub(super) fn exit_with(self: &Rc<Self>, approval: Option<ExitWarning>) {
@@ -48,7 +72,7 @@ impl App {
 
     pub(super) fn show_exit_warning(&self, ui: &Flyout, policy: DesktopPolicy, unsaved: bool) {
         self.invalidate_review();
-        ui.set_showing_result(false);
+        ui.set_decision(Decision::None);
         ui.set_exit_warning(ExitWarning {
             gpu: policy.gpu,
             charging: policy.charging,

@@ -1,23 +1,34 @@
-import { ScrollView } from "std-widgets.slint";
-import { Theme, Words, Label, Caption, Button } from "components.slint";
+import { SheetScroll } from "panels.slint";
+import { Theme, Words, Label, Caption, Button, Action, Target } from "components.slint";
+import { Arrow } from "flyout.slint";
 
 export struct ChangeLine {
+    target: Target,
     kind: string, device: string, graphics: bool, status: string,
+    previous-policy: string, policy: string,
+    previous: string, previous-literal: bool, requested-literal: bool, reported-literal: bool,
     requested: string, reported: string, effect: string, error: string,
 }
 
+export struct ResultLinks { indices: [int], count: int }
+
 export struct ChangeReport {
-    profile: string, timestamp: string, status: string, message: string, entries: [ChangeLine],
+    profile: string, builtin: bool, timestamp: string, status: string, message: string,
+    entries: [ChangeLine], issues: [ChangeLine],
 }
 
 component ResultValue inherits HorizontalLayout {
     in property <string> label;
     in property <string> reading;
     in property <bool> graphics;
+    in property <bool> literal;
+    accessible-role: groupbox;
+    accessible-label: label;
     spacing: 10px;
     Caption { width: min(102px, root.width * 0.36); text: root.label; wrap: word-wrap; }
     Label {
         text: root.reading == "" ? @tr("Not reported")
+              : root.literal ? root.reading
               : root.graphics ? Words.graphics(root.reading) : Words.title(root.reading);
         color: root.reading == "" ? Theme.subtle : Theme.text;
         horizontal-alignment: right;
@@ -26,12 +37,86 @@ component ResultValue inherits HorizontalLayout {
     }
 }
 
+component Step inherits Action {
+    in property <bool> older;
+    accessible-id: older ? "result-older" : "result-newer";
+    hint: older ? @tr("Earlier change") : @tr("Later change");
+    width: 38px;
+    height: 30px;
+    framed: true;
+    Tooltip { text: @markdown("\{root.hint}"); }
+    Arrow {
+        commands: root.older ? "M8 4L4 8L8 12" : "M4 4L8 8L4 12";
+        stroke: root.enabled ? Theme.text : Theme.subtle.with-alpha(0.36);
+    }
+}
+
 export component ResultSheet inherits VerticalLayout {
-    in property <ChangeReport> report;
+    in property <[ChangeReport]> reports;
+    in property <bool> open;
+    private property <int> offset;
+    out property <bool> latest: offset == 0;
+    private property <ChangeReport> report: offset < reports.length ? reports[offset] : {};
+    out property <string> profile-name: report.builtin ? Words.title(report.profile) : report.profile;
+    in property <bool> inspect;
+    private property <bool> can-filter: report.issues.length > 0 && report.issues.length < report.entries.length;
+    private property <bool> filtered;
+    private property <length> other-scroll;
+    private property <[ChangeLine]> lines: filtered ? report.issues : report.entries;
+    pure callback links([ChangeLine]) -> ResultLinks;
+    callback locate(Target);
+    private property <ResultLinks> controls: root.links(root.lines);
+    private property <int> focus-target: -1;
+    // A device can disconnect while the sheet is open. Keep the row, then
+    // resolve its current Tab position against the live links on each key.
+    private property <int> focused-row: -1;
+    private property <bool> has-action: inspect || can-filter;
+    callback processes();
+    // Keep keyboard navigation in a single ring, even for filtered reports.
+    public function cycle-focus(reverse: bool) {
+        let after-action = root.has-action ? 2 : 1;
+        let after-older = after-action + (older.enabled ? 1 : 0);
+        let first-link = after-older + (newer.enabled ? 1 : 0);
+        let count = first-link + root.controls.count;
+        let line = root.focused-row >= 0 && root.focused-row < root.lines.length
+            ? root.controls.indices[root.focused-row] : -1;
+        let current = dismiss.focused ? 0 : action.focused ? 1 : older.focused ? after-action
+            : newer.focused ? after-older : line >= 0 ? first-link + line : 0;
+        let next = mod(current + (reverse ? count - 1 : 1), count);
+        if next == 0 { dismiss.focus(); }
+        else if next < after-action { action.focus(); }
+        else if next < after-older { older.focus(); }
+        else if next < first-link { newer.focus(); }
+        else { root.focus-target = next - first-link; }
+    }
     callback close();
-    changed visible => { if self.visible { dismiss.focus(); region.content-y = 0px; } }
+    function select(index: int) {
+        // Repeaters can reuse a focused heading for an unrelated control.
+        if root.open && (root.focused-row >= 0 || action.focused) { dismiss.focus(); }
+        root.offset = index;
+        root.focused-row = -1;
+        root.filtered = false;
+        root.other-scroll = 0px;
+        region.content-y = 0px;
+    }
+    function toggle-filter() {
+        // Keep a separate reading position for Issues and Show all.
+        let saved = region.content-y;
+        action.focus();
+        root.focused-row = -1;
+        root.filtered = !root.filtered;
+        region.content-y = root.other-scroll;
+        root.other-scroll = saved;
+    }
+    changed reports => { root.select(0); }
+    changed open => { root.select(0); }
+    public function scroll-key(key: string) -> bool {
+        if key == Key.LeftArrow && older.enabled { root.select(root.offset + 1); return true; }
+        if key == Key.RightArrow && newer.enabled { root.select(root.offset - 1); return true; }
+        return region.scroll-key(key);
+    }
     padding: 18px;
-    spacing: 12px;
+    spacing: 9px;
     pure function ink(status: string) -> color {
         if status == "verified" { return Theme.success; }
         if status == "failed" || status == "restore_failed" { return Theme.error; }
@@ -41,53 +126,129 @@ export component ResultSheet inherits VerticalLayout {
     }
     HorizontalLayout {
         spacing: 10px;
-        Label { text: @tr("Last change"); font-weight: 650; font-size: 16px; width: self.preferred-width; }
         Label {
+            text: root.reports.length > 1 ? @tr("Recent changes") : @tr("Last change");
+            font-weight: 650;
+            font-size: 16px;
+            width: self.preferred-width;
+        }
+        HorizontalLayout {
+            visible: root.reports.length > 1;
+            alignment: end;
+            cross-axis-alignment: center;
+            spacing: 4px;
+            older := Step {
+                older: true;
+                enabled: root.offset + 1 < root.reports.length;
+                clicked => { root.select(root.offset + 1); }
+            }
+            Caption {
+                accessible-id: "result-position";
+                text: (root.reports.length - root.offset) + " / " + root.reports.length;
+                width: 48px;
+                horizontal-alignment: center;
+            }
+            newer := Step {
+                enabled: root.offset > 0;
+                clicked => { root.select(root.offset - 1); }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        if root.report.timestamp != "": Caption { text: root.report.timestamp; width: self.preferred-width; }
+        Label {
+            accessible-id: "result-status";
             text: Words.title(root.report.status);
             font-weight: 600;
-            horizontal-alignment: right;
+            horizontal-alignment: root.report.timestamp == "" ? left : right;
             color: root.ink(root.report.status);
             wrap: word-wrap;
         }
     }
-    region := ScrollView {
-        horizontal-scrollbar-policy: always-off;
-        content-width: self.visible-width;
+    region := SheetScroll {
         content-height: body.preferred-height;
         preferred-height: body.preferred-height;
         body := VerticalLayout {
             width: region.visible-width;
             padding-right: 6px;
             spacing: 11px;
-            if root.report.profile != "" || root.report.timestamp != "": HorizontalLayout {
-                spacing: 8px;
-                Label { text: root.report.profile; wrap: word-wrap; horizontal-stretch: 1; }
-                Caption { text: root.report.timestamp; width: self.preferred-width; }
-            }
+            if root.report.profile != "": Label { text: root.profile-name; wrap: char-wrap; }
             if root.report.message != "": Label { text: Words.title(root.report.message); wrap: word-wrap; }
-            for line[i] in root.report.entries: VerticalLayout {
+            for line[i] in root.lines: entry := VerticalLayout {
                 spacing: 6px;
                 Rectangle { background: Theme.border; height: 1px; }
-                HorizontalLayout {
-                    spacing: 6px;
-                    Label {
-                        text: Words.title(line.kind) + (line.device == "" || line.device == "system" ? "" : " · " + Words.title(line.device));
-                        font-weight: 600;
-                        wrap: word-wrap;
+                heading := Action {
+                    accessible-id: "result-open-" + i;
+                    hint: self.enabled ? @tr("Open control") + " · " + setting.text : setting.text;
+                    group-index: root.controls.indices[i];
+                    enabled: self.group-index >= 0;
+                    focus-target <=> root.focus-target;
+                    height: max(self.enabled ? 32px : 18px, title.preferred-height + 4px);
+                    changed focused => {
+                        if self.focused {
+                            root.focused-row = i;
+                            // Reveal the readings and status with the title.
+                            // For a long entry keep the title at the top.
+                            let extent = min(entry.height, region.visible-height);
+                            region.content-y = clamp(region.content-y, -entry.y, region.visible-height - entry.y - extent);
+                        } else if root.focused-row == i {
+                            root.focused-row = -1;
+                        }
                     }
-                    if line.status != "" && (root.report.entries.length > 1 || line.status != root.report.status): Caption {
-                        text: Words.title(line.status);
-                        width: min(self.preferred-width,body.width*0.42);
-                        horizontal-alignment: right;
-                        wrap: word-wrap;
-                        color: root.ink(line.status);
+                    clicked => { root.locate(line.target); }
+                    title := HorizontalLayout {
+                        cross-axis-alignment: center;
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        spacing: 6px;
+                        setting := Label {
+                            accessible-id: "result-setting-" + i;
+                            text: Words.title(line.kind) + (line.device == "" ? "" : " · " + Words.title(line.device));
+                            font-weight: 600;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                        }
+                        if line.status != "" && (root.report.entries.length > 1 || line.status != root.report.status): Caption {
+                            text: Words.title(line.status);
+                            width: min(self.preferred-width,body.width*0.42);
+                            horizontal-alignment: right;
+                            wrap: word-wrap;
+                            color: root.ink(line.status);
+                        }
+                        if heading.enabled: Arrow {}
                     }
                 }
-                ResultValue { label: @tr("Requested"); reading: line.requested; graphics: line.graphics; }
-                if line.status != "skipped": ResultValue {
-                    label: @tr("Reported");
+                if line.policy != "": ResultValue {
+                    accessible-id: "result-policy-" + i;
+                    label: Words.title("gpu_policy");
+                    reading: Words.graphics(line.previous-policy) + " → " + Words.graphics(line.policy);
+                    literal: true;
+                }
+                if line.previous != "" && (line.policy == "" || line.previous != line.reported): ResultValue {
+                    accessible-id: "result-before-" + i;
+                    label: @tr("Before");
+                    reading: line.previous;
+                    graphics: line.graphics;
+                    literal: line.previous-literal;
+                }
+                if line.policy == "": ResultValue {
+                    accessible-id: "result-requested-" + i;
+                    label: @tr("Requested");
+                    reading: line.requested;
+                    graphics: line.graphics;
+                    literal: line.requested-literal;
+                }
+                if line.status != "skipped" && line.status != "command_sent": ResultValue {
+                    accessible-id: "result-reported-" + i;
+                    label: line.policy == "" ? @tr("Reported") : Words.title("gpu_active");
                     reading: line.reported;
                     graphics: line.graphics;
+                    literal: line.reported-literal;
+                }
+                if line.status == "command_sent": Caption {
+                    text: @tr("Check the result on your device.");
+                    wrap: word-wrap;
                 }
                 if line.kind == "rgb_color" && line.effect != "": ResultValue {
                     label: Words.title("rgb_effect");
@@ -101,11 +262,31 @@ export component ResultSheet inherits VerticalLayout {
             }
         }
     }
-    dismiss := Button {
-        accessible-id: "result-close";
-        label: @tr("Close");
+    HorizontalLayout {
+        spacing: root.has-action ? 8px : 0px;
         height: 37px;
-        horizontal-stretch: 1;
-        clicked => { root.close(); }
+        dismiss := Button {
+            accessible-id: "result-close";
+            height: parent.height;
+            label: @tr("Close");
+            horizontal-stretch: 1;
+            clicked => { root.close(); }
+        }
+        action := Button {
+            accessible-id: root.inspect ? "result-processes" : "result-issues";
+            visible: root.has-action;
+            height: parent.height;
+            min-width: 0px;
+            enabled: root.has-action;
+            max-width: root.has-action ? root.width : 0px;
+            label: root.inspect ? Words.title("gpu_processes")
+                : root.filtered ? @tr("Show all") : @tr("Issues ({})", root.report.issues.length);
+            horizontal-stretch: 1;
+            solid: true;
+            clicked => {
+                if root.inspect { root.processes(); }
+                else { root.toggle-filter(); }
+            }
+        }
     }
 }

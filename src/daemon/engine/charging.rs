@@ -1,7 +1,7 @@
 //! Temporary charge uses ThinkPad thresholds or the single ROG limit. A slot is a
 //! routing hint only. Never restore a different battery or an external edit.
 use super::{Engine, Failure, Result, Snapshot, Value, journal, json, note, now_ms};
-use crate::core::{Capability, Change, Status, safety};
+use crate::core::{Capability, Change, ChargeRestore, Status, safety};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -271,7 +271,7 @@ impl Engine {
             } else {
                 "Allow a full charge for up to four hours"
             }.to_owned();
-            let mut active = false;
+            let mut charge_restore = None;
             let mut status = Status::Available;
             if manual {
                 slot.require_review();
@@ -299,11 +299,25 @@ impl Engine {
                     }
                     let _ = slot.clear();
                 } else {
-                    active = true;
-                    condition = format!(
-                        "Restore {} after full charge or timeout",
-                        task.original.description()
-                    );
+                    // A matching live task is the sole source of the previous
+                    // limits. Never send a pack fingerprint or boot marker.
+                    let (start, end) = match task.original {
+                        Limits::Pair([start, end]) => (Some(start), end),
+                        Limits::End(end) => (None, end),
+                    };
+                    charge_restore = Some(ChargeRestore {
+                        start,
+                        end,
+                        deadline_ms: (!slot.stopped).then_some(task.expires),
+                    });
+                    condition = if slot.stopped {
+                        "Automatic charge recovery stopped".into()
+                    } else {
+                        format!(
+                            "Restore {} after full charge or timeout",
+                            task.original.description()
+                        )
+                    };
                 }
             } else if channel.current == json!(full(channel)) {
                 status = Status::ReadOnly;
@@ -347,7 +361,8 @@ impl Engine {
                 device: channel.device.clone(),
                 source: "service".into(),
                 controller: channel.controller.clone(),
-                current: json!(active),
+                current: json!(charge_restore.is_some()),
+                charge_restore,
                 status,
                 readable: true,
                 writable: status == Status::Available,

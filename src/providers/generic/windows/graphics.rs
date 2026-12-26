@@ -526,7 +526,7 @@ pub(super) fn processes() -> Result<Value, Failure> {
                 return Ok(Value::Array(rows));
             }
             let name = graphics::image_name(pid).unwrap_or_default();
-            rows.push(json!({"pid": pid, "device": adapter.id, "name": name}));
+            rows.push(json!({"pid": pid, "device": adapter.id, "name": name, "integrated": adapter.integrated}));
         }
     }
     Ok(Value::Array(rows))

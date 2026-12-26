@@ -388,6 +388,16 @@ mod linux_charging {
             assert_eq!(changed.code, 0, "{} {}", changed.message, changed.data);
             assert_eq!(limits(&dir), [99, 100]);
             let charging = changed.snapshot.unwrap();
+            let restore = charging
+                .capabilities
+                .iter()
+                .find_map(|cap| cap.charge_restore.as_ref())
+                .unwrap();
+            assert_eq!((restore.start, restore.end), (Some(40), 80));
+            let saved: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+            assert_eq!(restore.deadline_ms, saved["expires"].as_u64());
+            let public = serde_json::to_string(&charging).unwrap();
+            assert!(!public.contains(saved["pack"].as_str().unwrap()));
             let pair = charging
                 .capabilities
                 .iter()
@@ -414,6 +424,12 @@ mod linux_charging {
                 _ => (),
             }
             assert_eq!(limits(&dir), [40, 80], "{finish}");
+            assert!(
+                snapshot(&mut service)
+                    .capabilities
+                    .iter()
+                    .all(|cap| cap.charge_restore.is_none())
+            );
             assert!(!record.exists());
         }
     }
@@ -440,6 +456,19 @@ mod linux_charging {
         assert_eq!(end(), "100");
         assert!(!dir.join("charge_control_start_threshold").exists());
         let mut service = restart(&tree, &config);
+        let active = snapshot(&mut service);
+        let restore = active
+            .capabilities
+            .iter()
+            .find_map(|cap| cap.charge_restore.as_ref())
+            .unwrap();
+        assert_eq!((restore.start, restore.end), (None, 80));
+        assert!(restore.deadline_ms.is_some());
+        assert!(
+            !serde_json::to_string(&active)
+                .unwrap()
+                .contains("test-boot")
+        );
         assert_eq!(service.handle(set("battery_full", json!(false))).code, 0);
         assert_eq!(end(), "80");
         assert!(!record.exists());
@@ -595,6 +624,12 @@ mod linux_charging {
         service.tick();
         assert_eq!(limits(&dir), [99, 100]);
         assert!(record.exists());
+        assert!(
+            snapshot(&mut service)
+                .capabilities
+                .iter()
+                .all(|cap| cap.charge_restore.is_none())
+        );
         assert_ne!(service.handle(set("battery_full", json!(false))).code, 0);
         fs::write(serial, original).unwrap();
         fs::write(dir.join("charge_control_start_threshold"), "55").unwrap();

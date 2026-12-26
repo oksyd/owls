@@ -24,9 +24,34 @@ pub(crate) fn graphical_session() -> bool {
     }
 }
 
+impl super::App {
+    pub(super) fn elevate(self: &std::rc::Rc<Self>, panel: &super::Flyout) {
+        if self.dialog() || panel.get_busy() || !panel.get_can_elevate_controls() {
+            return;
+        }
+        if panel.get_unsaved_proxy() {
+            self.visit("updates".into(), super::Target::default());
+            panel.set_error("proxy_first".into());
+            return;
+        }
+        if panel.get_exporting() || self.updater.replacing.get() {
+            return;
+        }
+        let previous = self.flight.replace(super::Flight::Authorizing);
+        let result = relaunch_for_controls();
+        self.flight.set(previous);
+        match result {
+            Ok(()) => {
+                let _ = slint::quit_event_loop();
+            }
+            Err(_) => panel.set_error("Owls could not reopen as administrator".into()),
+        }
+    }
+}
+
 /// Open a fresh panel after explicit UAC consent. The user must still select
 /// and review a hardware setting in the new process.
-pub(super) fn relaunch_for_controls() -> std::io::Result<()> {
+fn relaunch_for_controls() -> std::io::Result<()> {
     use crate::hal::win32;
     use windows::{
         Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
@@ -76,8 +101,23 @@ pub(super) fn detach_private_console() {
     }
 }
 
-/// Windows can use different color schemes for applications and the taskbar.
-pub(super) fn light_taskbar() -> bool {
+impl super::App {
+    // A taskbar-only change can skip Winit's app theme event. The existing
+    // status timer also checks this value while the panel is hidden.
+    pub(super) fn refresh_tray_theme(&self) {
+        if let Some(tray) = self.tray.borrow().as_ref()
+            && let Some(light) = light_taskbar()
+            && light != self.light_taskbar.get()
+            && let Ok(icon) = super::flyout::tray_image(light)
+        {
+            tray.set_symbol(icon);
+            self.light_taskbar.set(light);
+        }
+    }
+}
+
+/// Keep the previous icon if the shell's preference is temporarily unavailable.
+pub(super) fn light_taskbar() -> Option<bool> {
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
     use windows::core::w;
 
@@ -95,5 +135,5 @@ pub(super) fn light_taskbar() -> bool {
             Some(&mut len),
         )
     };
-    result.is_ok() && light != 0
+    result.is_ok().then_some(light != 0)
 }

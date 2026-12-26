@@ -2,6 +2,7 @@
 # Compare both feature sets with the same fonts, clock and simulated hardware.
 set -eu
 unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
+export TZ=UTC
 work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT
 
@@ -27,7 +28,7 @@ render() {
 cargo test --locked --no-default-features --features snapshot --example snapshot
 render "$work/headless" --no-default-features
 render "$work/desktop"
-for page in overview monitoring settings about tray-rog rog-performance rog-light tray-authorize tray-auto tray-undo tray-keyboard graphics-review shortcuts updates profiles profile-editor automation rule-editor charge-editor color-editor brightness-review last-change diagnostics level-editor power-editor tray all tray-gpu review quit settings-error profile-recovery share share-memory share-card share-memory-card 2x/tray; do
+for page in overview monitoring monitoring-battery settings about tray-hidden tray-busy tray-applied tray-rog tray-rog-battery rog-performance rog-light tray-authorize tray-local tray-offline tools-offline search-offline tray-empty tray-other tray-auto tray-rule-error tray-undo tray-keyboard tray-drag graphics-review graphics-blocked gpu-processes shortcuts updates updates-proxy updates-repair profiles profiles-local profiles-denied profile-editor profile-limits discard restart automation rule-error rule-editor charge-editor charge-recovery color-editor brightness-review last-change recent-changes diagnostics level-editor power-editor tray all search tray-gpu review profile-review quit settings-error profile-recovery share share-text share-essentials share-essentials-card share-options share-memory share-empty share-mixed share-mixed-card share-card share-memory-card 2x/tray; do
     test -s "$work/headless/$page.png"
     cmp "$work/headless/$page.png" "$work/desktop/$page.png"
 done

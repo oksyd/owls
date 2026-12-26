@@ -2,8 +2,8 @@
 use super::{
     Access, Action, Capability, Change, Choice, Flyout, GraphicsState, Group, HomeItem, Metric,
     QuickState, Reason, Row, Sensor, Snapshot, Status, Tray, Words, automation, capability_page,
-    channel_access, choice, control_status, control_text, controls, custom_curve, display_levels,
-    graphics, model, quick_device, raw, reading, refresh, row, safety, shortcuts, usage, value,
+    channel_access, choice, control_label, control_status, controls, custom_curve, display_levels,
+    graphics, model, quick_device, reading, refresh, row, safety, shortcuts, usage, value,
 };
 use serde_json::Value;
 use slint::{Model, ModelRc, SharedString};
@@ -85,19 +85,22 @@ fn quick_metrics(s: &Snapshot, items: &[HomeItem]) -> Vec<Metric> {
     .collect()
 }
 
-fn brightness_slider(s: &Snapshot, cap: &Capability, previous: &Row) -> (Vec<Choice>, f32) {
+fn brightness_slider(
+    s: &Snapshot,
+    cap: &Capability,
+    previous: &Row,
+    entry: &mut Row,
+) -> Vec<Choice> {
     let levels = display_levels(s, cap);
-    let current = u32::try_from(cap.current.as_u64().unwrap_or_default()).unwrap_or(u32::MAX);
-    // A reported value can lie between firmware steps. Position the thumb
-    // there so either arrow reaches the next supported value in that direction.
-    let index = match levels.binary_search(&current) {
-        Ok(i) => i as f32,
-        Err(i) if i == 0 || i == levels.len() => i as f32 - 0.5,
-        Err(i) => {
-            let (a, b) = (levels[i - 1], levels[i]);
-            (i - 1) as f32 + (current - a) as f32 / (b - a) as f32
-        }
+    // Keep the reported percentage even when it lies between firmware steps.
+    entry.level = cap.current.as_u64().map_or(-1., |n| n as f32);
+    let values = levels.iter().map(|&n| n as f32);
+    entry.values = if previous.values.iter().eq(values.clone()) {
+        previous.values.clone()
+    } else {
+        model(values)
     };
+    entry.direct = super::reversible_level(s, cap);
     let mut choices = Vec::with_capacity(levels.len());
     let mut change = Change {
         kind: cap.kind.clone(),
@@ -108,7 +111,7 @@ fn brightness_slider(s: &Snapshot, cap: &Capability, previous: &Row) -> (Vec<Cho
         change.value = level.into();
         // A poll must not serialize another hundred identical Set actions.
         let label = format!("{level}%");
-        let selected = current == level;
+        let selected = cap.current == level;
         let option = if previous.name == cap.kind
             && previous.detail == cap.device
             && let Some(mut old) = previous.choices.row_data(choices.len())
@@ -127,7 +130,7 @@ fn brightness_slider(s: &Snapshot, cap: &Capability, previous: &Row) -> (Vec<Cho
         };
         choices.push(option);
     }
-    (choices, index)
+    choices
 }
 
 fn presets(s: &Snapshot, cap: &Capability) -> Vec<Choice> {
@@ -147,9 +150,14 @@ fn presets(s: &Snapshot, cap: &Capability) -> Vec<Choice> {
 }
 
 fn quick_row(s: &Snapshot, cap: &Capability, previous: Row, can_elevate: bool) -> Row {
-    let current = control_text(&cap.kind, &cap.current);
-    let mut entry = row(&cap.kind, &cap.device, &current);
-    entry.literal_value = cap.kind == "fan_curve" && cap.verified && custom_curve(&current);
+    let current = control_label(cap, &cap.current);
+    let mut entry = row(
+        &cap.kind,
+        &super::device_key(Some(s), &cap.device),
+        &current,
+    );
+    entry.literal_value = super::named_plan(cap, &cap.current)
+        || cap.kind == "fan_curve" && cap.verified && custom_curve(&current);
     entry.selector = capability_page(&cap.kind).into();
     let access = channel_access(s, cap, can_elevate);
     entry.status = control_status(cap, access);
@@ -178,19 +186,18 @@ fn quick_row(s: &Snapshot, cap: &Capability, previous: Row, can_elevate: bool) -
     if matches!(access, Access::Writable | Access::Command) {
         // Keep only complete Set actions that pass the same capability and
         // safety checks as the detail pages. The flyout has no custom editor.
-        let buttons = if cap.kind == "display_brightness" {
-            let (buttons, level) = brightness_slider(s, cap, &previous);
-            entry.level = level;
-            entry.direct = super::reversible_level(s, cap);
-            buttons
+        let mut buttons = if cap.kind == "display_brightness" {
+            brightness_slider(s, cap, &previous, &mut entry)
         } else {
             presets(s, cap)
         };
-        entry.has_preset = buttons.iter().any(|b| b.selected)
-            && !buttons.iter().any(|b| b.label.starts_with("scheme-"));
-        if entry.value.starts_with("scheme-") {
-            entry.value = "custom_plan".into();
+        if let Some(notice) = super::panel_notice(s, cap, &mut buttons) {
+            entry.notice = notice.into();
         }
+        // The compact strip cannot fit arbitrary Windows plan names.
+        entry.has_preset = buttons.iter().any(|b| b.selected)
+            && !(super::windows_power_plan(cap)
+                && cap.choices.iter().any(|k| k.starts_with("scheme-")));
         if previous.name == entry.name
             && previous.detail == entry.detail
             && previous
@@ -273,11 +280,20 @@ fn channels(s: &Snapshot, can_elevate: bool) -> Vec<&Capability> {
             channels.push(cap);
         }
     }
+    // Offer optional toggles only when the device reports the current
+    // setting and the detail page can validate both alternatives.
+    channels.extend(caps().filter(|cap| {
+        shortcuts::OPTIONAL.contains(&cap.kind.as_str())
+            && cap.current.is_boolean()
+            && channel_access(s, cap, can_elevate) == Access::Writable
+            && controls(s, cap).len() == 2
+    }));
     channels
 }
 
 struct Layout<'s> {
     mode: Option<&'s Capability>,
+    windows_plan: bool,
     graphics: GraphicsState,
     channels: Vec<&'s Capability>,
     items: Vec<HomeItem>,
@@ -290,16 +306,31 @@ fn layout<'s>(
     can_elevate: bool,
 ) -> Layout<'s> {
     let channels = channels(s, can_elevate);
-    // A Windows plan is independent of the ROG firmware preset. Keep the
-    // plan on the Performance page when the notebook has its own control.
+    // Prefer a working firmware control. A driver placeholder must not
+    // hide the Windows plan or take its place when the user changes it.
+    let thermal = || channels.iter().filter(|c| c.kind == "thermal_profile");
     let mode = s.capabilities.iter().find(|cap| {
-        cap.kind == "performance_profile"
-            && cap.status != Status::Unsupported
-            && !channels.iter().any(|c| c.kind == "thermal_profile")
-            && (cap.controller != "Windows Power API" || (cap.writable && cap.choices.len() > 1))
+        if cap.kind != "performance_profile" || cap.status == Status::Unsupported {
+            return false;
+        }
+        if !super::windows_power_plan(cap) {
+            return thermal().next().is_none();
+        }
+        cap.choices.len() > 1
+            && matches!(
+                channel_access(s, cap, can_elevate),
+                Access::Writable | Access::Blocked(Reason::Authorize)
+            )
+            && !thermal().any(|c| {
+                matches!(
+                    channel_access(s, c, can_elevate),
+                    Access::Writable | Access::Command
+                )
+            })
     });
     let graphics = graphics(s, previous, can_elevate);
     let items = shortcuts::ordered(
+        s,
         order,
         mode.is_some(),
         !graphics.status.is_empty(),
@@ -307,6 +338,7 @@ fn layout<'s>(
     );
     Layout {
         mode,
+        windows_plan: mode.is_some_and(super::windows_power_plan),
         graphics,
         channels,
         items,
@@ -354,7 +386,7 @@ pub fn render_flyout(ui: &Flyout, s: &Snapshot) {
     let previous = ui.get_data();
     let can_elevate = ui.get_can_elevate_controls();
     let local = s.service == "local";
-    let layout = layout(
+    let mut layout = layout(
         s,
         &ui.get_home_order(),
         previous.graphics.choices,
@@ -365,7 +397,7 @@ pub fn render_flyout(ui: &Flyout, s: &Snapshot) {
         .map(|cap| quick_row(s, cap, previous.mode, can_elevate))
         .unwrap_or_default();
     let battery = battery_summary(&s.batteries);
-    let rows = layout
+    let rows: Vec<_> = layout
         .channels
         .into_iter()
         .enumerate()
@@ -378,13 +410,37 @@ pub fn render_flyout(ui: &Flyout, s: &Snapshot) {
             )
         })
         .collect();
+    // A held pointer is tied to the original slider position and range.
+    // Invalidate it before a poll recycles a row or removes the display.
+    let draft = ui.get_level_draft();
+    if !draft.kind.is_empty() {
+        let visible = layout.items.iter().take_while(|item| !item.hidden);
+        let stable = visible.cloned().eq(ui.get_home_visible().iter())
+            && rows.iter().enumerate().any(|(i, row)| {
+                row.name == draft.kind
+                    && row.detail == draft.device
+                    && previous.shortcuts.row_data(i).as_ref() == Some(row)
+            });
+        if !stable {
+            ui.set_level_draft(Default::default());
+        }
+    }
     let shortcuts = refresh(previous.shortcuts, rows);
     let metrics = quick_metrics(s, &layout.items);
-    let usage = if shortcuts::project(ui, layout.items) {
+    // Discovering only opt-in controls must not replace an existing usage view.
+    let usage = if layout
+        .items
+        .iter()
+        .all(|item| item.hidden && shortcuts::OPTIONAL.contains(&item.kind.as_str()))
+    {
         usage(s)
     } else {
         Vec::new()
     };
+    if let Some(item) = layout.items.iter().find(|item| item.kind == "gpu_switch") {
+        layout.graphics.shortcut = item.clone();
+    }
+    shortcuts::project(ui, layout.items);
     ui.set_data(QuickState {
         device: quick_device(s),
         automation: automation::summary(s),
@@ -392,6 +448,7 @@ pub fn render_flyout(ui: &Flyout, s: &Snapshot) {
         ac: s.ac_connected == Some(true),
         metrics: refresh(previous.metrics, metrics),
         mode,
+        windows_plan: layout.windows_plan,
         graphics: layout.graphics,
         shortcuts,
         usage: refresh(previous.usage, usage),
@@ -409,9 +466,9 @@ pub fn render_flyout(ui: &Flyout, s: &Snapshot) {
 fn menu(s: &Snapshot, layout: &Layout<'_>, can_elevate: bool) -> Vec<Group> {
     let mut actions = Vec::new();
     for item in layout.items.iter().filter(|item| !item.hidden) {
-        let options = if item.kind == "gpu_switch" {
+        let (options, device) = if item.kind == "gpu_switch" {
             // Keep the current mode selectable when leaving Optimized.
-            layout.graphics.choices.clone()
+            (layout.graphics.choices.clone(), SharedString::default())
         } else {
             let cap = if item.kind == "performance_profile" {
                 layout.mode
@@ -427,20 +484,26 @@ fn menu(s: &Snapshot, layout: &Layout<'_>, can_elevate: bool) -> Vec<Group> {
             }
             // Use the detail page's brightness presets rather than one
             // menu entry for every possible position on the slider.
-            model(presets(s, cap))
+            (model(presets(s, cap)), cap.device.as_str().into())
         };
         if options.iter().all(|option| option.selected) {
             continue;
         }
         let cooling = matches!(item.kind.as_str(), "fan_curve" | "pump_mode");
         actions.push(Group {
+            // Labels may be localized or anonymized. Keep the same device
+            // binding used by the actual actions for opening its full page.
+            kind: item.kind.clone(),
+            device,
             title: if cooling {
                 item.device.clone()
+            } else if item.kind == "performance_profile" && layout.windows_plan {
+                "windows.power_scheme".into()
             } else {
                 item.kind.clone()
             },
             detail: if item.multiple && !cooling {
-                format!("   ·   {}", item.device).into()
+                item.device_label.clone()
             } else {
                 SharedString::default()
             },
@@ -452,12 +515,15 @@ fn menu(s: &Snapshot, layout: &Layout<'_>, can_elevate: bool) -> Vec<Group> {
     if s.service != "local" && !s.profiles.is_empty() {
         actions.push(Group {
             title: "profiles".into(),
-            detail: "".into(),
-            actions: model(
-                s.profiles
-                    .iter()
-                    .map(|p| choice(p, Action::ProfileApply { name: p.clone() }, false)),
-            ),
+            kind: "profiles".into(),
+            actions: model(super::super::profiles::names(s).map(|p| {
+                choice(
+                    p,
+                    Action::ProfileApply { name: p.clone() },
+                    s.profile.as_ref() == Some(p),
+                )
+            })),
+            ..Default::default()
         });
     }
     if s.service != "local"
@@ -465,32 +531,107 @@ fn menu(s: &Snapshot, layout: &Layout<'_>, can_elevate: bool) -> Vec<Group> {
     {
         actions.push(Group {
             title: "automation".into(),
-            detail: "".into(),
+            kind: "automation".into(),
             actions: [action].into(),
+            ..Default::default()
         });
     }
     actions
 }
 
-pub fn render_tray(tray: &Tray, ui: &Flyout, s: &Snapshot) {
-    let can_elevate = ui.get_can_elevate_controls();
-    let layout = layout(s, &ui.get_home_order(), Default::default(), can_elevate);
-    let title = |key: &str| tray.global::<Words>().invoke_title(key.into());
-    let [cpu, gpu, fan] = live_readings(s, &[]);
+fn tray_summary(
+    s: &Snapshot,
+    layout: &Layout<'_>,
+    title: impl Fn(&str) -> SharedString,
+) -> SharedString {
     let mut summary = Vec::new();
-    if s.simulated {
-        summary.push(title("SIM").to_string());
+    if automation::warnings(s).next().is_some() {
+        summary.push(title("rule_attention").to_string());
     }
-    for (label, number) in [("CPU", cpu), ("GPU", gpu)] {
-        if number.is_some() {
-            summary.push(format!("{label} {}", value(number, "°C")));
+    if let Some(name) = s.profile.as_deref().filter(|_| s.service != "local") {
+        let mut profile = automation::profile_name(name, &|key| title(key).to_string());
+        if profile.chars().count() > 20 {
+            profile = format!("{}…", profile.chars().take(19).collect::<String>());
+        }
+        summary.push(format!("{} {profile}", title("profile")));
+    } else if let Some(cap) = layout
+        .mode
+        .or_else(|| {
+            layout
+                .channels
+                .iter()
+                .copied()
+                .find(|c| c.kind == "thermal_profile")
+        })
+        .filter(|c| c.readable && c.verified)
+        && let Some(mode) = cap.current.as_str()
+    {
+        summary.push(
+            super::plan_label(cap, mode)
+                .unwrap_or_else(|| title(&control_label(cap, &cap.current)).to_string()),
+        );
+    }
+    // A policy isn't a physical GPU reading. Pending requests also stay
+    // separate from modes the device has already reported.
+    let gpu = &layout.graphics;
+    if matches!(gpu.hint.as_str(), "gpu_restart" | "gpu_verify") {
+        let status = if gpu.hint == "gpu_restart" {
+            "pending_reboot"
+        } else {
+            "unverified"
+        };
+        let pending = match gpu.pending.as_str() {
+            mode @ ("eco" | "hybrid" | "discrete" | "auto") => format!(" {}", title(mode)),
+            _ => String::new(),
+        };
+        summary.push(format!("GPU{pending} ({})", title(status)));
+    } else if gpu.policy == "auto" {
+        let active = if gpu.current == "unknown" {
+            String::new()
+        } else {
+            format!(" ({})", title(&gpu.current))
+        };
+        summary.push(format!("GPU {}{active}", title("auto")));
+    } else if !gpu.current.is_empty() && gpu.current != "unknown" {
+        summary.push(format!("GPU {}", title(&gpu.current)));
+    }
+
+    // Never describe one pack's limit as a system-wide charge setting.
+    if let [pack] = s.batteries.as_slice() {
+        if s.capabilities
+            .iter()
+            .any(|c| c.kind == "battery_full" && c.device == pack.id && c.current == true)
+        {
+            summary.push(title("battery_full").to_string());
+        } else if let Some(cap) = layout.channels.iter().find(|c| {
+            matches!(
+                c.kind.as_str(),
+                "battery_charge_limit" | "battery_charge_threshold"
+            ) && c.device == pack.id
+                && c.readable
+                && c.verified
+                && !c.current.is_null()
+        }) {
+            summary.push(format!(
+                "{} {}",
+                title(&cap.kind),
+                control_label(cap, &cap.current)
+            ));
         }
     }
-    if fan.is_some() {
-        summary.push(value(fan, " RPM"));
+    if summary.is_empty() {
+        let [cpu, gpu, fan] = live_readings(s, &[]);
+        for (label, number) in [("CPU", cpu), ("GPU", gpu)] {
+            if number.is_some() {
+                summary.push(format!("{label} {}", value(number, "°C")));
+            }
+        }
+        if fan.is_some() {
+            summary.push(value(fan, " RPM"));
+        }
     }
-    if let Some(mode) = layout.mode.filter(|cap| !cap.current.is_null()) {
-        summary.push(title(&raw(&mode.current)).to_string());
+    if s.simulated {
+        summary.insert(0, title("SIM").to_string());
     }
     if !s.alerts.is_empty() {
         summary.push(format!("! {}", s.alerts.len()));
@@ -498,8 +639,16 @@ pub fn render_tray(tray: &Tray, ui: &Flyout, s: &Snapshot) {
     if summary.is_empty() {
         summary.push(title("monitoring").to_string());
     }
+    summary.join("   ·   ").into()
+}
+
+pub fn render_tray(tray: &Tray, ui: &Flyout, s: &Snapshot) {
+    let can_elevate = ui.get_can_elevate_controls();
+    let layout = layout(s, &ui.get_home_order(), Default::default(), can_elevate);
+    let title = |key: &str| tray.global::<Words>().invoke_title(key.into());
     tray.set_local(s.service == "local" && !s.desktop_controls);
-    tray.set_summary(summary.join("   ·   ").into());
+    tray.set_summary(tray_summary(s, &layout, title));
+    tray.set_has_controls(!layout.items.is_empty() || ui.get_home_order().row_count() > 0);
     let mut actions = menu(s, &layout, can_elevate);
     let previous = tray.get_shortcuts();
     for (old, entry) in previous.iter().zip(&mut actions) {
@@ -553,6 +702,11 @@ mod tests {
             "profiles",
             "automation"
         ]));
+        assert_eq!(groups[0].kind, "display_brightness");
+        assert_eq!(groups[0].device, "internal");
+        assert_eq!(groups[1].kind, "gpu_switch");
+        assert_eq!(groups[4].kind, "profiles");
+        assert_eq!(groups[5].kind, "automation");
         assert!(
             groups[0]
                 .actions
@@ -563,12 +717,21 @@ mod tests {
         let gpu = &groups[1].actions;
         assert!(gpu.iter().any(|a| a.label == "auto" && a.selected));
         assert!(gpu.iter().any(|a| a.label == "hybrid" && !a.selected));
-        assert!(
-            groups[4]
-                .actions
-                .iter()
-                .any(|a| a.label == "Travel" && a.literal)
-        );
+        let backlight = &groups[3].actions;
+        assert!(backlight.iter().map(|a| a.label).eq([
+            "off",
+            "backlight_low",
+            "backlight_mid",
+            "backlight_high"
+        ]));
+        assert!(backlight.row_data(2).unwrap().selected);
+        let profiles = &groups[4].actions;
+        let first = profiles.row_data(0).unwrap();
+        assert!(first.label == "Travel" && first.literal);
+        assert!(profiles.iter().any(|a| a.label == "balanced" && a.selected));
+        let summary = tray_summary(&s, &layout, |key| key.into());
+        assert!(summary.contains("GPU auto (hybrid)"));
+        assert!(summary.contains("80%") && !summary.contains("°C"));
         for group in &groups[..4] {
             for action in group.actions.iter() {
                 let Action::Set { change } = serde_json::from_str(&action.token).unwrap() else {
@@ -580,14 +743,117 @@ mod tests {
         s.capabilities.push(Capability {
             kind: "gpu_pending".into(),
             reboot: true,
+            current: json!("discrete"),
             ..Default::default()
         });
         let pending = ordered_layout(&s, &order);
+        let summary = tray_summary(&s, &pending, |key| key.into());
+        assert!(summary.contains("GPU discrete (pending_reboot)") && !summary.contains("hybrid"));
         assert!(
             !menu(&s, &pending, false)
                 .iter()
                 .any(|g| g.title == "gpu_switch")
         );
+    }
+
+    #[test]
+    fn tray_keeps_custom_names_literal_and_hides_power_plan_ids() {
+        let (mut s, _) = fixture::sample().unwrap();
+        let summary = |s: &Snapshot| {
+            tray_summary(s, &ordered_layout(s, &[]), |key| format!("<{key}>").into())
+        };
+        s.profile = Some("quiet".into());
+        assert!(summary(&s).contains("<profile> quiet"));
+        s.profile = None;
+        let plan = s
+            .capabilities
+            .iter_mut()
+            .find(|c| c.kind == "performance_profile")
+            .unwrap();
+        plan.controller = "Windows Power API".into();
+        let id = "scheme-0123456789abcdef0123456789abcdef";
+        plan.current = json!(id);
+        plan.choices.push(id.into());
+        assert!(summary(&s).contains("<custom_plan>") && !summary(&s).contains("scheme-"));
+        let plan = s
+            .capabilities
+            .iter_mut()
+            .find(|c| super::super::windows_power_plan(c))
+            .unwrap();
+        plan.choice_labels.insert(id.into(), "quiet".into());
+        assert!(summary(&s).contains("quiet") && !summary(&s).contains("<quiet>"));
+        s.capabilities.clear();
+        assert!(summary(&s).contains("°C"));
+    }
+
+    #[test]
+    fn optional_toggles_need_a_reading_and_previewable_choices() {
+        let (mut s, mut history) = fixture::sample().unwrap();
+        fixture::quick_panel(&mut s, &mut history, false);
+        let key = "display_panel_overdrive/internal";
+        let default = ordered_layout(&s, &[]);
+        assert!(
+            default
+                .items
+                .iter()
+                .any(|item| item.key == key && item.hidden)
+        );
+        let enabled = ordered_layout(&s, &[(key, false)]);
+        let group = menu(&s, &enabled, false)
+            .into_iter()
+            .find(|g| g.title == "display_panel_overdrive")
+            .unwrap();
+        assert_eq!(group.actions.row_count(), 2);
+        for option in group.actions.iter() {
+            let Action::Set { change } = serde_json::from_str(&option.token).unwrap() else {
+                panic!("Expected a previewable overdrive setting")
+            };
+            assert_eq!(change.device.as_deref(), Some("internal"));
+            assert_eq!(change.value, option.selected);
+            safety::prepare(&s, &change).unwrap();
+        }
+        let index = s
+            .capabilities
+            .iter()
+            .position(|c| c.kind == "display_panel_overdrive")
+            .unwrap();
+        let missing = |s: &Snapshot| {
+            ordered_layout(s, &[(key, false)])
+                .items
+                .iter()
+                .all(|item| item.key != key)
+        };
+        s.capabilities[index].current = Value::Null;
+        assert!(missing(&s));
+        s.capabilities[index].current = json!(false);
+        s.capabilities[index].writable = false;
+        assert!(missing(&s));
+    }
+
+    #[test]
+    fn other_backlight_ranges_keep_their_hardware_levels() {
+        let (mut s, mut history) = fixture::sample().unwrap();
+        fixture::quick_panel(&mut s, &mut history, false);
+        let cap = s
+            .capabilities
+            .iter_mut()
+            .find(|c| c.kind == "keyboard_backlight")
+            .unwrap();
+        cap.max = Some(6);
+        cap.step = Some(2);
+        let groups = menu(&s, &ordered_layout(&s, &[]), false);
+        let group = groups
+            .iter()
+            .find(|g| g.title == "keyboard_backlight")
+            .unwrap();
+        assert!(
+            group
+                .actions
+                .iter()
+                .map(|a| a.label)
+                .eq(["0", "2", "4", "6"])
+        );
+        assert!(group.actions.row_data(1).unwrap().selected);
     }
 
     #[test]
@@ -609,6 +875,8 @@ mod tests {
         let layout = ordered_layout(&s, &[("charge/BAT1", false), ("charge/BAT0", true)]);
         let groups = menu(&s, &layout, false);
         assert_eq!(groups[0].title, "battery_charge_limit");
+        assert_eq!(groups[0].kind, "battery_charge_limit");
+        assert_eq!(groups[0].device, "BAT1");
         assert!(groups[0].detail.contains("BAT1"));
         assert!(!groups.iter().any(|g| g.title == "battery_charge_threshold"));
         for option in groups[0].actions.iter() {
@@ -617,6 +885,53 @@ mod tests {
                 matches!(action, Action::Set { change } if change.device.as_deref() == Some("BAT1"))
             );
         }
+    }
+
+    #[test]
+    fn pack_labels_never_replace_the_target_or_depend_on_menu_order() {
+        let (mut s, _) = fixture::sample().unwrap();
+        fixture::thinkpad(&mut s);
+        s.profiles.clear();
+        let first = "battery-0123456789abcdef";
+        let second = "battery-9876543210fedcba";
+        s.batteries[0].id = first.into();
+        s.capabilities.retain(|c| c.kind == "battery_charge_limit");
+        s.capabilities[0].device = first.into();
+        let single = ordered_layout(&s, &[]);
+        assert_eq!(single.items[0].device_label, "battery");
+        let mut pack = s.batteries[0].clone();
+        pack.id = second.into();
+        s.batteries.push(pack);
+        let mut limit = s.capabilities[0].clone();
+        limit.device = second.into();
+        limit.id.push_str(".second");
+        s.capabilities.insert(0, limit);
+        let layout = ordered_layout(&s, &[]);
+        let groups = menu(&s, &layout, false);
+        assert_eq!(groups.len(), 2);
+        for (i, (name, id)) in [("Battery 2", second), ("Battery 1", first)]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(layout.items[i].device_label, name);
+            assert_eq!(layout.items[i].device, id);
+            assert_eq!(groups[i].detail, name);
+            assert_eq!(groups[i].device, id);
+            let row = quick_row(&s, layout.channels[i], Row::default(), false);
+            assert_eq!(row.detail, name);
+            for choice in groups[i].actions.iter().chain(row.choices.iter()) {
+                let action = serde_json::from_str::<Action>(&choice.token).unwrap();
+                assert!(
+                    matches!(action, Action::Set { change } if change.device.as_deref() == Some(id))
+                );
+            }
+        }
+        let sensor = Sensor {
+            device: second.into(),
+            name: format!("{second} power"),
+            ..Default::default()
+        };
+        assert_eq!(super::super::sensor_name(&s, &sensor), "Battery 2 power");
     }
 
     #[test]
@@ -720,7 +1035,14 @@ mod tests {
             ],
         );
         assert_eq!(ordered.items[0].kind, "rgb_color");
-        assert!(ordered.items[1].hidden);
+        let hidden = ordered.items.last().unwrap();
+        assert_eq!(hidden.key, "thermal_profile/system");
+        assert!(hidden.hidden);
+        assert!(
+            !super::menu(&s, &ordered, false)
+                .iter()
+                .any(|group| group.title == "thermal_profile")
+        );
         s.capabilities.retain(|cap| cap.source == "HID");
         let hid = ordered_layout(&s, &[]);
         assert_eq!(hid.channels.len(), 3);
@@ -728,6 +1050,57 @@ mod tests {
             assert_eq!(channel_access(&s, cap, false), Access::Command);
             assert!(!controls(&s, cap).is_empty());
         }
+    }
+
+    #[test]
+    fn unavailable_firmware_keeps_the_windows_plan_separate() {
+        let (mut s, _) = fixture::sample().unwrap();
+        fixture::add_graphics(&mut s);
+        fixture::rog_tray(&mut s, true);
+        let plan = s
+            .capabilities
+            .iter_mut()
+            .find(|c| c.kind == "performance_profile")
+            .unwrap();
+        plan.choices.push("performance".into());
+        plan.status = Status::Available;
+        plan.writable = true;
+        assert!(ordered_layout(&s, &[]).mode.is_none());
+
+        let thermal = s
+            .capabilities
+            .iter_mut()
+            .find(|c| c.kind == "thermal_profile")
+            .unwrap();
+        thermal.status = Status::Unavailable;
+        thermal.writable = false;
+        thermal.choices.clear();
+        let fallback = ordered_layout(&s, &[]);
+        assert!(fallback.windows_plan);
+        assert!(fallback.items.iter().any(|i| i.kind == "thermal_profile"));
+        let groups = menu(&s, &fallback, false);
+        assert!(!groups.iter().any(|g| g.title == "thermal_profile"));
+        let plan = groups
+            .iter()
+            .find(|g| g.title == "windows.power_scheme")
+            .unwrap();
+        let next = plan.actions.iter().find(|a| !a.selected).unwrap();
+        assert!(
+            matches!(serde_json::from_str::<Action>(&next.token).unwrap(),
+            Action::Set { change } if change.kind == "performance_profile" && change.value == "performance")
+        );
+
+        fixture::rog_tray(&mut s, false);
+        let plan = s
+            .capabilities
+            .iter_mut()
+            .find(|c| c.kind == "performance_profile")
+            .unwrap();
+        plan.choices.push("performance".into());
+        let locked = layout(&s, &Default::default(), Default::default(), true);
+        assert!(locked.windows_plan);
+        assert!(locked.items.iter().any(|i| i.kind == "thermal_profile"));
+        assert!(menu(&s, &locked, true).is_empty());
     }
 
     #[test]
@@ -755,5 +1128,40 @@ mod tests {
         state.ac_connected = Some(true);
         assert_eq!(channel_access(&state, power, false), Access::Command);
         assert!(!controls(&state, power).is_empty());
+    }
+
+    #[test]
+    fn the_turbo_placeholder_never_enters_the_native_menu() {
+        let (mut s, _) = fixture::sample().unwrap();
+        fixture::flow_power(&mut s);
+        let index = s
+            .capabilities
+            .iter()
+            .position(|c| c.kind == "thermal_profile")
+            .unwrap();
+        for ac in [Some(false), None] {
+            s.ac_connected = ac;
+            let thermal = &s.capabilities[index];
+            let row = quick_row(&s, thermal, Row::default(), false);
+            assert_eq!(row.notice, "turbo_ac");
+            assert!(row.choices.row_data(2).unwrap().token.is_empty());
+            let groups = menu(&s, &ordered_layout(&s, &[]), false);
+            let actions = &groups
+                .iter()
+                .find(|g| g.title == "thermal_profile")
+                .unwrap()
+                .actions;
+            assert_eq!(actions.row_count(), 2);
+            assert!(actions.iter().all(|a| !a.token.is_empty()));
+            // Once the owner has polled the firmware it omits Turbo entirely.
+            s.capabilities[index].choices.truncate(2);
+        }
+        let mut other = s.capabilities[index].clone();
+        other.controller = "other".into();
+        assert!(!super::super::turbo_needs_ac(&s, &other));
+        s.ac_connected = Some(true);
+        let row = quick_row(&s, &s.capabilities[index], Row::default(), false);
+        assert!(row.notice.is_empty());
+        assert_eq!(row.choices.row_count(), 2);
     }
 }

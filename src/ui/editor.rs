@@ -1,6 +1,9 @@
 //! Draft text lives on the flyout, independently of previews and approvals.
 //! The Rust side keeps the original device binding and rule revision.
-use super::{EditFields, Flyout, RgbCodec, Words, model, view};
+use super::{
+    ChargeEdit, ChargeEditor, EditFields, Flyout, ProfileEntry, ProfileField, RgbCodec, Words,
+    model, receipt::Setting, view,
+};
 use crate::core::{
     Action, Capability, Change, Request, Response, Snapshot,
     policy::{Rule, Trigger},
@@ -8,7 +11,8 @@ use crate::core::{
     safety,
 };
 use serde_json::{Value, json};
-use slint::{Color, ComponentHandle, SharedString};
+use slint::{Color, ComponentHandle, Model, ModelExt, ModelRc, SharedString};
+use std::rc::Rc;
 
 pub(super) fn decode_color(value: &str) -> Option<Color> {
     let hex = value.trim().strip_prefix('#')?;
@@ -28,10 +32,79 @@ fn hex_color(color: Color) -> String {
     )
 }
 
-pub(super) fn bind_colors(ui: &Flyout) {
+// The projected levels are sorted and validated against the device. Avoid
+// allocating an array proportional to the range or parsing localized labels.
+fn nearest_level(values: ModelRc<f32>, target: f32) -> i32 {
+    let mut low = 0;
+    let mut high = values.row_count().saturating_sub(1);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        let (Some(a), Some(b)) = (values.row_data(mid), values.row_data(mid + 1)) else {
+            break;
+        };
+        if target < (a + b) / 2. {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    low as i32
+}
+
+// Typed requests use exact integers. A rail coordinate can legitimately
+// snap to a nearby level, but manual input must never round to another one.
+fn exact_level(levels: ModelRc<SharedString>, input: SharedString) -> i32 {
+    let Ok(value) = number(&input) else {
+        return -1;
+    };
+    let canonical = value.to_string();
+    levels
+        .iter()
+        .position(|v| v == canonical.as_str())
+        .map_or(-1, |i| i as i32)
+}
+
+pub(super) fn bind(ui: &Flyout) {
+    let scale = ui.global::<super::LevelScale>();
+    scale.on_nearest(nearest_level);
+    scale.on_exact(exact_level);
     let codec = ui.global::<RgbCodec>();
     codec.on_decode(|value| decode_color(&value).unwrap_or_default());
     codec.on_hex(|color| hex_color(color).into());
+    ui.on_check_fields(|name, fields, options| {
+        check_fields(&name, &fields, &options)
+            .err()
+            .unwrap_or_default()
+            .into()
+    });
+    let panel = ui.as_weak();
+    ui.on_check_profile(move |name, original, fields, items| {
+        check_profile(&panel.unwrap(), name.trim(), &original, &fields, &items)
+            .err()
+            .unwrap_or_default()
+            .into()
+    });
+}
+
+#[test]
+fn typed_levels_require_exact_advertised_integers_and_matching_selection() {
+    let values = [20_i64, 41, 88, 16_777_216, 16_777_217];
+    let choices = model(
+        values
+            .iter()
+            .map(|value| SharedString::from(value.to_string())),
+    );
+    for value in ["", "40", "41.0", "1e2", "18446744073709551615"] {
+        assert_eq!(exact_level(choices.clone(), value.into()), -1);
+    }
+    assert_eq!(exact_level(choices.clone(), "041".into()), 1);
+    assert_eq!(exact_level(choices, "16777217".into()), 4);
+    let fields = EditFields {
+        value: "41".into(),
+        selection: 2,
+        ..Default::default()
+    };
+    assert!(hardware_value("display_brightness", &fields, &values).is_err());
 }
 
 #[test]
@@ -69,7 +142,7 @@ fn color_fields(cap: &Capability, fields: &mut EditFields) -> Option<&'static st
 
 pub(super) enum Draft {
     Import,
-    Profile(super::profiles::Draft),
+    Profile(Rc<super::profiles::Draft>),
     Hardware {
         change: Change,
         id: String,
@@ -77,12 +150,93 @@ pub(super) enum Draft {
         controller: String,
         session: bool,
         choices: Vec<i64>,
+        charge_source: Option<Rc<Snapshot>>,
     },
-    Rule {
-        previous: Option<String>,
-        revision: u64,
-        profiles: Vec<String>,
-    },
+    Rule(Rc<RuleDraft>),
+}
+
+// Use the same profile IDs for live validation and preview. The dropdown
+// displays localized names and may include an availability warning.
+pub(super) struct RuleDraft {
+    original: Option<Rule>,
+    revision: u64,
+    profiles: Vec<String>,
+    available: usize,
+    names: Vec<String>,
+}
+
+impl RuleDraft {
+    fn read(&self, fields: &EditFields) -> Result<Rule, String> {
+        let profile = self
+            .profiles
+            .get(fields.selection as usize)
+            .map(String::as_str);
+        form_rule(fields, profile)
+    }
+
+    fn compose(&self, fields: &EditFields) -> Result<Rule, String> {
+        let name = fields.value.trim();
+        if name.is_empty() {
+            return Err("missing_rule_name".into());
+        }
+        if self.original.as_ref().is_none_or(|r| r.name != name)
+            && self.names.iter().any(|n| n == name)
+        {
+            return Err("Rule name already exists".into());
+        }
+        let rule = self.read(fields)?;
+        if !rule.disabled && fields.selection as usize >= self.available {
+            return Err("rule_profile_unavailable".into());
+        }
+        if self.original.as_ref() == Some(&rule) {
+            return Err("Rule is unchanged".into());
+        }
+        Ok(rule)
+    }
+}
+
+/// Keep the original values independent of the mutable Slint model. A user
+/// who changes a field and then restores it has nothing left to discard.
+pub(super) struct Editing {
+    pub(super) draft: Draft,
+    fields: EditFields,
+}
+
+impl Editing {
+    pub(super) fn begin(ui: &Flyout, draft: Draft) -> Self {
+        Self {
+            draft,
+            fields: ui.get_edit_fields(),
+        }
+    }
+
+    pub(super) fn changed(&self, ui: &Flyout) -> bool {
+        let fields = ui.get_edit_fields();
+        match &self.draft {
+            Draft::Profile(_) => {
+                self.fields.value.trim() != fields.value.trim()
+                    || ui.get_profile_fields().iter().any(|field| field.modified())
+            }
+            Draft::Rule(draft) if self.fields != fields => {
+                // Preserve unfinished inputs belonging to a different trigger.
+                let trigger = EVENTS.get(fields.event as usize);
+                (trigger != Some(&Trigger::BatteryBelow)
+                    && (fields.threshold != self.fields.threshold
+                        || fields.restore != self.fields.restore))
+                    || (trigger != Some(&Trigger::CpuAbove)
+                        && (fields.cpu_threshold != self.fields.cpu_threshold
+                            || fields.cpu_restore != self.fields.cpu_restore))
+                    || !draft
+                        .read(&fields)
+                        .is_ok_and(|rule| draft.original.as_ref() == Some(&rule))
+            }
+            _ => self.fields != fields,
+        }
+    }
+
+    pub(super) fn confirm_discard(&self, ui: &Flyout) -> bool {
+        !matches!(self.draft, Draft::Hardware { .. }) && self.changed(ui)
+    }
 }
 
 const EVENTS: [Trigger; 4] = [
@@ -159,15 +313,21 @@ pub(super) fn rule_preview(response: &Response, ui: &Flyout) -> Option<String> {
     let data = &response.data;
     let rule: Rule = serde_json::from_value(data.get("rule")?.clone()).ok()?;
     let command = data["command"].as_str()?;
-    let title = |s: &str| ui.global::<Words>().invoke_title(s.into()).to_string();
+    let words = ui.global::<Words>();
+    let label = |key: &str| words.invoke_title(key.into());
+    let title = |key: &str| label(key).to_string();
+    let status = response.snapshot.as_ref().map(|s| &s.automation);
+    let toggle = status
+        .filter(|_| command == "edit_rule")
+        .and_then(|a| view::automation::toggle_label(a, &rule));
     let mut lines = vec![
-        format!("{}   ·   {}", title(command), rule.name),
+        format!("{}   ·   {}", title(toggle.unwrap_or(command)), rule.name),
         view::automation::describe(&rule, &title),
     ];
-    if command != "delete_rule" {
+    if command != "delete_rule" && toggle.is_none() {
         lines.push(title(if rule.disabled { "disabled" } else { "enabled" }));
     }
-    if let Some(status) = response.snapshot.as_ref().map(|s| &s.automation) {
+    if let Some(status) = status {
         if command == "delete_rule" && status.enabled && status.rules.len() == 1 {
             lines.push(title("delete_last_rule"));
         } else if data["turns_off"] == true {
@@ -181,17 +341,15 @@ pub(super) fn rule_preview(response: &Response, ui: &Flyout) -> Option<String> {
         }
     }
     for item in data["changes"].as_array()? {
-        let kind = item["kind"].as_str()?;
-        let value = if kind == "battery_charge_threshold" {
-            format!("{} – {}%", item["value"][0], item["value"][1])
+        let setting = Setting::from_row(item, response.snapshot.as_ref())?;
+        let (kind, device) = setting.labels();
+        let name = if device.is_empty() {
+            title(kind)
         } else {
-            title(&view::raw(&item["value"]))
+            format!("{} · {}", label(kind), label(device))
         };
-        lines.push(format!(
-            "{} · {} → {value}",
-            title(kind),
-            title(item["device"].as_str()?)
-        ));
+        let value = setting.localized(&item["value"], &label);
+        lines.push(format!("{name} → {value}"));
     }
     Some(lines.join("\n"))
 }
@@ -212,25 +370,23 @@ fn seconds(value: Option<u64>) -> SharedString {
 }
 
 // Never silently round an existing millisecond duration when editing a rule.
-fn milliseconds(input: &str) -> Result<Option<u64>, String> {
+fn milliseconds(input: &str) -> Result<Option<u64>, ()> {
     let input = input.trim();
     if input.is_empty() {
         return Ok(None);
     }
     let (whole, part) = input.split_once('.').unwrap_or((input, ""));
     if part.len() > 3 || !part.bytes().all(|c| c.is_ascii_digit()) {
-        return Err("invalid_seconds".into());
+        return Err(());
     }
-    let fraction = format!("{part:0<3}")
-        .parse::<u64>()
-        .map_err(|_| "invalid_seconds")?;
+    let fraction = format!("{part:0<3}").parse::<u64>().map_err(|_| ())?;
     whole
         .parse::<u64>()
         .ok()
         .and_then(|v| v.checked_mul(1000))
         .and_then(|v| v.checked_add(fraction))
         .map(Some)
-        .ok_or_else(|| "invalid_seconds".into())
+        .ok_or(())
 }
 
 fn number(input: &str) -> Result<i64, String> {
@@ -272,6 +428,175 @@ pub(super) fn charge_value(start: Option<&str>, stop: &str) -> Result<Value, Str
     }
 }
 
+// Both editors need the original pack identities, limits and temporary
+// charge state across polls, without keeping unrelated hardware data.
+pub(super) fn charge_baseline(state: &Snapshot) -> Snapshot {
+    Snapshot {
+        batteries: state.batteries.clone(),
+        capabilities: state
+            .capabilities
+            .iter()
+            .filter(|cap| cap.kind.starts_with("battery_"))
+            .cloned()
+            .collect(),
+        simulated: state.simulated,
+        ..Default::default()
+    }
+}
+
+// Check whole pairs, not each percentage in isolation. This also skips
+// ambiguous two-pack targets and respects the controller's step alignment.
+pub(super) fn charge_edit(
+    state: &Snapshot,
+    target: &Change,
+    start: &str,
+    stop: &str,
+) -> ChargeEdit {
+    let pair = target.kind == "battery_charge_threshold";
+    let lower = if pair { number(start) } else { Ok(0) };
+    let (Ok(start), Ok(stop)) = (lower, number(stop)) else {
+        return ChargeEdit::default();
+    };
+    let Some(cap) = state
+        .capabilities
+        .iter()
+        .find(|cap| cap.kind == target.kind && Some(&cap.device) == target.device.as_ref())
+    else {
+        return ChargeEdit::default();
+    };
+    let check = |low: i64, high: i64| {
+        let change = Change {
+            value: if pair {
+                json!([low, high])
+            } else {
+                json!(high)
+            },
+            ..target.clone()
+        };
+        safety::validate(state, &change).map(|(cap, _)| cap.current == change.value)
+    };
+    // Search strictly to either side of the reported value. The device
+    // can report a value between steps or outside the writable range.
+    let adjacent = |value: i64, up: bool, lower: bool| -> SharedString {
+        if lower && !pair {
+            return SharedString::default();
+        }
+        let opposite = if lower { stop } else { start };
+        let off_grid = pair && safety::integer(cap, opposite).is_err();
+        let mut range = (0..=100).filter(|&n| if up { n > value } else { n < value });
+        let valid = |&n: &i64| {
+            // When both readings are off step, allow fixing either input
+            // first. Preview always requires a valid pair.
+            safety::integer(cap, n).is_ok()
+                && (off_grid
+                    || if lower {
+                        check(n, stop).is_ok()
+                    } else {
+                        check(start, n).is_ok()
+                    })
+        };
+        let next = if up {
+            range.find(valid)
+        } else {
+            range.rfind(valid)
+        };
+        next.map(|n| n.to_string().into()).unwrap_or_default()
+    };
+    let mut edit = ChargeEdit {
+        start_down: adjacent(start, false, true),
+        start_up: adjacent(start, true, true),
+        stop_down: adjacent(stop, false, false),
+        stop_up: adjacent(stop, true, false),
+        ..Default::default()
+    };
+    match check(start, stop) {
+        Ok(true) => edit.issue = "threshold_unchanged".into(),
+        Ok(false) if pair => {
+            edit.proposal = view::control_text(&target.kind, &json!([start, stop])).into()
+        }
+        Ok(false) => edit.proposal = format!("{stop}%").into(),
+        Err(error)
+            if error.code == 2
+                && cap.step.is_some_and(|step| step > 1)
+                && (safety::integer(cap, stop).is_err()
+                    || pair && safety::integer(cap, start).is_err()) =>
+        {
+            edit.issue = "threshold_step".into();
+        }
+        Err(error) => edit.issue = error.message.into(),
+    }
+    edit
+}
+
+#[test]
+fn single_limit_stepper_skips_levels_below_the_start_threshold() {
+    let (mut state, _) = super::fixture::sample().unwrap();
+    super::fixture::thinkpad(&mut state);
+    state.batteries[0].start = Some(40);
+    let target = Change {
+        kind: "battery_charge_limit".into(),
+        device: Some("BAT0".into()),
+        value: Value::Null,
+    };
+    let cap = state
+        .capabilities
+        .iter_mut()
+        .find(|c| c.kind == target.kind)
+        .unwrap();
+    cap.step = Some(5);
+    let off = charge_edit(&state, &target, "", "82");
+    assert_eq!(off.issue, "threshold_step");
+    assert!(off.start_down.is_empty() && off.start_up.is_empty());
+    assert_eq!(off.stop_down, "80");
+    assert_eq!(off.stop_up, "85");
+    let low = charge_edit(&state, &target, "", "45");
+    assert!(low.issue.is_empty() && low.stop_down.is_empty());
+    assert_eq!(low.stop_up, "50");
+}
+
+#[test]
+fn threshold_stepper_repairs_off_grid_values_and_respects_pack_policy() {
+    let (mut state, _) = super::fixture::sample().unwrap();
+    super::fixture::thinkpad(&mut state);
+    let target = Change {
+        kind: "battery_charge_threshold".into(),
+        device: Some("BAT0".into()),
+        value: Value::Null,
+    };
+    let cap = state
+        .capabilities
+        .iter_mut()
+        .find(|cap| cap.kind == target.kind)
+        .unwrap();
+    cap.step = Some(5);
+    let off = charge_edit(&state, &target, "43", "82");
+    assert!(!off.issue.is_empty());
+    assert_eq!(off.start_down, "40");
+    assert_eq!(off.start_up, "45");
+    assert_eq!(off.stop_down, "80");
+    assert_eq!(off.stop_up, "85");
+    let edge = charge_edit(&state, &target, "95", "100");
+    assert!(edge.start_up.is_empty() && edge.stop_up.is_empty() && edge.stop_down.is_empty());
+    let mut pack = state.batteries[0].clone();
+    pack.id = "BAT1".into();
+    pack.start = Some(45);
+    state.batteries.push(pack);
+    state.simulated = false;
+    let current = charge_edit(&state, &target, "40", "80");
+    assert_eq!(current.issue, "threshold_unchanged");
+    assert_eq!(current.start_up, "50");
+    assert_eq!(
+        charge_edit(&state, &target, "45", "80").issue,
+        "Cannot verify independent battery addressing with identical thresholds"
+    );
+    state.simulated = true;
+    assert_eq!(charge_edit(&state, &target, "40", "80").start_up, "45");
+    assert_eq!(
+        charge_edit(&state, &target, "45", "80").proposal,
+        "45 – 80%"
+    );
+}
+
 fn hardware_value(kind: &str, form: &EditFields, choices: &[i64]) -> Result<Value, String> {
     match kind {
         "battery_charge_threshold" => charge_value(Some(&form.value), &form.upper),
@@ -279,21 +604,103 @@ fn hardware_value(kind: &str, form: &EditFields, choices: &[i64]) -> Result<Valu
         "rgb_color" => decode_color(&form.value)
             .map(|color| Value::String(hex_color(color)))
             .ok_or_else(|| "Value outside supported range or choices".into()),
-        _ if !choices.is_empty() => choices
-            .get(form.selection as usize)
-            .copied()
-            .map(Value::from)
-            .ok_or_else(|| "select_level".into()),
+        _ if !choices.is_empty() => {
+            let selected = *choices.get(form.selection as usize).ok_or("select_level")?;
+            if !form.value.is_empty() && number(&form.value)? != selected {
+                return Err("select_level".into());
+            }
+            Ok(selected.into())
+        }
         _ => Ok(number(&form.value)?.into()),
     }
 }
 
-fn form_rule(form: &EditFields, profiles: &[String]) -> Result<Rule, String> {
+// Live checks only use the editor's inputs. The service and current device
+// bindings are checked again when the user explicitly asks for a preview.
+fn check_fields(
+    name: &str,
+    fields: &EditFields,
+    options: &ModelRc<SharedString>,
+) -> Result<(), String> {
+    match name {
+        "import" if fields.value.trim().is_empty() => Err("missing_toml".into()),
+        "import" => Profile::parse(&fields.value)
+            .map(|_| ())
+            .map_err(|e| e.message),
+        "rgb_color" | "" => Ok(()),
+        _ if options.row_count() > 0 => {
+            if fields.selection < 0 && !fields.value.is_empty() {
+                return Err("select_level".into());
+            }
+            Ok(())
+        }
+        _ => hardware_value(name, fields, &[]).map(|_| ()),
+    }
+}
+
+fn check_profile(
+    ui: &Flyout,
+    name: &str,
+    original: &str,
+    fields: &ModelRc<ProfileField>,
+    items: &ModelRc<ProfileEntry>,
+) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("missing_profile_name".into());
+    }
+    if !Profile::valid_name(name) {
+        return Err("invalid_profile_name".into());
+    }
+    if crate::core::profile::BUILTINS.contains(&name)
+        || (name != original
+            && (0..items.row_count()).any(|i| {
+                items
+                    .row_data_tracked(i)
+                    .is_some_and(|entry| entry.key == name)
+            }))
+    {
+        return Err("Profile name already exists".into());
+    }
+    // The same rows live through preview and service polls. Track mutations
+    // within the model as well as replacement of the entire draft.
+    let mut selected = false;
+    let mut changed = name != original;
+    for index in 0..fields.row_count() {
+        let Some(field) = fields.row_data_tracked(index) else {
+            continue;
+        };
+        changed |= field.selection_changed();
+        if field.selected > 0 {
+            selected = true;
+            if field.selected == field.custom {
+                let issue =
+                    match charge_value(field.pair.then_some(field.start.as_str()), &field.stop) {
+                        Err(reason) => reason.into(),
+                        Ok(_) => {
+                            ui.global::<super::ProfileSelection>()
+                                .invoke_inspect(index as i32, field.start, field.stop)
+                                .issue
+                        }
+                    };
+                if !issue.is_empty() {
+                    let message = ui.global::<Words>().invoke_title(issue);
+                    return Err(format!("{} · {message}", field.label));
+                }
+            }
+        }
+    }
+    if !selected {
+        Err("Empty profile".into())
+    } else if !changed {
+        Err("Profile is unchanged".into())
+    } else {
+        Ok(())
+    }
+}
+
+fn form_rule(form: &EditFields, profile: Option<&str>) -> Result<Rule, String> {
     let event = *EVENTS.get(form.event as usize).ok_or("select_trigger")?;
-    let profile = profiles
-        .get(form.selection as usize)
-        .ok_or("select_profile")?
-        .clone();
+    let profile = profile.ok_or("select_profile")?.to_owned();
     let (threshold, restore_threshold) =
         if matches!(event, Trigger::BatteryBelow | Trigger::CpuAbove) {
             let parse = |s: &str| {
@@ -317,8 +724,8 @@ fn form_rule(form: &EditFields, profiles: &[String]) -> Result<Rule, String> {
         profile,
         threshold,
         restore_threshold,
-        duration_ms: milliseconds(&form.delay)?,
-        cooldown_ms: milliseconds(&form.cooldown)?,
+        duration_ms: milliseconds(&form.delay).map_err(|()| "invalid_duration")?,
+        cooldown_ms: milliseconds(&form.cooldown).map_err(|()| "invalid_cooldown")?,
     };
     rule.validate().map_err(|e| e.message)?;
     Ok(rule)
@@ -326,7 +733,7 @@ fn form_rule(form: &EditFields, profiles: &[String]) -> Result<Rule, String> {
 
 #[test]
 fn changing_triggers_preserves_independent_temperature_and_battery_fields() {
-    let profiles = ["balanced".to_owned()];
+    let profile = Some("balanced");
     let mut draft = EditFields {
         value: "Away".into(),
         event: 2,
@@ -334,23 +741,23 @@ fn changing_triggers_preserves_independent_temperature_and_battery_fields() {
         restore: "40".into(),
         ..Default::default()
     };
-    let battery = form_rule(&draft, &profiles).unwrap();
+    let battery = form_rule(&draft, profile).unwrap();
     draft.event = 3;
     assert_eq!(
-        form_rule(&draft, &profiles).unwrap_err(),
+        form_rule(&draft, profile).unwrap_err(),
         "Missing rule thresholds"
     );
     draft.cpu_threshold = "88".into();
     draft.cpu_restore = "79".into();
-    let hot = form_rule(&draft, &profiles).unwrap();
+    let hot = form_rule(&draft, profile).unwrap();
     assert_eq!(
         (hot.threshold, hot.restore_threshold),
         (Some(88.), Some(79.))
     );
     draft.event = 0;
-    assert_eq!(form_rule(&draft, &profiles).unwrap().threshold, None);
+    assert_eq!(form_rule(&draft, profile).unwrap().threshold, None);
     draft.event = 2;
-    assert_eq!(form_rule(&draft, &profiles).unwrap(), battery);
+    assert_eq!(form_rule(&draft, profile).unwrap(), battery);
 }
 
 #[test]
@@ -417,7 +824,7 @@ impl Draft {
                             && view::session_control(s, cap) == *session
                     })
             }
-            Self::Rule { .. } | Self::Profile(_) | Self::Import => s.service != "local",
+            Self::Rule(_) | Self::Profile(_) | Self::Import => s.service != "local",
         }
     }
 
@@ -446,7 +853,6 @@ impl Draft {
                 if previous.is_some() && !profiles.contains(&rule.profile) {
                     // Keep the original target selectable for disarming.
                     // A replacement profile is always an explicit choice.
-                    fields.unavailable_profile = true;
                     profiles.push(rule.profile.clone());
                 }
                 fields.event = EVENTS.iter().position(|v| *v == rule.event).unwrap_or(0) as i32;
@@ -466,9 +872,10 @@ impl Draft {
                 }
                 fields.delay = seconds(rule.duration_ms);
                 fields.cooldown = seconds(rule.cooldown_ms);
-                options.extend(profiles.iter().map(|name| {
+                let available = a.automatic_profiles.len();
+                options.extend(profiles.iter().enumerate().map(|(index, name)| {
                     let mut label = view::automation::profile_name(name, &title);
-                    if fields.unavailable_profile && *name == rule.profile {
+                    if index >= available {
                         label.push_str(&format!(" · {}", title("unavailable")));
                     }
                     SharedString::from(label)
@@ -478,14 +885,30 @@ impl Draft {
                 } else {
                     "create_rule"
                 });
-                (
-                    "rule".to_owned(),
-                    Self::Rule {
-                        previous,
-                        revision,
-                        profiles,
-                    },
-                )
+                let original = previous
+                    .map(|name| {
+                        a.rule_details
+                            .iter()
+                            .find(|r| r.rule.name == name)
+                            .map(|entry| entry.rule.clone())
+                            .ok_or(STALE)
+                    })
+                    .transpose()?;
+                let draft = Rc::new(RuleDraft {
+                    original,
+                    revision,
+                    profiles,
+                    available,
+                    names: a.rules.clone(),
+                });
+                let weak = Rc::downgrade(&draft);
+                ui.on_check_rule(move |fields| {
+                    let Some(draft) = weak.upgrade() else {
+                        return STALE.into();
+                    };
+                    draft.compose(&fields).err().unwrap_or_default().into()
+                });
+                ("rule".to_owned(), Self::Rule(draft))
             }
             Action::Set { change } => {
                 let cap = state
@@ -495,19 +918,18 @@ impl Draft {
                         cap.kind == change.kind && Some(&cap.device) == change.device.as_ref()
                     })
                     .ok_or("Device or capability not supported")?;
+                prompt = view::device_label(ui, state, &cap.device);
                 if let Some(range) = view::power_range(ui, cap) {
-                    prompt = format!("{}   ·   {range}", title(&cap.device));
-                } else {
-                    prompt = title(&cap.device);
-                    if let (Some(min), Some(max), Some(step)) = (cap.min, cap.max, cap.step) {
-                        prompt.push_str(&format!(
-                            "   ·   {min}–{max} {}   ·   {} {step}",
-                            cap.unit,
-                            title("step")
-                        ));
-                    }
+                    prompt.push_str(&format!("   ·   {range}"));
+                } else if let (Some(min), Some(max), Some(step)) = (cap.min, cap.max, cap.step) {
+                    prompt.push_str(&format!(
+                        "   ·   {min}–{max} {}   ·   {} {step}",
+                        cap.unit,
+                        title("step")
+                    ));
                 }
                 let mut choices = Vec::new();
+                let mut charge_source = None;
                 if let Some(levels) = view::editor_levels(state, cap) {
                     choices = levels;
                     if choices.is_empty() {
@@ -525,16 +947,31 @@ impl Draft {
                         .position(|v| cap.current == *v)
                         .map_or(-1, |n| n as i32);
                     fields.initial = fields.selection;
-                    options.extend(
-                        choices
-                            .iter()
-                            .map(|n| SharedString::from(format!("{n}{unit}"))),
-                    );
+                    fields.level_unit = unit.into();
+                    fields.level_values = model(choices.iter().map(|&n| n as f32));
+                    fields.reported_level = -1.;
+                    if let Some(n) = cap.current.as_i64() {
+                        fields.reported_level = n as f32;
+                        fields.reported_label = format!("{n}{unit}").into();
+                    }
+                    options.extend(choices.iter().map(|n| SharedString::from(n.to_string())));
                 } else if cap.kind == "battery_charge_threshold" {
                     if let Some([start, stop]) = cap.current.as_array().map(Vec::as_slice) {
                         fields.value = view::raw(start).into();
                         fields.upper = view::raw(stop).into();
+                        fields.reported_label = view::control_text(&cap.kind, &cap.current).into();
                     }
+                    // Only the draft owns its baseline. The global callback
+                    // must not retain a snapshot after dismissal.
+                    let source = Rc::new(charge_baseline(state));
+                    let weak = Rc::downgrade(&source);
+                    let target = change.clone();
+                    ui.global::<ChargeEditor>().on_inspect(move |low, high| {
+                        weak.upgrade()
+                            .map(|s| charge_edit(&s, &target, &low, &high))
+                            .unwrap_or_default()
+                    });
+                    charge_source = Some(source);
                 } else if cap.kind == "rgb_color" {
                     if let Some(hint) = color_fields(cap, &mut fields) {
                         prompt.push_str(&format!("   ·   {}", title(hint)));
@@ -551,6 +988,7 @@ impl Draft {
                         controller: cap.controller.clone(),
                         session: view::session_control(state, cap),
                         choices,
+                        charge_source,
                     },
                 )
             }
@@ -581,23 +1019,20 @@ impl Draft {
                     revision: s.automation.config_revision,
                 })
             }
-            Self::Rule {
-                previous,
-                revision,
-                profiles,
-            } => {
-                if *revision != s.automation.config_revision || s.automation.config_error.is_some()
+            Self::Rule(draft) => {
+                if draft.revision != s.automation.config_revision
+                    || s.automation.config_error.is_some()
                 {
                     return Err(STALE.into());
                 }
-                let rule = form_rule(fields, profiles)?;
+                let rule = draft.compose(fields)?;
                 if !rule.disabled && !s.automation.automatic_profiles.contains(&rule.profile) {
                     return Err("select_profile".into());
                 }
                 Ok(Action::RuleSave {
-                    previous: previous.clone(),
+                    previous: draft.original.as_ref().map(|r| r.name.clone()),
                     rule,
-                    revision: *revision,
+                    revision: draft.revision,
                 })
             }
             Self::Hardware {
@@ -605,6 +1040,7 @@ impl Draft {
                 id,
                 source,
                 choices,
+                charge_source,
                 ..
             } => {
                 let change = Change {
@@ -614,6 +1050,9 @@ impl Draft {
                 let (cap, _) = safety::validate(s, &change).map_err(|e| e.message)?;
                 if cap.id != *id || cap.source != *source {
                     return Err("Device or current value changed".into());
+                }
+                if charge_source.is_some() && cap.current == change.value {
+                    return Err("threshold_unchanged".into());
                 }
                 Ok(Action::Set { change })
             }

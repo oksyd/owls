@@ -1,0 +1,247 @@
+import { Action, Button, Caption, Label, Theme, Words } from "components.slint";
+import { Arrow, DisclosureArrow } from "flyout.slint";
+import { Tool } from "directory.slint";
+
+export struct DiagnosticGroup {
+    name: string, issue: bool, expanded: bool, items: [Tool],
+}
+
+component Finding inherits VerticalLayout {
+    in property <DiagnosticGroup> group;
+    in property <bool> busy;
+    callback open(Tool);
+    callback toggle();
+    private property <string> name: group.name;
+    spacing: 2px;
+
+    if root.group.items.length == 0: Caption {
+        text: Words.title(root.name);
+        wrap: word-wrap;
+    }
+    if root.group.items.length > 0: Action {
+        accessible-id: "diagnostic-group-" + root.name;
+        hint: Words.title(root.name) + " · " + root.group.items.length;
+        accessible-expandable: true;
+        accessible-expanded: root.group.expanded;
+        accessible-action-expand => { root.toggle(); }
+        height: max(35px, heading.preferred-height + 12px);
+        clicked => { self.focus(); root.toggle(); }
+        heading := HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 6px;
+            spacing: 8px;
+            cross-axis-alignment: center;
+            if root.group.issue: Rectangle {
+                width: 3px;
+                height: 16px;
+                border-radius: 2px;
+                background: Theme.warning;
+            }
+            Label {
+                text: Words.title(root.name);
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+                font-weight: 600;
+            }
+            Caption { text: root.group.items.length; width: self.preferred-width; }
+            DisclosureArrow { expanded: root.group.expanded; }
+        }
+    }
+    if root.group.expanded: VerticalLayout {
+        spacing: 2px;
+        for entry[index] in root.group.items: item := Action {
+            private property <bool> linked: entry.page != "";
+            accessible-id: "diagnostic-link-" + root.name + "-" + index;
+            enabled: item.linked && !root.busy;
+            height: max(34px, content.preferred-height + 8px);
+            hint: entry.title + (item.linked ? " · " + Words.title(entry.page) : "");
+            clicked => { root.open(entry); }
+            content := HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 6px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                if item.linked: Image {
+                    source: Words.icon(entry.page);
+                    width: 16px;
+                    height: 16px;
+                    colorize: Theme.control;
+                }
+                Label {
+                    text: entry.title;
+                    color: item.linked ? Theme.text : Theme.subtle;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+                if item.linked: Caption { text: Words.title(entry.page); width: self.preferred-width; }
+                if item.linked: Arrow {}
+            }
+        }
+    }
+}
+
+export component Diagnostics inherits VerticalLayout {
+    in property <[DiagnosticGroup]> groups;
+    in property <bool> busy;
+    in-out property <bool> technical;
+    callback open(Tool);
+    spacing: 4px;
+    for group in root.groups: VerticalLayout {
+        spacing: 4px;
+        Finding {
+            group: group;
+            busy: root.busy;
+            toggle => { group.expanded = !group.expanded; }
+            open(entry) => { root.open(entry); }
+        }
+        Rectangle { height: 1px; background: Theme.border; }
+    }
+    Button {
+        accessible-id: "diagnostics-details";
+        label: root.technical ? @tr("Hide technical details") : @tr("Technical details");
+        accessible-checkable: true;
+        accessible-checked: root.technical;
+        height: 35px;
+        horizontal-stretch: 1;
+        clicked => { root.technical = !root.technical; }
+    }
+}
+
+// A scan reads the current machine. Starting a system service or relaunching
+// with elevated access is always a separate, explicit action.
+export component Recovery inherits VerticalLayout {
+    in property <bool> offline;
+    in property <bool> connecting;
+    in property <string> error;
+    in property <bool> start;
+    in property <bool> elevate;
+    in property <string> targets;
+    in property <bool> busy;
+    in property <bool> empty;
+    in property <bool> unavailable;
+    in property <bool> hidden;
+    in property <bool> diagnostics;
+    in property <[string]> pages;
+    callback retry();
+    callback authorize();
+    callback start-service();
+    callback navigate(string);
+    spacing: 8px;
+
+    if root.offline: VerticalLayout {
+        padding-top: 12px;
+        padding-bottom: 5px;
+        spacing: 8px;
+        Image { source: Words.icon("diagnostics"); height: 25px; colorize: Theme.subtle; }
+        Label {
+            text: root.connecting ? @tr("Connecting to the Owls service…") : @tr("Owls service unavailable");
+            font-size: 16px;
+            font-weight: 600;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+        if root.error != "": Caption {
+            text: Words.title(root.error);
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+    }
+    if root.unavailable: Caption {
+        accessible-id: "tool-unavailable";
+        text: root.start ? @tr("Start the service to use this tool.")
+            : @tr("This tool is unavailable. Reconnect the device and try again.");
+        wrap: word-wrap;
+        horizontal-alignment: center;
+    }
+    if !root.offline && !root.unavailable && root.targets != "" && (root.elevate || root.start): Caption {
+        accessible-id: "access-reason";
+        private property <string> details: root.elevate ? @tr("Administrator access needed for {}", root.targets)
+            : @tr("Service needed for {}", root.targets);
+        text: root.targets.character-count > 28
+            ? (root.elevate ? @tr("Some controls need administrator access.") : @tr("Some controls are read-only in local mode."))
+            : self.details;
+        accessible-label: self.details;
+        Tooltip { text: @markdown("\{parent.details}"); }
+        wrap: word-wrap;
+        horizontal-alignment: center;
+    }
+    if root.elevate: Button {
+        accessible-id: "authorize-controls";
+        label: @tr("Reopen Owls as administrator");
+        height: 38px;
+        horizontal-stretch: 1;
+        solid: true;
+        enabled: !root.busy;
+        clicked => { root.authorize(); }
+    }
+    if root.start: Button {
+        accessible-id: "start-service";
+        label: Words.title("start_service");
+        height: 37px;
+        horizontal-stretch: 1;
+        solid: root.offline || root.empty || root.unavailable;
+        enabled: !root.busy;
+        clicked => { root.start-service(); }
+    }
+    if root.empty && root.hidden: VerticalLayout {
+        spacing: 8px;
+        Caption { text: @tr("All quick controls are hidden."); horizontal-alignment: center; }
+        Button {
+            accessible-id: "restore-shortcuts";
+            label: @tr("Edit quick controls");
+            height: 35px;
+            horizontal-stretch: 1;
+            enabled: !root.busy;
+            clicked => { root.navigate("shortcuts"); }
+        }
+    }
+    if root.empty && !root.hidden: VerticalLayout {
+        spacing: 4px;
+        if root.pages.length > 0: Caption {
+            text: @tr("Available controls");
+            height: 22px;
+        }
+        for page in root.pages: Action {
+            accessible-id: "available-" + page;
+            hint: Words.title(page);
+            height: 36px;
+            enabled: !root.busy;
+            clicked => { root.navigate(page); }
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Image { source: Words.icon(page); width: 18px; height: 18px; colorize: Theme.control; }
+                Label { text: Words.title(page); horizontal-stretch: 1; }
+                Arrow {}
+            }
+        }
+        if root.pages.length == 0 && !root.start && !root.elevate: Caption {
+            text: @tr("Open Diagnostics to check hardware support and permissions.");
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+    }
+    if !root.connecting && (root.offline || root.unavailable || (root.empty && !root.hidden && root.pages.length == 0)): HorizontalLayout {
+        spacing: 8px;
+        Button {
+            accessible-id: root.offline ? "retry-connection" : "scan-controls";
+            height: 35px;
+            horizontal-stretch: 1;
+            label: root.offline ? @tr("Retry") : Words.title("detect_hardware");
+            hint: self.label + " · F5";
+            enabled: !root.busy;
+            solid: root.offline && !root.start;
+            clicked => { root.retry(); }
+        }
+        if !root.offline && (root.unavailable || root.diagnostics): Button {
+            accessible-id: "check-support";
+            label: Words.title("diagnostics");
+            height: 35px;
+            horizontal-stretch: 1;
+            enabled: !root.busy;
+            clicked => { root.navigate("diagnostics"); }
+        }
+    }
+}

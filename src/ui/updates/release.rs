@@ -169,6 +169,16 @@ pub(super) struct Binary {
     pub sha: String,
 }
 
+impl Binary {
+    pub(super) fn download_size(&self) -> String {
+        match self.size {
+            n @ 0..1024 => format!("{n} B"),
+            n @ 1024..1_048_576 => format!("{:.1} KiB", n as f64 / 1024.),
+            n => format!("{:.1} MiB", n as f64 / 1_048_576.),
+        }
+    }
+}
+
 fn unique<'a>(assets: &'a [Asset], name: &str) -> Option<&'a Asset> {
     let mut matching = assets.iter().filter(|a| a.name == name);
     let asset = matching.next()?;
@@ -186,6 +196,36 @@ fn hex32(text: &str) -> Option<[u8; 32]> {
     Some(bytes)
 }
 
+// Keep GitHub's generated changelog readable in a narrow flyout. The body
+// stays plain text. The only external link is the fixed Releases action.
+fn release_notes(body: &str) -> String {
+    const LIMIT: usize = 2048;
+    let mut input = body.chars();
+    let text: String = input
+        .by_ref()
+        .take(LIMIT)
+        .filter(|c| !c.is_control() || c.is_whitespace())
+        .collect();
+    let mut lines = text.lines().map(str::trim).filter(|s| !s.is_empty());
+    let mut notes = String::new();
+    for line in lines.by_ref().take(32) {
+        if !notes.is_empty() {
+            notes.push('\n');
+        }
+        let line = line.strip_prefix("## ").unwrap_or(line);
+        if let Some(item) = line.strip_prefix("* ") {
+            notes.push_str("• ");
+            notes.push_str(item);
+        } else {
+            notes.push_str(line);
+        }
+    }
+    if input.next().is_some() || lines.next().is_some() {
+        notes.push('…');
+    }
+    notes
+}
+
 fn select(release: Release, current: &Version, managed: bool, signed: bool) -> Result<Check> {
     let tag = release
         .tag_name
@@ -198,16 +238,7 @@ fn select(release: Release, current: &Version, managed: bool, signed: bool) -> R
     if !version.cmp_precedence(current).is_gt() {
         return Ok(Check::Current);
     }
-    let notes = release
-        .body
-        .unwrap_or_default()
-        .chars()
-        .filter(|c| !c.is_control() || c.is_whitespace())
-        .take(500)
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let notes = release_notes(release.body.as_deref().unwrap_or_default());
     let binary = if managed {
         None
     } else {

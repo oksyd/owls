@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::core::{Action, Request, Response, Snapshot};
-use slint::{ComponentHandle, SharedString, Timer, TimerMode};
+use slint::{ComponentHandle, Timer, TimerMode};
 use tokio::runtime::{Builder, Handle};
 
 use history::History;
@@ -20,7 +20,10 @@ mod fonts;
 mod history;
 mod instance;
 mod levels;
+mod navigation;
 mod placement;
+mod plan;
+mod processes;
 mod profiles;
 mod receipt;
 mod requests;
@@ -41,36 +44,43 @@ slint::include_modules!();
 
 struct App {
     ui: slint::Weak<Flyout>,
-    tray: Option<slint::Weak<Tray>>,
+    tray: RefCell<Option<Tray>>,
+    #[cfg(windows)]
+    light_taskbar: Cell<bool>,
     anchor: placement::Anchor,
     panel_epoch: Cell<u64>,
+    panel_state: Cell<flyout::PanelState>,
     runtime: Handle,
     config: RefCell<Settings>,
     updater: updates::Updater,
     share: Rc<share::Session>,
-    trail: RefCell<Vec<(SharedString, Target, f32)>>,
+    trail: RefCell<Vec<navigation::Location>>,
     inventory: RefCell<state::Inventory>,
     snapshot: RefCell<Option<Snapshot>>,
     history: RefCell<History>,
     minutes: Cell<u64>,
     quick_levels: levels::Quick,
     pending: RefCell<Option<Request>>,
-    editing: RefCell<Option<editor::Draft>>,
+    editing: RefCell<Option<editor::Editing>>,
     queued: RefCell<Option<Request>>,
     unread_success: RefCell<Option<String>>,
     flight: Cell<Flight>,
+    read_abort: Cell<Option<tokio::task::AbortHandle>>,
     timer: Timer,
     feedback: Timer,
     recheck: Timer,
 }
 
 impl App {
-    fn new(ui: &Flyout, tray: Option<&Tray>, runtime: Handle, config: Settings) -> Rc<Self> {
+    fn new(ui: &Flyout, runtime: Handle, config: Settings) -> Rc<Self> {
         Rc::new(Self {
             ui: ui.as_weak(),
-            tray: tray.map(Tray::as_weak),
+            tray: RefCell::default(),
+            #[cfg(windows)]
+            light_taskbar: Cell::default(),
             anchor: placement::Anchor::default(),
             panel_epoch: Cell::default(),
+            panel_state: Cell::default(),
             runtime,
             config: RefCell::new(config),
             updater: updates::Updater::default(),
@@ -84,6 +94,7 @@ impl App {
             pending: RefCell::default(),
             unread_success: RefCell::default(),
             flight: Cell::default(),
+            read_abort: Cell::default(),
             queued: RefCell::default(),
             editing: RefCell::default(),
             timer: Timer::default(),
@@ -121,11 +132,10 @@ impl App {
             };
             slint::select_bundled_translation(lang)?;
             crate::i18n::select(lang);
-            if let (Some(tray), Some(snapshot)) = (
-                self.tray.as_ref().and_then(slint::Weak::upgrade),
-                self.snapshot.borrow().as_ref(),
-            ) {
-                view::quick::render_tray(&tray, &ui, snapshot);
+            if let (Some(tray), Some(snapshot)) =
+                (self.tray.borrow().as_ref(), self.snapshot.borrow().as_ref())
+            {
+                view::quick::render_tray(tray, &ui, snapshot);
             }
         }
         Ok(())
@@ -135,14 +145,15 @@ impl App {
         self: &Rc<Self>,
         key: &str,
         write: impl FnOnce(&std::path::Path) -> settings::Result<Settings>,
-    ) {
-        let Some(ui) = self.ui.upgrade() else { return };
+    ) -> bool {
+        let Some(ui) = self.ui.upgrade() else {
+            return false;
+        };
         if self.dialog() || self.updater.replacing.get() {
-            return;
+            return false;
         }
         match settings::path().and_then(|path| write(&path)) {
             Ok(next) => {
-                ui.set_settings_failed(false);
                 let previous = self.config.replace(next);
                 self.update_settings(&ui, previous, key);
                 if let Err(e) = self.preferences() {
@@ -152,16 +163,18 @@ impl App {
                     self.paint();
                     self.notify_success(&ui, "OK");
                 }
+                true
             }
             Err(_) => {
                 if settings::load().is_err() {
-                    ui.set_settings_failed(true);
+                    self.settings_unavailable(&ui);
                 }
                 if matches!(key, "http_proxy" | "check_updates") {
-                    ui.set_update_error("config".into());
+                    ui.set_update_write_error(key.into());
                 } else {
                     ui.set_error("settings_write_error".into());
                 }
+                false
             }
         }
     }
@@ -179,27 +192,18 @@ impl App {
         } else {
             ui.set_online(false);
             ui.set_connecting(ui.get_connection_error().is_empty());
-            ui.set_pages(Default::default());
-            ui.set_sections(Default::default());
-            if !matches!(
-                ui.get_page().as_str(),
-                "settings" | "updates" | "shortcuts" | "about"
-            ) && !self.dialog()
-                && !self.share.has_draft(&ui)
-            {
-                ui.set_page("overview".into());
-            }
+            directory::render(&ui, None);
         }
-        ui.set_draft_blocked(self.editing.borrow().as_ref().is_some_and(|draft| {
+        ui.set_draft_blocked(self.editing.borrow().as_ref().is_some_and(|edit| {
             self.snapshot
                 .borrow()
                 .as_ref()
-                .is_none_or(|s| !draft.connected(s))
+                .is_none_or(|s| !edit.draft.connected(s))
         }));
         if ui.get_page() == "share" {
             self.share.refresh(self, &ui);
         } else {
-            self.share.clear(&ui);
+            self.share.leave(&ui);
         }
         if ui.get_page() == "overview" {
             ui.set_expanded(false);
@@ -208,47 +212,8 @@ impl App {
         }
     }
 
-    fn visit(self: &Rc<Self>, page: SharedString, target: Target, restore: Option<f32>) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        if self.dialog() || ui.get_busy() || ui.get_page() == page {
-            return;
-        }
-        if restore.is_none() {
-            self.trail
-                .borrow_mut()
-                .push((ui.get_page(), ui.get_target(), ui.get_scroll_offset()));
-        }
-        if page == "settings" {
-            refresh_login(&ui);
-        }
-        ui.set_target(target);
-        ui.set_returning(restore.is_some());
-        ui.set_resume_offset(restore.unwrap_or_default());
-        ui.set_page(page);
-        self.paint();
-        self.schedule();
-    }
-
-    fn back(self: &Rc<Self>) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        if self.dialog() {
-            self.answer(false);
-        } else if ui.get_page() == "share" && ui.get_share_editing() {
-            ui.set_share_editing(false);
-        } else if ui.get_page() == "overview" {
-            self.dismiss_panel(false);
-        } else if !ui.get_busy() {
-            let (previous, target, offset) = self
-                .trail
-                .borrow_mut()
-                .pop()
-                .unwrap_or_else(|| ("overview".into(), Target::default(), 0.));
-            self.visit(previous, target, Some(offset));
-        }
-    }
-
     fn notify_success(&self, ui: &Flyout, message: &str) {
-        if !ui.window().is_visible() {
+        if !self.panel_visible() {
             self.unread_success.replace(Some(message.to_owned()));
             return;
         }
@@ -256,7 +221,7 @@ impl App {
         let panel = self.ui.clone();
         self.feedback.start(
             TimerMode::SingleShot,
-            Duration::from_millis(1900),
+            Duration::from_millis(3500),
             move || {
                 if let Some(panel) = panel.upgrade() {
                     panel.set_message("".into());
@@ -327,7 +292,7 @@ pub(crate) fn run(force_show: bool) -> Result<(), Box<dyn std::error::Error>> {
         session.take().transpose()?;
     } else {
         // Native Wayland creates a window only after show() is called.
-        let _tray = start(&ui, handle, instance, force_show)?;
+        start(&ui, handle, instance, force_show)?;
         slint::run_event_loop()?;
     }
     Ok(())
@@ -338,14 +303,7 @@ fn start(
     handle: Handle,
     instance: instance::Instance,
     force_show: bool,
-) -> Result<Option<Tray>, Box<dyn std::error::Error>> {
-    let has_tray = instance.has_tray;
-    let tray = has_tray.then(Tray::new).transpose()?;
-    if let Some(tray) = &tray {
-        tray.global::<Words>().on_localize(view::localize);
-        tray.set_symbol(flyout::tray_image()?);
-    }
-    ui.set_tray(has_tray);
+) -> Result<(), Box<dyn std::error::Error>> {
     let config = settings::load().unwrap_or_else(|error| {
         eprintln!(
             "{}: {}",
@@ -355,13 +313,18 @@ fn start(
         ui.set_settings_failed(true);
         Settings::default()
     });
-    let minimized = config.ui.start_minimized && has_tray;
-    let app = App::new(ui, tray.as_ref(), handle, config);
+    let minimized = config.ui.start_minimized;
+    let app = App::new(ui, handle, config);
     app.preferences()?;
     app.paint();
-    bind(ui, tray.as_ref(), &app)?;
+    bind(ui, &app);
+    if instance.has_tray
+        && let Err(error) = app.set_tray_host(ui, true)
+    {
+        tracing::warn!(%error, "Starting Owls without a tray icon");
+    }
     instance.listen(&app)?;
-    if force_show || !minimized {
+    if force_show || !minimized || !ui.get_tray() {
         app.show_panel(false)?;
     }
     if app.flight.get() == Flight::Idle {
@@ -374,49 +337,27 @@ fn start(
         #[cfg(windows)]
         windows::detach_private_console();
     })?;
-    Ok(tray)
+    Ok(())
 }
 
-fn bind(ui: &Flyout, tray: Option<&Tray>, app: &Rc<App>) -> Result<(), slint::PlatformError> {
+fn bind(ui: &Flyout, app: &Rc<App>) {
     flyout::bind_panel(app, ui);
     levels::bind(app, ui);
     service::bind(app, ui);
     updates::bind(app, ui);
     share::bind(app, ui);
     ui.set_transitions(true);
-    if let Some(tray) = tray {
-        flyout::bind(app, tray);
-        let a = app.clone();
-        tray.on_submit(move |token| {
-            if a.show_panel(true).is_ok() && a.panel_visible() {
-                a.submit(&token);
-            }
-        });
-        let a = app.clone();
-        tray.on_quit(move || a.request_exit());
-        tray.show()?;
-    }
-    let a = app.clone();
-    ui.on_navigate(move |page| a.visit(page, Target::default(), None));
-    let a = app.clone();
-    ui.on_locate(move |kind, device| {
-        a.visit(
-            view::capability_page(&kind).into(),
-            Target { kind, device },
-            None,
-        );
-    });
-    let a = app.clone();
-    ui.on_back(move || a.back());
+    navigation::bind(app, ui);
     let a = app.clone();
     ui.on_select(move |id| {
+        let monitoring = a.ui.upgrade().is_some_and(|u| u.get_page() == "monitoring");
         if let Some(s) = a.snapshot.borrow().as_ref() {
-            a.history.borrow_mut().select(&id, &s.sensors);
+            a.history.borrow_mut().select(&id, s, monitoring);
         }
-        if a.ui.upgrade().is_some_and(|u| u.get_page() == "monitoring") {
+        if monitoring {
             a.paint();
         } else {
-            a.visit("monitoring".into(), Target::default(), None);
+            a.visit("monitoring".into(), Target::default());
         }
     });
     let a = app.clone();
@@ -455,13 +396,8 @@ fn bind(ui: &Flyout, tray: Option<&Tray>, app: &Rc<App>) -> Result<(), slint::Pl
         a.save_preferences(&key, |p| settings::update(p, &key, &input));
     });
     let a = app.clone();
-    ui.on_arrange(move |key, action| {
-        let Some(ui) = a.ui.upgrade() else { return };
-        if ui.get_page() == "shortcuts"
-            && let Some(next) = view::shortcuts::edit(&ui, &key, &action)
-        {
-            a.save_preferences("shortcuts", |path| settings::arrange(path, &next));
-        }
+    view::shortcuts::bind(ui, move |_, next| {
+        a.save_preferences("shortcuts", |path| settings::arrange(path, next))
     });
     let a = app.clone();
     ui.on_recover_settings(move || {
@@ -479,25 +415,8 @@ fn bind(ui: &Flyout, tray: Option<&Tray>, app: &Rc<App>) -> Result<(), slint::Pl
         let a = app.clone();
         ui.on_authorize_controls(move || {
             let Some(panel) = a.ui.upgrade() else { return };
-            if a.dialog() || panel.get_busy() || !panel.get_can_elevate_controls() {
-                return;
-            }
-            if panel.get_unsaved_proxy() {
-                a.visit("updates".into(), Target::default(), None);
-                panel.set_error("proxy_first".into());
-                return;
-            }
-            if a.unsaved(&panel) || panel.get_exporting() || a.updater.replacing.get() {
-                return;
-            }
-            let previous = a.flight.replace(Flight::Authorizing);
-            let result = windows::relaunch_for_controls();
-            a.flight.set(previous);
-            match result {
-                Ok(()) => {
-                    let _ = slint::quit_event_loop();
-                }
-                Err(_) => panel.set_error("Owls could not reopen as administrator".into()),
+            if panel.get_can_elevate_controls() {
+                a.request_restart(&panel, Decision::Elevate);
             }
         });
     }
@@ -507,7 +426,7 @@ fn bind(ui: &Flyout, tray: Option<&Tray>, app: &Rc<App>) -> Result<(), slint::Pl
     ui.on_copy_profile(move || {
         let Some(ui) = a.ui.upgrade() else { return };
         let editing = a.editing.borrow();
-        let Some(editor::Draft::Profile(draft)) = editing.as_ref() else {
+        let Some(editor::Draft::Profile(draft)) = editing.as_ref().map(|edit| &edit.draft) else {
             return;
         };
         match draft.compose(&ui.get_edit_fields().value).and_then(|p| {
@@ -533,7 +452,6 @@ fn bind(ui: &Flyout, tray: Option<&Tray>, app: &Rc<App>) -> Result<(), slint::Pl
     ui.on_tune(move |index, settled| a.tune(index, settled));
     let a = app.clone();
     ui.on_answer(move |yes| a.answer(yes));
-    Ok(())
 }
 
 #[cfg(test)]

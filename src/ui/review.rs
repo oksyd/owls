@@ -1,7 +1,7 @@
 //! Render the service's actual plan. Only a matching preview may yield a
 //! confirmed request, always bound to the revision that produced that plan.
 use super::{
-    Action, Flyout, GraphicsReview, Request, Response, Snapshot, Words, editor, flyout, profiles,
+    Action, Flyout, GraphicsReview, Request, Response, Snapshot, Words, editor, plan, profiles,
     session_change, view,
 };
 use crate::core::{Change, profile::Profile, safety};
@@ -39,7 +39,12 @@ fn matches_profile(state: &Snapshot, name: &str, response: &Response) -> bool {
     true
 }
 
-pub(super) fn verify(request: &Request, response: &Response) -> Result<(), &'static str> {
+// Imports only echo a name and count. Keep the verified source for the
+// review sheet without changing the request that will be confirmed.
+pub(super) fn verify(
+    request: &Request,
+    response: &Response,
+) -> Result<Option<Profile>, &'static str> {
     const STALE: &str = "Settings changed after preview. Review the current values.";
     let Some(state) = &response.snapshot else {
         return Err(STALE);
@@ -48,40 +53,34 @@ pub(super) fn verify(request: &Request, response: &Response) -> Result<(), &'sta
     let ok = match &request.action {
         Action::Set { change } if change.kind == "gpu_switch" => {
             return safety::valid_gpu_preview(request, response)
-                .then_some(())
+                .then_some(None)
                 .ok_or("gpu_preview_failed");
         }
         Action::Set { change } if change.kind == "display_refresh_rate" && !state.simulated => {
             return safety::valid_refresh_preview(request, response)
-                .then_some(())
+                .then_some(None)
                 .ok_or("refresh_preview_failed");
         }
         Action::Set { change } => {
             matches!(data.as_array().map(Vec::as_slice), Some([row]) if safety::matches_change_preview(state,change,row))
         }
         Action::ProfileApply { name } => matches_profile(state, name, response),
-        Action::ProfileSave { .. } => {
-            return profiles::matches(request, response)
-                .then_some(())
+        Action::ProfileSave { .. } | Action::ProfileImport { .. } => {
+            return profiles::verified(request, response)
+                .map(Some)
                 .ok_or("profile_stale");
         }
         Action::ProfileDelete { name } => data["name"] == *name && data.get("changes").is_none(),
-        Action::ProfileImport { toml } => Profile::parse(toml).is_ok_and(|profile| {
-            data["name"] == profile.name
-                && profile
-                    .changes()
-                    .is_ok_and(|changes| data["changes"] == changes.len())
-        }),
         Action::RuleSave { .. } | Action::RuleDelete { .. } => {
             return editor::matches_rule(request, response)
-                .then_some(())
+                .then_some(None)
                 .ok_or("rule_preview_failed");
         }
         Action::Automation { command } => data["command"] == *command,
         Action::AlertTest => data["alert"] == "test",
         _ => false,
     };
-    ok.then_some(()).ok_or(STALE)
+    ok.then_some(None).ok_or(STALE)
 }
 
 // Only shorten a verified manual transition. Policy changes, BIOS warnings
@@ -121,17 +120,17 @@ fn graphics_route(data: &Value) -> Option<GraphicsReview> {
 pub(super) fn show(ui: &Flyout, request: &Request, response: &Response) -> Option<Request> {
     let gpu_change = matches!(&request.action, Action::Set {change} | Action::FirmwareGraphics {change} if change.kind=="gpu_switch");
     let preview = response.success && request.dry_run;
-    let error = if preview {
-        verify(request, response).err()
+    let verified = if preview {
+        verify(request, response)
     } else {
-        None
+        Ok(None)
     };
     let revision = response
         .snapshot
         .as_ref()
         .filter(|s| s.service != "local" || session_change(s, &request.action))
         .map(|s| s.revision);
-    let confirmable = preview && revision.is_some() && error.is_none();
+    let confirmable = preview && revision.is_some() && verified.is_ok();
     ui.set_confirmable(confirmable);
     ui.set_confirmation(
         match request.action {
@@ -143,41 +142,44 @@ pub(super) fn show(ui: &Flyout, request: &Request, response: &Response) -> Optio
         }
         .into(),
     );
-    ui.set_gpu_warning(confirmable && (gpu_change || matches!(
-                response.data.as_array().map(Vec::as_slice), Some([row]) if row["kind"] == "gpu_switch"
-            )));
+    let gpu_warning = gpu_change
+        || matches!(
+            response.data.as_array().map(Vec::as_slice), Some([row]) if row["kind"] == "gpu_switch"
+        );
+    ui.set_gpu_warning(confirmable && gpu_warning);
     ui.set_graphics_review(if confirmable && gpu_change {
         graphics_route(&response.data).unwrap_or_default()
     } else {
         GraphicsReview::default()
     });
-    ui.set_risky(
-        confirmable
-            && response.data.as_array().is_some_and(|changes| {
-                changes.iter().any(|c| {
-                    c["pwm_points"].is_array()
-                        || c["manual_only"] == true
-                        || matches!(
-                            c["kind"].as_str(),
-                            Some("gpu_switch" | "firmware" | "display_refresh_rate")
-                        )
-                })
-            }),
-    );
     if matches!(request.action, Action::CurveShow { .. }) {
         view::curve(ui, response.data.as_str().unwrap_or_default());
     } else {
         ui.set_curve("".into());
     }
-    ui.set_preview(if matches!(request.action, Action::GpuProcesses) {
-        flyout::process_list(ui, response).into()
+    let hardware = preview && verified.is_ok() && request.action.controls_hardware();
+    let plan = if hardware {
+        let profile = match &request.action {
+            Action::ProfileApply { name } => Some(name.as_str()),
+            _ => None,
+        };
+        plan::build(ui, profile, response)
+    } else {
+        Default::default()
+    };
+    ui.set_risky(confirmable && (gpu_warning || plan.display_change || plan.may_restart));
+    ui.set_plan(plan);
+    ui.set_preview(if hardware {
+        Default::default()
     } else if !response.success {
         ui.global::<Words>()
             .invoke_title(response.message.as_str().into())
-    } else if let Some(error) = error {
-        ui.global::<Words>().invoke_title(error.into())
     } else {
-        details(response, ui).into()
+        match verified {
+            Err(error) => ui.global::<Words>().invoke_title(error.into()),
+            Ok(Some(profile)) => profiles::preview(ui, &profile, response).into(),
+            Ok(None) => details(response, ui).into(),
+        }
     });
 
     if !confirmable {
@@ -193,166 +195,22 @@ pub(super) fn show(ui: &Flyout, request: &Request, response: &Response) -> Optio
 fn details(response: &Response, ui: &Flyout) -> String {
     let data = &response.data;
     let label = |key: &str| ui.global::<Words>().invoke_title(key.into());
-    let name = |v: &serde_json::Value| label(&view::raw(v));
     if let Some(text) = data.as_str() {
         return text.to_owned();
-    }
-    if let Ok(profile) =
-        serde_json::from_value::<crate::core::profile::Profile>(data["profile"].clone())
-    {
-        return profiles::preview(ui, &profile, data);
     }
     if let Some(rule) = editor::rule_preview(response, ui) {
         return rule;
     }
-    if let Some(command) = data["command"].as_str() {
-        return format!("{}    →    {}", label("automation"), label(command));
+    if let Some(command) = data["command"].as_str()
+        && let Some(state) = response.snapshot.as_ref()
+    {
+        return view::automation::command_preview(command, state, &|key| label(key).to_string());
     }
     if let Some(profile) = data["name"].as_str() {
-        return format!(
-            "{}   ·   {profile}",
-            label(if data["changes"].is_number() {
-                "import"
-            } else {
-                "delete"
-            })
-        );
+        return format!("{}   ·   {profile}", label("delete"));
     }
     if data["alert"] == "test" {
         return label("test").to_string();
-    }
-    if let Some(changes) = data
-        .as_array()
-        .filter(|v| !v.is_empty() && v.iter().all(|c| c["kind"].is_string()))
-    {
-        return changes
-            .iter()
-            .map(|c| {
-                let mut item = if c["kind"] == "gpu_switch" {
-                    let display = |key: &str| {
-                        if c["gpu_firmware"] == true {
-                            label(key)
-                        } else {
-                            ui.global::<Words>().invoke_graphics(key.into())
-                        }
-                    };
-                    let mode = |key: &str| display(c[key].as_str().unwrap_or("unknown"));
-                    let mut lines = vec![
-                        format!("{}    {}", label("gpu_active"), mode("previous")),
-                        format!("{}    {}", label("gpu_request"), mode("desired")),
-                    ];
-                    if c["target"].is_string() {
-                        lines.push(format!("{}    {}", label("gpu_target"), mode("target")));
-                    }
-                    if c["policy"].is_string() {
-                        let next = if c["desired"] == "auto" {
-                            "auto"
-                        } else {
-                            "manual"
-                        };
-                        lines.push(format!(
-                            "{}    {} → {}",
-                            label("gpu_policy"),
-                            mode("policy"),
-                            display(next)
-                        ));
-                    }
-                    if c["desired"] == "auto" {
-                        lines.push(label("gpu_auto").to_string());
-                    }
-                    if c["reboot"] == true && c["status"] == "preview" {
-                        lines.push(label("gpu_restart").to_string());
-                    }
-                    lines.join("\n")
-                } else {
-                    let kind = name(&c["kind"]);
-                    let target = if matches!(c["device"].as_str(), Some("system" | "keyboard")) {
-                        kind.to_string()
-                    } else if c["manual_only"] == true
-                        && matches!(c["unit"].as_str(), Some("W" | "°C"))
-                    {
-                        name(&c["device"]).to_string()
-                    } else if c["pwm_points"].is_array()
-                        || matches!(c["device"].as_str(), Some("internal" | "trackpoint"))
-                    {
-                        format!("{}  ·  {kind}", name(&c["device"]))
-                    } else {
-                        format!("{}  ·  {kind}", view::raw(&c["device"]))
-                    };
-                    let value = |v: &serde_json::Value| {
-                        if v.is_number()
-                            && let Some(unit) = c["unit"].as_str().filter(|u| !u.is_empty())
-                        {
-                            format!("{v} {unit}").into()
-                        } else {
-                            view::control_value(ui, c["kind"].as_str().unwrap_or_default(), v)
-                        }
-                    };
-                    format!(
-                        "{target}\n{}    →    {}",
-                        value(&c["previous"]),
-                        value(&c["desired"])
-                    )
-                };
-                if let Some(warning) = crate::i18n::override_notice(c) {
-                    item = format!("{warning}\n\n{item}");
-                }
-                if let Some([start, end]) = c["thresholds"].as_array().map(Vec::as_slice) {
-                    item.push_str(&format!(
-                        "\n{}    {start} – {end}%",
-                        label("battery_charge_threshold")
-                    ));
-                }
-                if let Some(limit) = c["thresholds"].as_u64() {
-                    item.push_str(&format!("\n{}    {limit}%", label("battery_charge_limit")));
-                }
-                if c["command"] == true {
-                    item.push_str(&format!("\n{}", label("command_tip")));
-                    if c["kind"] == "thermal_profile" {
-                        item.push_str(&format!("\n{}", label("thermal_tip")));
-                    }
-                }
-                if c["kind"] == "fan_mode" && c["desired"] == "custom" {
-                    item.push_str(&format!("\n{}", label("fan_custom_tip")));
-                }
-                if c["driver_cached"] == true {
-                    item.push_str(&format!("\n{}", label("cache_tip")));
-                }
-                if let Some(points) = c["pwm_points"].as_array() {
-                    let list = points
-                        .iter()
-                        .map(|p| {
-                            format!(
-                                "{}°  {} → {}",
-                                p["temperature_celsius"], p["previous"], p["desired"]
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("   ·   ");
-                    item.push_str(&format!("\nPWM    {list}"));
-                }
-                if c["software_readback"] == true {
-                    if c["kind"] == "rgb_color" {
-                        item.push_str(&format!(
-                            "\n{}    →    {}",
-                            name(&c["previous_effect"]),
-                            name(&c["desired_effect"])
-                        ));
-                    }
-                    item.push_str(&format!("\n{}", label("aura_confirmation")));
-                } else if let Some(hint) = c["confirmation"].as_str() {
-                    item.push_str(&format!("\n{}", label(hint)));
-                }
-                if c["save_all_bios"] == true {
-                    item.push_str(&format!("\n{}", label("bios_warning")));
-                }
-                if c["kind"] == "trackpoint_scroll" {
-                    item.push_str(&format!("\n{}", label("kwin_persistence")));
-                }
-                item
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n");
     }
     if data.is_null() {
         return label(&response.message).to_string();
@@ -362,8 +220,27 @@ fn details(response: &Response, ui: &Flyout) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::graphics_route;
+    use super::{Action, Request, Response, Snapshot, graphics_route, verify};
     use serde_json::json;
+
+    #[test]
+    fn import_review_preserves_every_submitted_target_and_rejects_stale_metadata() {
+        let toml = "version=1\nname='Travel'\n[performance]\nmode='quiet'\n[battery]\ndevice='BAT1'\nstart=45\ncharge_limit=85";
+        let request = Request::new(Action::ProfileImport { toml: toml.into() });
+        let mut reply = Response::new(0, "Preview");
+        reply.snapshot = Some(Snapshot::default());
+        reply.data = json!({"name":"Travel", "changes":2});
+        let profile = verify(&request, &reply).unwrap().unwrap();
+        let changes = profile.changes().unwrap();
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0].value, "quiet");
+        assert_eq!(changes[1].device.as_deref(), Some("BAT1"));
+        assert_eq!(changes[1].value, json!([45, 85]));
+        reply.data["changes"] = json!(1);
+        assert!(verify(&request, &reply).is_err());
+        reply.data = json!({"name":"Other", "changes":2});
+        assert!(verify(&request, &reply).is_err());
+    }
 
     #[test]
     fn graphics_route_preserves_reboot_and_leaves_extended_plans_intact() {

@@ -1,7 +1,8 @@
 import { ScrollView } from "std-widgets.slint";
 import { LevelPicker } from "editor.slint";
+import { ChangePlan, PlanView } from "plan.slint";
 import { ModeBar } from "flyout.slint";
-import { Theme, Words, Button, Panel, Label, NumberLabel, Caption, Row, Reading, Graph, CurvePoint } from "components.slint";
+import { Theme, Words, Action, Button, Panel, Label, NumberLabel, Caption, Row, Reading, Graph, CurvePoint, ShortcutStar } from "components.slint";
 
 component Legend inherits VerticalLayout {
     in property <string> label;
@@ -26,7 +27,11 @@ component Legend inherits VerticalLayout {
 export component Trends inherits Panel {
     in property <Graph> data;
     in property <int> minutes;
+    in property <int> interval-ms;
+    in property <int> activation;
+    private property <int> focus-target: -1;
     callback range(int);
+    callback reveal();
     height: root.width < 410px ? 232px : 268px;
     VerticalLayout {
         padding: 13px;
@@ -50,12 +55,19 @@ export component Trends inherits Panel {
                 periods := HorizontalLayout {
                     padding: 2px;
                     spacing: 1px;
-                    for t in [1, 5, 15, 60]: Button {
+                    for t[i] in [1, 5, 15, 60]: Button {
+                        private property <int> request: root.activation;
+                        changed request => { if self.selected { self.focus(); } }
+                        changed focused => { if self.focused { root.reveal(); } }
+                        group-index: i;
+                        group-size: 4;
+                        focus-target <=> root.focus-target;
                         segment: true;
                         width: root.width < 410px ? 44px : 54px;
                         height: 26px;
                         label: @tr("{}m", t);
                         selected: root.minutes == t;
+                        accessible-id: "trend-range-" + t;
                         accessible-role: radio-button;
                         accessible-checkable: true;
                         accessible-checked: self.selected;
@@ -143,6 +155,12 @@ export component Trends inherits Panel {
             padding-left: graph.gutter;
             padding-right: 5px;
             Caption { text: @tr("{} min ago", root.minutes); font-size: 11px; }
+            if root.interval-ms >= 5000: Caption {
+                accessible-id: "trend-interval";
+                text: @tr("Every {} s", root.interval-ms / 1000);
+                horizontal-alignment: center;
+                font-size: 11px;
+            }
             Caption { text: @tr("Now"); font-size: 11px; horizontal-alignment: right; }
         }
     }
@@ -167,24 +185,33 @@ component Statistic inherits HorizontalLayout {
 export component Table inherits VerticalLayout {
     in property <[Reading]> readings;
     in property <bool> show-hint;
+    private property <int> focus-target: -1;
     callback select(string);
+    callback reveal(length, length);
     spacing: 4px;
     if root.show-hint: Caption {
         text: @tr("Select a sensor to plot it. Select another with the same unit to compare.");
         wrap: word-wrap;
     }
-    for row in root.readings: sensor := Rectangle {
+    for row[i] in root.readings: sensor := Action {
         private property <string> label: Words.title(row.name);
         private property <color> ink: row.selected == 1 ? Theme.series : row.selected == 2 ? Theme.comparison : Theme.text;
+        group-index: i;
+        group-size: root.readings.length;
+        focus-target <=> root.focus-target;
+        changed focused => { if self.focused { root.reveal(root.y + self.y, self.height); } }
         height: 72px;
         border-radius: 10px;
-        background: row.selected > 0 ? ink.with-alpha(hover.has-hover ? 0.15 : 0.08) : hover.has-hover ? Theme.raised : transparent;
-        border-width: 1px;
-        border-color: focus.has-focus ? self.ink : transparent;
-        accessible-role: button;
-        accessible-label: label + " " + Words.title(row.value);
-        accessible-action-default => { root.select(row.id); }
-        Tooltip { text: @markdown("\{sensor.label} · \{row.detail} · \{Words.title(row.value)}"); }
+        accessible-id: "sensor-" + i;
+        accessible-checkable: true;
+        accessible-checked: row.selected > 0;
+        hint: label + " · " + row.detail + " · " + Words.title(row.value);
+        Tooltip { text: @markdown("\{sensor.hint}"); }
+        clicked => { root.select(row.id); }
+        if row.selected > 0: Rectangle {
+            border-radius: 10px;
+            background: sensor.ink.with-alpha(0.08);
+        }
         VerticalLayout {
             padding-left: 10px;
             padding-right: 10px;
@@ -220,20 +247,6 @@ export component Table inherits VerticalLayout {
                 Statistic { label: @tr("Max"); value: row.high; }
             }
         }
-        hover := TouchArea {
-            mouse-cursor: pointer;
-            clicked => { root.select(row.id); }
-        }
-        focus := FocusScope {
-            width: 0px;
-            key-pressed(e) => {
-                if (e.text == Key.Space || e.text == Key.Return) {
-                    root.select(row.id);
-                    return accept;
-                }
-                return reject;
-            }
-        }
     }
 }
 
@@ -250,6 +263,7 @@ component Actions inherits Rectangle {
     private property <length> min-choice: max(60px, measure.preferred-width + label-margin);
     private property <int> capacity: clamp(floor((self.width - 2px) / min-choice), 1, numeric ? 6 : 3);
     private property <int> count: entry.choices.length;
+    private property <int> focus-target: -1;
     private property <int> columns: max(1, ceil(count / max(1, ceil(count / capacity))));
     private property <int> lines: clamp(ceil(measure.preferred-width / max(1px, root.width - label-margin)), 1, 3);
     private property <length> step-y: 34px + (lines - 1) * 16px;
@@ -272,8 +286,15 @@ component Actions inherits Rectangle {
         width: self.step - 4px;
         height: root.step-y - 2px;
         lines: root.lines;
-        accessible-id: "setting-" + root.entry.name + "-" + i;
+        accessible-id: "setting-" + root.entry.name + "-"
+            + (root.entry.action-device == "" ? "" : root.entry.action-device + "-") + i;
+        group-index: i;
+        group-size: root.count;
+        column-step: root.count > root.columns ? root.columns : 1;
+        focus-target <=> root.focus-target;
         label: action.literal ? action.label : Words.title(action.label);
+        accessible-label: (root.entry.literal-name ? root.entry.name : Words.title(root.entry.name))
+            + (root.entry.action-device == "" ? "" : " · " + Words.title(root.entry.action-device)) + " · " + self.label;
         segment: root.entry.selector != "";
         selected: action.selected;
         accessible-checkable: root.entry.selector != "";
@@ -292,7 +313,8 @@ export component Rows inherits VerticalLayout {
         spacing: 6px;
         if i > 0: Rectangle { height: 1px; background: Theme.border; }
         HorizontalLayout {
-            spacing: 10px;
+            spacing: 6px;
+            cross-axis-alignment: center;
             Label {
                 text: row.literal-name ? row.name : Words.title(row.name);
                 font-weight: 600;
@@ -306,6 +328,11 @@ export component Rows inherits VerticalLayout {
                 wrap: word-wrap;
                 overflow: clip;
                 color: !row.literal-value && row.value == "active" ? Theme.success : Theme.text;
+            }
+            if row.shortcut.key != "": ShortcutStar {
+                item: row.shortcut;
+                title: Words.title(row.name);
+                enabled: !root.busy;
             }
         }
         if row.detail != "" || row.status != "": HorizontalLayout {
@@ -432,6 +459,7 @@ component StepButton inherits Button {
 }
 
 export struct LevelReview {
+    values: [float],
     title: string, previous: string, labels: [string], checked: int, selection: int,
 }
 
@@ -487,12 +515,36 @@ component GraphicsRoute inherits Rectangle {
     }
 }
 
-export component Preview inherits Rectangle {
+export enum Decision { none, discard, update, elevate }
+
+// Keep the action buttons focused while reading a long sheet. Leave one
+// line of overlap so Page Down never splits a line out of both views.
+export component SheetScroll inherits ScrollView {
+    horizontal-scrollbar-policy: always-off;
+    content-width: self.visible-width;
+    public function scroll-key(key: string) -> bool {
+        let limit = max(0px, root.content-height - root.visible-height);
+        if limit == 0px { return false; }
+        let page = max(20px, root.visible-height - 20px);
+        let step = key == Key.PageDown ? page : key == Key.PageUp ? -page
+            : key == Key.DownArrow ? 20px : key == Key.UpArrow ? -20px
+            : key == Key.Home ? -limit : key == Key.End ? limit : 0px;
+        if step == 0px { return false; }
+        root.content-y = clamp(root.content-y - step, -limit, 0px);
+        return true;
+    }
+}
+
+export component Preview inherits FocusScope {
+    in property <Decision> decision;
     in property <LevelReview> levels;
     in property <GraphicsReview> graphics;
+    in property <ChangePlan> plan;
     callback tune(int, bool);
     private property <bool> tuning: levels.labels.length > 1;
-    private property <bool> actionable: confirmable || tuning;
+    in property <bool> inspect;
+    callback processes();
+    private property <bool> actionable: confirmable || tuning || inspect;
     in property <string> details;
     in property <string> curve;
     in property <[CurvePoint]> points;
@@ -509,6 +561,9 @@ export component Preview inherits Rectangle {
     callback accept();
     callback cancel();
     private property <bool> quitting: confirmation == "quit" || confirmation == "wait";
+    private property <bool> discarding: decision == Decision.discard;
+    private property <bool> restarting: decision == Decision.update || decision == Decision.elevate;
+    private property <bool> prefer-cancel: quitting || discarding || restarting;
     private property <int> rail-request;
     private property <bool> rail-active;
     public function cycle-focus(reverse: bool) {
@@ -526,7 +581,25 @@ export component Preview inherits Rectangle {
             accept-button.focus();
         } else { cancel-button.focus(); }
     }
-    changed details => { review.content-y = 0px; }
+    // The same sheet can acquire a different action without closing, e.g.
+    // Retry can become Quit. Never carry an armed button into a new review.
+    function reset-review() {
+        review.content-y = 0px;
+        if root.visible && (accept-button.focused || cancel-button.focused) { root.focus(); }
+    }
+    changed details => { root.reset-review(); }
+    changed plan => { root.reset-review(); }
+    changed confirmation => { root.reset-review(); }
+    changed decision => { root.reset-review(); }
+    changed graphics => { root.reset-review(); }
+    capture-key-pressed(event) => {
+        if (event.text == Key.Return || event.text == Key.Space)
+            && (event.modifiers.control || event.modifiers.alt || event.modifiers.meta || event.modifiers.shift) {
+            return EventResult.accept;
+        }
+        return reject;
+    }
+    public function scroll-key(key: string) -> bool { return review.scroll-key(key); }
     VerticalLayout {
         padding: 18px;
         spacing: 12px;
@@ -540,8 +613,9 @@ export component Preview inherits Rectangle {
                 colorize: Theme.brand;
             }
             Label {
-                text: root.route ? @tr("Switch graphics mode?") : root.tuning ? root.levels.title
-                    : root.quitting ? @tr("Quit Owls?") : root.confirmable ? @tr("Review changes")
+                text: root.inspect ? @tr("Discrete GPU in use") : root.route ? @tr("Switch GPU mode?") : root.tuning ? root.levels.title
+                    : root.restarting ? @tr("Restart Owls?") : root.discarding ? @tr("Discard changes?")
+                    : root.quitting ? @tr("Quit Owls?") : root.plan.profile != "" ? @tr("Apply profile?") : root.confirmable ? @tr("Review changes")
                     : root.curve != "" ? @tr("Fan curve") : @tr("Details");
                 font-weight: 650;
                 font-size: 16px;
@@ -556,10 +630,8 @@ export component Preview inherits Rectangle {
             }
         }
         if !root.route: Rectangle { height: 1px; background: Theme.border; }
-        review := ScrollView {
-            horizontal-scrollbar-policy: always-off;
+        review := SheetScroll {
             preferred-height: body.preferred-height;
-            content-width: self.visible-width;
             content-height: body.preferred-height;
             body := VerticalLayout {
                 width: review.visible-width;
@@ -567,7 +639,9 @@ export component Preview inherits Rectangle {
                 spacing: 10px;
                 if root.route: GraphicsRoute { route: root.graphics; }
                 if root.risky || root.gpu-warning: Label {
+                    accessible-id: "review-warning";
                     text: root.gpu-warning ? Words.title("gpu_warning")
+                        : root.plan.display-change && !root.plan.may-restart ? @tr("The screen may briefly go blank while the refresh rate changes.")
                         : @tr("This can interrupt the display or require a restart. Save your work first.");
                     color: root.route ? Theme.text : Theme.warning;
                     font-weight: root.route ? 450 : 600;
@@ -591,12 +665,15 @@ export component Preview inherits Rectangle {
                     enabled: root.tuning && !root.busy;
                     label: root.levels.title;
                     levels: root.levels.labels;
+                    values: root.levels.values;
                     initial: root.levels.checked;
                     previous: root.levels.previous;
                     selection: root.levels.selection;
                     settle(index, ready) => { root.tune(index, ready); }
                 }
-                if !root.tuning && !root.route: TextInput {
+                if !root.tuning && !root.route && root.plan.entries.length > 0: PlanView { plan: root.plan; }
+                if !root.tuning && !root.route && root.plan.entries.length == 0: TextInput {
+                    accessible-id: "review-details";
                     read-only: true;
                     single-line: false;
                     color: Theme.text;
@@ -604,7 +681,7 @@ export component Preview inherits Rectangle {
                     wrap: word-wrap;
                     text: root.details == root.error ? Words.title(root.error) : root.details;
                 }
-                if root.error != "" && root.error != root.details: Label {
+                if root.error != "" && root.error != root.details && Words.title(root.error) != root.details: Label {
                     text: Words.title(root.error);
                     color: Theme.error;
                     wrap: word-wrap;
@@ -616,23 +693,29 @@ export component Preview inherits Rectangle {
             spacing: root.actionable ? 8px : 0px;
             cancel-button := StepButton {
                 accessible-id: "review-cancel";
-                solid: root.quitting;
-                label: root.quitting ? @tr("Keep running") : root.can-edit ? @tr("Back to editor") : root.actionable ? @tr("Cancel") : @tr("Close");
+                solid: root.prefer-cancel;
+                label: root.discarding ? @tr("Keep editing") : root.quitting ? @tr("Keep running") : root.can-edit ? @tr("Back to editor") : root.actionable && !root.inspect ? @tr("Cancel") : @tr("Close");
                 clicked => { root.cancel(); }
             }
             accept-button := StepButton {
                 accessible-id: "review-confirm";
-                label: root.route ? @tr("Confirm switch")
+                label: root.inspect ? Words.title("gpu_processes") : root.route ? @tr("Confirm switch")
                     : root.tuning ? (root.busy ? @tr("Waiting…") : Words.title("apply"))
+                    : root.discarding ? @tr("Discard")
+                    : root.decision == Decision.update ? @tr("Update and restart")
+                    : root.decision == Decision.elevate ? @tr("Reopen as admin")
                     : root.confirmation == "quit" ? @tr("Quit") : root.confirmation == "wait" ? @tr("Retry")
+                    : root.plan.profile != "" ? @tr("Apply profile")
                     : root.confirmation == "save" ? @tr("Save")
                     : root.confirmation == "delete" ? @tr("Delete") : @tr("Confirm changes");
                 visible: root.actionable;
                 max-width: root.actionable ? root.width : 0px;
-                enabled: root.confirmable && !root.busy;
-                solid: !root.quitting;
+                enabled: (root.inspect || root.confirmable) && !root.busy;
+                solid: !root.prefer-cancel;
                 accent: root.route;
-                clicked => { root.accept(); }
+                clicked => {
+                    if root.inspect { root.processes(); } else { root.accept(); }
+                }
             }
         }
     }

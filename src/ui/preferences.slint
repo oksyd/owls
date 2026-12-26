@@ -1,4 +1,4 @@
-import { Action, Button, Caption, HomeItem, Label, SwatchColors, Theme, Words } from "components.slint";
+import { Action, Button, Caption, HomeItem, Label, QuickControls, SwatchColors, Theme, Words } from "components.slint";
 
 // Keep the miniature in sync with the panel's neutral track and selected mode.
 component Swatch inherits Rectangle {
@@ -116,6 +116,7 @@ export component Preference inherits Button {
 
 component MoveControl inherits Action {
     in property <bool> up;
+    in property <bool> top;
     width: 32px;
     height: 32px;
     opacity: self.enabled ? 1 : 0.3;
@@ -129,53 +130,160 @@ component MoveControl inherits Action {
         stroke-line-cap: round;
         stroke-line-join: round;
         stroke-width: 2px;
-        commands: root.up ? "M4 13L10 7L16 13" : "M4 7L10 13L16 7";
+        commands: root.top ? "M4 4H16M4 14L10 8L16 14" : root.up ? "M4 13L10 7L16 13" : "M4 7L10 13L16 7";
     }
+}
+
+component ShortcutHeading inherits HorizontalLayout {
+    in property <string> title;
+    in property <int> count;
+    height: 32px;
+    cross-axis-alignment: center;
+    spacing: 8px;
+    Label { text: root.title; font-weight: 650; width: self.preferred-width; }
+    Caption { text: root.count; width: self.preferred-width; }
+    Rectangle { height: 1px; horizontal-stretch: 1; background: Theme.border; }
+    @children
 }
 
 export component ShortcutEditor inherits VerticalLayout {
     in property <[HomeItem]> items;
+    in property <bool> locked;
+    in property <bool> windows-plan;
+    in property <int> visible-count;
     in property <bool> modified;
+    in property <bool> undoable;
+    in property <bool> redoable;
     callback edit(string, string);
-    spacing: 8px;
+    callback reveal(length, length);
+    // The model updates rows in place. Follow the control across saved
+    // positions, including moves between the visible and hidden sections.
+    private property <string> focus-key;
+    private property <string> focus-action;
+    private property <int> row-focus: -1;
+    function change(key: string, action: string, next-focus: string) {
+        root.edit(key, action);
+        root.focus-action = next-focus;
+        root.focus-key = next-focus == "" ? "" : key;
+    }
+    spacing: 6px;
     Caption {
-        text: @tr("Arrange the panel and tray menu together. Hidden controls stay in All tools.");
+        text: root.items.length == 0 ? @tr("No quick controls detected.")
+            : @tr("Arrange the panel and tray menu together. Hidden controls stay in All tools.");
         wrap: word-wrap;
     }
-    for item[i] in root.items: VerticalLayout {
-        spacing: 4px;
-        HorizontalLayout {
-            spacing: 4px;
-            cross-axis-alignment: center;
-            toggle := Preference {
-                accessible-id: "shortcut-toggle-" + item.key;
-                hint: Words.title(item.kind) + (item.multiple || item.kind == "fan_curve" || item.kind == "pump_mode" ? " · " + Words.title(item.device) : "");
-                horizontal-stretch: 1;
-                selected: !item.hidden;
-                clicked => { root.edit(item.key, "toggle"); }
-            }
-            MoveControl {
-                accessible-id: "shortcut-up-" + item.key;
-                hint: @tr("Move up") + " · " + toggle.hint;
-                up: true;
-                enabled: i > 0;
-                clicked => { root.edit(item.key, "up"); }
-            }
-            MoveControl {
-                accessible-id: "shortcut-down-" + item.key;
-                hint: @tr("Move down") + " · " + toggle.hint;
-                enabled: i + 1 < root.items.length;
-                clicked => { root.edit(item.key, "down"); }
+    ShortcutHeading {
+        title: @tr("On the panel");
+        count: root.visible-count;
+        Button {
+            accessible-id: "shortcut-undo";
+            label: @tr("Undo");
+            hint: self.label + " · Ctrl+Z";
+            enabled: !root.locked && root.undoable;
+            clicked => { self.focus(); root.edit("", "undo"); }
+        }
+        Button {
+            accessible-id: "shortcut-redo";
+            label: @tr("Redo");
+            hint: self.label + " · Ctrl+Shift+Z";
+            enabled: !root.locked && root.redoable;
+            clicked => { self.focus(); root.edit("", "redo"); }
+        }
+        Button {
+            accessible-id: "shortcut-reset";
+            label: @tr("Reset");
+            enabled: !root.locked && root.modified;
+            hint: @tr("Restore default layout");
+            clicked => { self.focus(); root.edit("", "reset"); }
+        }
+    }
+    for item[i] in root.items: slot := VerticalLayout {
+        private property <string> control-id: item.device == item.device-label ? item.key : item.kind + "/" + item.device-label;
+        private property <int> move-focus: -1;
+        private property <bool> restore: root.focus-key != "" && root.items[i].key == root.focus-key;
+        changed restore => {
+            if self.restore {
+                root.focus-key = "";
+                if root.focus-action == "up" && i > 0 { self.move-focus = 0; }
+                else if root.focus-action == "down" && i + 1 < root.visible-count { self.move-focus = 1; }
+                else { toggle.focus(); }
+                root.reveal(root.y + self.y, self.height);
             }
         }
-        Rectangle { height: 1px; background: Theme.border; }
-    }
-    Button {
-        height: 36px;
-        accessible-id: "shortcut-reset";
-        label: @tr("Restore default layout");
-        enabled: root.modified;
-        clicked => { root.edit("", "reset"); }
+        spacing: 4px;
+        if i == root.visible-count: ShortcutHeading {
+            title: @tr("Hidden");
+            count: root.items.length - root.visible-count;
+            Button {
+                accessible-id: "shortcut-show-all";
+                label: @tr("Show all");
+                enabled: !root.locked;
+                clicked => { self.focus(); root.edit("", "show-all"); }
+            }
+        }
+        FocusScope {
+            height: 34px;
+            forward-focus: toggle;
+            capture-key-pressed(event) => {
+                if root.locked { return reject; }
+                let history = QuickControls.history-key(event);
+                if history != "" {
+                    if !event.repeat { root.change(item.key, history, "toggle"); }
+                    return accept;
+                }
+                if item.hidden || !event.modifiers.control || event.modifiers.shift
+                    || event.modifiers.alt || event.modifiers.meta { return reject; }
+                let up = event.text == Key.UpArrow;
+                if !up && event.text != Key.DownArrow { return reject; }
+                if !event.repeat && (up ? i > 0 : i + 1 < root.visible-count) {
+                    root.change(item.key, up ? "up" : "down", "toggle");
+                }
+                return accept;
+            }
+            HorizontalLayout {
+                spacing: 4px;
+                cross-axis-alignment: center;
+                toggle := Preference {
+                    accessible-id: "shortcut-toggle-" + slot.control-id;
+                    hint: Words.title(item.kind == "performance_profile" && root.windows-plan ? "windows.power_scheme" : item.kind)
+                        + (item.multiple || item.kind == "fan_curve" || item.kind == "pump_mode" ? " · " + Words.title(item.device-label) : "");
+                    horizontal-stretch: 1;
+                    selected: !item.hidden;
+                    enabled: !root.locked;
+                    group-index: i;
+                    group-size: root.items.length;
+                    focus-target <=> root.row-focus;
+                    changed focused => {
+                        if self.focused { root.reveal(root.y + slot.y, slot.height); }
+                    }
+                    clicked => { root.change(item.key, "toggle", self.focused ? "toggle" : ""); }
+                }
+                if !item.hidden: MoveControl {
+                    accessible-id: "shortcut-top-" + slot.control-id;
+                    hint: @tr("Move to top") + " · " + toggle.hint;
+                    top: true;
+                    enabled: !root.locked && i > 0;
+                    clicked => { root.change(item.key, "top", "toggle"); }
+                }
+                if !item.hidden: MoveControl {
+                    accessible-id: "shortcut-up-" + slot.control-id;
+                    hint: @tr("Move up") + " · " + toggle.hint + " · Ctrl+Up";
+                    up: true;
+                    enabled: !root.locked && i > 0;
+                    group-index: 0;
+                    focus-target <=> slot.move-focus;
+                    clicked => { root.change(item.key, "up", self.focused ? "up" : ""); }
+                }
+                if !item.hidden: MoveControl {
+                    accessible-id: "shortcut-down-" + slot.control-id;
+                    hint: @tr("Move down") + " · " + toggle.hint + " · Ctrl+Down";
+                    enabled: !root.locked && i + 1 < root.visible-count;
+                    group-index: 1;
+                    focus-target <=> slot.move-focus;
+                    clicked => { root.change(item.key, "down", self.focused ? "down" : ""); }
+                }
+            }
+        }
     }
 }
 
@@ -201,7 +309,7 @@ export component Settings inherits VerticalLayout {
         Label { text: @tr("Could not load preferences"); color: Theme.error; font-weight: 600; }
         Caption {
             text: root.confirm-reset ? @tr("Back up the original file and reset preferences? Profiles and rules are kept.")
-                : @tr("Default preferences are in use. Repair the file or restore defaults.");
+                : @tr("Repair the file or restore defaults.");
             wrap: word-wrap;
         }
         HorizontalLayout {

@@ -29,6 +29,7 @@ fn system() -> Snapshot {
         ..Default::default()
     };
     s.motherboard.bios = "2613".into();
+    s.device.os = "Example OS".into();
     s.gpu = vec![
         Gpu {
             model: "iGPU".into(),
@@ -80,6 +81,97 @@ fn memory_card_separates_firmware_and_presets_and_user_notes() {
 }
 
 #[test]
+fn board_visibility_is_independent_of_bios_and_memory_notes() {
+    let mut s = system();
+    s.cpu.model = "Example CPU".into();
+    s.motherboard.model = "Private board".into();
+    for memory in [false, true] {
+        let mut options = ShareOptions {
+            memory,
+            die: "A".into(),
+            ..Default::default()
+        };
+        let original = Card::new(&s, &options, false, false);
+        assert!(original.text().contains("Private board"));
+        assert_eq!(original.rows.len(), 5);
+        options.hide_board = true;
+        let card = Card::new(&s, &options, false, false);
+        let text = card.text();
+        assert!(!text.contains("Private board"));
+        assert!(text.contains("Example CPU"));
+        assert!(text.contains("BIOS 2613"));
+        assert!(text.contains("A-die (User note)"));
+        if memory {
+            assert_eq!(card.rows.last().unwrap().value, "Example CPU");
+        } else {
+            assert_eq!(card.rows.len(), 4);
+            assert!(!card.rows.iter().any(|row| row.icon == "board"));
+        }
+        // The complete input to the PNG renderer must be independent of the model.
+        let mut other = s.clone();
+        other.motherboard.model.clear();
+        assert_eq!(card, Card::new(&other, &options, false, false));
+    }
+}
+
+#[test]
+fn essentials_omits_identifying_details_and_notes_from_both_exports() {
+    let mut s = system();
+    s.cpu.model = "My CPU".into();
+    s.gpu[0].id = "first".into();
+    s.motherboard.model = "Private board".into();
+    let mut options = ShareOptions {
+        essentials: true,
+        gpu: "first".into(),
+        vendor: "Samsung".into(),
+        die: "A".into(),
+        ..Default::default()
+    };
+    for presets in [true, false] {
+        if !presets {
+            for module in &mut s.memory.modules {
+                module.profiles.clear();
+            }
+        }
+        for memory in [false, true] {
+            options.memory = memory;
+            let card = Card::new(&s, &options, false, false);
+            let text = card.text();
+            assert!(text.contains("32 GB") && text.contains("5600"));
+            if memory {
+                assert!(!text.contains("My CPU") && !text.contains("iGPU"));
+                assert_eq!(text.contains("CL30-38-38-96"), presets);
+                assert_eq!(text.contains("Firmware max"), !presets);
+            } else {
+                assert!(text.contains("My CPU") && text.contains("iGPU"));
+            }
+            // Compare the complete renderer input with a machine on which
+            // the omitted fields and manual notes were never present.
+            let mut reduced = s.clone();
+            reduced.motherboard = Default::default();
+            reduced.device.os.clear();
+            reduced.storage.clear();
+            if memory {
+                reduced.cpu = Default::default();
+                reduced.gpu.clear();
+            }
+            for module in &mut reduced.memory.modules {
+                module.slot.clear();
+                module.manufacturer.clear();
+                module.dram_manufacturer.clear();
+                module.part_number.clear();
+            }
+            let automatic = ShareOptions {
+                vendor: Default::default(),
+                die: Default::default(),
+                ..options.clone()
+            };
+            assert_eq!(card, Card::new(&reduced, &automatic, false, false));
+        }
+    }
+}
+
+#[test]
 fn annotations_stay_on_the_inventory_captured_for_this_edit() {
     let mut snapshot = system();
     let specs = Specs::capture(&snapshot);
@@ -119,8 +211,9 @@ fn missing_or_mixed_data_never_promotes_a_component_to_a_kit() {
     let mixed = Card::new(&s, &options, false, true);
     assert_eq!(mixed.stats[0].value, "24 GB");
     assert!(!mixed.stats[0].detail.contains('×'));
-    assert_eq!(mixed.rows[0].value, MISSING);
-    assert_eq!(mixed.stats[1].value, MISSING);
+    assert!(mixed.stats[0].detail.contains("8 GB + 16 GB"));
+    assert!(!mixed.text().contains("DRAM ICs"));
+    assert!(!mixed.text().contains("Configured"));
     assert!(mixed.text().contains("Firmware max  6400 MT/s"));
     assert!(!mixed.text().contains("EXPO"));
     s.memory.modules[1].size_bytes = None;
@@ -141,8 +234,32 @@ fn missing_or_mixed_data_never_promotes_a_component_to_a_kit() {
     );
     assert_eq!(single.stats[0].value, "16 GB");
     let blank = Card::new(&Snapshot::default(), &options, false, true);
-    assert!(!blank.text().contains("MT/s"));
-    assert!(!blank.text().contains("DDR5"));
+    assert!(blank.text().is_empty());
+}
+
+#[test]
+fn mixed_layouts_preserve_known_sizes_and_chip_makers_without_guessing() {
+    let mut s = system();
+    s.memory.total_bytes = Some(23 * GIB);
+    s.memory.modules[1].size_bytes = Some(8 * GIB);
+    s.memory.modules[1].dram_manufacturer = "Micron".into();
+    for memory in [true, false] {
+        let options = ShareOptions {
+            memory,
+            ..Default::default()
+        };
+        let card = Card::new(&s, &options, false, false);
+        assert!(card.text().contains("8 GB + 16 GB"));
+        assert!(card.text().contains("Micron + SK hynix"));
+        assert!(!card.text().contains("User note"));
+        assert!(!card.text().contains('—'));
+        let mut partial = s.clone();
+        partial.memory.modules[1].size_bytes = None;
+        partial.memory.modules[1].dram_manufacturer.clear();
+        let card = Card::new(&partial, &options, false, false);
+        assert!(!card.text().contains("16 GB"));
+        assert!(!card.text().contains("SK hynix"));
+    }
 }
 
 #[test]

@@ -138,7 +138,7 @@ fn tray_edge(screen: Rect, work: Rect, pointer: Option<Point>, scale: f64) -> Ed
     Edge::Bottom
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Placement {
     #[cfg(any(target_os = "linux", test))]
     TopRight,
@@ -195,7 +195,17 @@ fn layout(screen: Rect, area: Option<Rect>, placement: Placement, size: Point, s
     Rect::new(x, y, w, h)
 }
 
-fn target(window: &Window, pointer: Option<Point>) -> Option<MonitorHandle> {
+// Only a genuine tray activation samples the cursor. A display change
+// while the panel is open must never adopt the user's current pointer.
+enum Target {
+    Activation(bool),
+    Display(MonitorHandle),
+}
+
+fn target(window: &Window, source: Target, pointer: Option<Point>) -> Option<MonitorHandle> {
+    if let Target::Display(monitor) = source {
+        return Some(monitor);
+    }
     pointer
         .and_then(|p| {
             window
@@ -207,7 +217,7 @@ fn target(window: &Window, pointer: Option<Point>) -> Option<MonitorHandle> {
         .or_else(|| window.available_monitors().next())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Desktop {
     screen: Rect,
     scale: f64,
@@ -216,6 +226,19 @@ struct Desktop {
 }
 
 impl Desktop {
+    fn refreshed(self, next: Self) -> Self {
+        // On the same screen a DPI change preserves the original tray
+        // coordinates. Never transfer a detached screen's click to another.
+        if self.screen == next.screen {
+            Self {
+                placement: self.placement,
+                ..next
+            }
+        } else {
+            next
+        }
+    }
+
     #[cfg(any(windows, test))]
     fn windows_taskbar(screen: Rect, work: Option<Rect>, scale: f64) -> Self {
         // The pointer selects the monitor only. The tray can be in the
@@ -260,39 +283,42 @@ impl Desktop {
 }
 
 #[cfg(windows)]
-fn locate(window: &Window, from_tray: bool) -> Option<Desktop> {
-    use windows::Win32::{
-        Foundation::POINT,
-        Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO},
-        UI::WindowsAndMessaging::GetCursorPos,
-    };
-    use winit::platform::windows::MonitorHandleExtWindows;
+impl Anchor {
+    fn locate(&self, window: &Window, source: Target) -> Option<Desktop> {
+        use windows::Win32::{
+            Foundation::POINT,
+            Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO},
+            UI::WindowsAndMessaging::GetCursorPos,
+        };
+        use winit::platform::windows::MonitorHandleExtWindows;
 
-    let mut point = POINT::default();
-    // SAFETY: point is an initialized, writable POINT.
-    let pointer = (from_tray && unsafe { GetCursorPos(&mut point) }.is_ok())
+        let mut point = POINT::default();
+        // SAFETY: point is an initialized, writable POINT.
+        let pointer = (matches!(source, Target::Activation(true))
+            && unsafe { GetCursorPos(&mut point) }.is_ok())
         .then_some((i64::from(point.x), i64::from(point.y)));
-    let monitor = target(window, pointer)?;
-    let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    let handle = HMONITOR(monitor.hmonitor() as *mut _);
-    // SAFETY: the monitor handle is borrowed from winit. GetMonitorInfoW
-    // validates it, and cbSize matches the initialized output buffer.
-    let work = unsafe { GetMonitorInfoW(handle, &mut info) }
-        .as_bool()
-        .then(|| Rect {
-            left: info.rcWork.left.into(),
-            top: info.rcWork.top.into(),
-            right: info.rcWork.right.into(),
-            bottom: info.rcWork.bottom.into(),
-        });
-    Some(Desktop::windows_taskbar(
-        Rect::monitor(&monitor),
-        work,
-        monitor.scale_factor(),
-    ))
+        let monitor = target(window, source, pointer)?;
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let handle = HMONITOR(monitor.hmonitor() as *mut _);
+        // SAFETY: the monitor handle is borrowed from winit. GetMonitorInfoW
+        // validates it, and cbSize matches the initialized output buffer.
+        let work = unsafe { GetMonitorInfoW(handle, &mut info) }
+            .as_bool()
+            .then(|| Rect {
+                left: info.rcWork.left.into(),
+                top: info.rcWork.top.into(),
+                right: info.rcWork.right.into(),
+                bottom: info.rcWork.bottom.into(),
+            });
+        Some(Desktop::windows_taskbar(
+            Rect::monitor(&monitor),
+            work,
+            monitor.scale_factor(),
+        ))
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -307,119 +333,7 @@ fn gnome_session() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn locate(window: &Window, from_tray: bool) -> Option<Desktop> {
-    x11_desktop(window, from_tray, None)
-}
-
-#[cfg(target_os = "linux")]
-fn x11_desktop(
-    window: &Window,
-    from_tray: bool,
-    before_map: Option<&super::Flyout>,
-) -> Option<Desktop> {
-    use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
-    use x11rb::{
-        connection::Connection,
-        protocol::xproto::{AtomEnum, ConnectionExt},
-    };
-
-    let gnome = gnome_session();
-    if before_map.is_some() && !gnome {
-        return None;
-    }
-    let screen = match window.display_handle().ok()?.as_raw() {
-        RawDisplayHandle::Xlib(x) => x.screen,
-        RawDisplayHandle::Xcb(x) => x.screen,
-        _ => return None, // Wayland compositors own top-level placement.
-    };
-    let mut pointer = None;
-    let mut work = None;
-    let connection = x11rb::connect(None).ok();
-    if let Some((conn, _)) = &connection
-        && let Some(root) = conn.setup().roots.get(screen as usize).map(|s| s.root)
-    {
-        if from_tray
-            && let Ok(cookie) = conn.query_pointer(root)
-            && let Ok(reply) = cookie.reply()
-            && reply.same_screen
-        {
-            pointer = Some((i64::from(reply.root_x), i64::from(reply.root_y)));
-        }
-        let property = |name: &[u8], offset: u32, length: u32| {
-            let atom = conn.intern_atom(true, name).ok()?.reply().ok()?.atom;
-            if atom == x11rb::NONE {
-                return None;
-            }
-            let data = conn
-                .get_property(false, root, atom, AtomEnum::CARDINAL, offset, length)
-                .ok()?
-                .reply()
-                .ok()?;
-            Some(data.value32()?.collect::<Vec<_>>())
-        };
-        let desktop = property(b"_NET_CURRENT_DESKTOP", 0, 1)
-            .and_then(|v| v.first().copied())
-            .unwrap_or(0);
-        if let Some(offset) = desktop.checked_mul(4)
-            && let Some(values) = property(b"_NET_WORKAREA", offset, 4)
-            && let [x, y, width, height] = values.as_slice()
-        {
-            work = Some(Rect::new(
-                i64::from(*x as i32),
-                i64::from(*y as i32),
-                i64::from(*width),
-                i64::from(*height),
-            ));
-        }
-    }
-    // Slint's tray callback omits the activation coordinates. On GNOME the
-    // XWayland pointer can be far from the top bar. Only use it to pick a monitor.
-    let monitor = target(window, pointer)?;
-    let desktop = Desktop {
-        screen: Rect::monitor(&monitor),
-        scale: monitor.scale_factor(),
-        work,
-        placement: if gnome {
-            Placement::TopRight
-        } else {
-            Placement::Tray(pointer)
-        },
-    };
-    if let Some(panel) = before_map
-        && let Some((conn, _)) = connection
-    {
-        position_before_map(&conn, window, desktop.initial_position(panel));
-    }
-    Some(desktop)
-}
-
-#[cfg(target_os = "linux")]
-fn position_before_map(
-    conn: &impl x11rb::connection::Connection,
-    native: &Window,
-    position: Rect,
-) -> Option<()> {
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
-
-    let id = match native.window_handle().ok()?.as_raw() {
-        RawWindowHandle::Xlib(handle) => handle.window as u32,
-        RawWindowHandle::Xcb(handle) => handle.window.get(),
-        _ => return None,
-    };
-    let x = position.left as i32;
-    let y = position.top as i32;
-    // Mutter can center a newly mapped window without USPosition. Preserve
-    // winit's size constraints and synchronize the hint before it maps the window.
-    let mut hints = WmSizeHints::get_normal_hints(conn, id)
-        .ok()?
-        .reply()
-        .ok()??;
-    hints.position = Some((WmSizeHintsSpecification::UserSpecified, x, y));
-    hints.set_normal_hints(conn, id).ok()?.check().ok()?;
-    native.set_outer_position(PhysicalPosition::new(x, y));
-    Some(())
-}
+mod x11;
 
 /// Capture once per activation. A click on a settings row or the expand button
 /// must not become the next tray location.
@@ -427,6 +341,8 @@ fn position_before_map(
 pub(super) struct Anchor {
     from_tray: Cell<bool>,
     desktop: Cell<Option<Desktop>>,
+    #[cfg(target_os = "linux")]
+    x11: std::cell::OnceCell<Option<x11::Display>>,
 }
 
 impl Anchor {
@@ -453,13 +369,43 @@ impl Anchor {
         // If it is not available yet, place() handles the first visible frame.
         panel.window().with_winit_window(|native| {
             #[cfg(windows)]
-            if let Some(desktop) = self.capture(|clicked| locate(native, clicked)) {
+            if let Some(desktop) =
+                self.capture(|clicked| self.locate(native, Target::Activation(clicked)))
+            {
                 let pos = desktop.initial_position(panel);
                 native.set_outer_position(PhysicalPosition::new(pos.left as i32, pos.top as i32));
             }
             #[cfg(target_os = "linux")]
-            self.capture(|clicked| x11_desktop(native, clicked, Some(panel)));
+            self.capture(|clicked| {
+                self.x11_desktop(native, Target::Activation(clicked), Some(panel))
+            });
         });
+    }
+
+    /// A pinned panel can outlive its monitor. Keep the activation monitor
+    /// while it exists, then prefer the screen the OS moved the window to.
+    pub(super) fn refresh(&self, panel: &super::Flyout) -> bool {
+        let Some(old) = self.desktop.get() else {
+            return false;
+        };
+        let next = panel.window().with_winit_window(|native| {
+            let current = native.current_monitor();
+            let monitor = native
+                .available_monitors()
+                .filter(|m| m.size().width > 0 && m.size().height > 0)
+                .min_by_key(|m| (Rect::monitor(m) != old.screen, Some(m) != current.as_ref()))?;
+            self.locate(native, Target::Display(monitor))
+        });
+        let Some(next) = next.flatten() else {
+            return false;
+        };
+        let desktop = old.refreshed(next);
+        if desktop == old {
+            return false;
+        }
+        self.desktop.set(Some(desktop));
+        desktop.constrain(panel);
+        true
     }
 
     /// Return false while the native window is still waiting to be shown.
@@ -476,7 +422,9 @@ impl Anchor {
                 if outer.width == 0 || outer.height == 0 {
                     return false;
                 }
-                let Some(desktop) = self.capture(|clicked| locate(native, clicked)) else {
+                let Some(desktop) =
+                    self.capture(|clicked| self.locate(native, Target::Activation(clicked)))
+                else {
                     return true; // Native Wayland delegates placement to the compositor.
                 };
                 if first {
@@ -509,6 +457,46 @@ mod tests {
     use Placement::{TopRight, Tray};
 
     const PANEL: Point = (360, 392);
+
+    #[test]
+    fn dpi_changes_keep_the_tray_click_and_recompute_the_work_area() {
+        let screen = Rect::new(0, 0, 1920, 1080);
+        let original = Desktop {
+            screen,
+            work: Some(Rect::new(0, 32, 1920, 1048)),
+            scale: 1.,
+            placement: Tray(Some((800, 14))),
+        };
+        let scaled = original.refreshed(Desktop {
+            screen,
+            work: Some(Rect::new(0, 48, 1920, 1032)),
+            scale: 1.5,
+            placement: Tray(None),
+        });
+        assert_eq!(scaled.limits(), (1260., 668.));
+        assert_eq!(scaled.position((540, 588)), Rect::new(530, 63, 540, 588));
+    }
+
+    #[test]
+    fn detached_screens_lose_their_click_and_size_limits() {
+        let old = Desktop {
+            screen: Rect::new(-2560, -180, 2560, 1440),
+            work: None,
+            scale: 1.5,
+            placement: Tray(Some((-400, -172))),
+        };
+        let screen = Rect::new(0, 0, 1280, 720);
+        let current = Desktop::windows_taskbar(screen, Some(Rect::new(0, 0, 1280, 660)), 1.5);
+        let panel = old.refreshed(current);
+        assert_eq!(panel.limits(), (833., 420.));
+        assert_eq!(panel.position((540, 630)), Rect::new(725, 15, 540, 630));
+        let gnome = old.refreshed(Desktop {
+            work: Some(Rect::new(0, 42, 1280, 678)),
+            placement: TopRight,
+            ..current
+        });
+        assert_eq!(gnome.position((540, 588)), Rect::new(725, 57, 540, 588));
+    }
 
     #[test]
     fn windows_keeps_the_notification_corner_across_activations_and_resizes() {

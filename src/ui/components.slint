@@ -49,19 +49,22 @@ export global Theme {
     }
 }
 
-export struct HomeItem { key: string, kind: string, device: string, index: int, hidden: bool, multiple: bool }
+export struct HomeItem { key: string, kind: string, device: string, device-label: string, index: int, hidden: bool, multiple: bool }
 export struct Choice { label: string, token: string, selected: bool, literal: bool }
 export struct GraphicsState {
+    shortcut: HomeItem,
     current: string, policy: string, pending: string, status: string,
     authorize: bool, service-needed: bool,
     condition: string, hint: string, choices: [Choice], thinkpad: bool, offers-discrete: bool,
 }
-export struct Group { title: string, detail: string, actions: [Choice] }
-export struct Section { title: string, items: [string] }
+export struct Group { title: string, detail: string, kind: string, device: string, actions: [Choice] }
+export struct Section { title: string, rows: [[string]] }
 export struct Row {
+    shortcut: HomeItem,
     name: string, detail: string, value: string, status: string,
+    action-device: string, notice: string,
     literal-name: bool, literal-value: bool,
-    choices: [Choice], has-preset: bool, selector: string, reading: string, level: float, direct: bool,
+    choices: [Choice], has-preset: bool, selector: string, reading: string, level: float, values: [float], direct: bool,
 }
 export struct Metric {
     icon: string, title: string, value: string, unit: string, hint: string, percent: float,
@@ -89,9 +92,27 @@ export global Words {
         return Words.title(key);
     }
 
+    // The name on the compact panel is searchable even when the detail
+    // page uses a longer label.
+    public pure function quick-title(kind: string) -> string {
+        if kind == "thermal_profile" { return @tr("ROG performance"); }
+        if kind == "keyboard_backlight" { return @tr("Backlight"); }
+        if kind == "display_brightness" { return @tr("Brightness"); }
+        if kind == "display_privacy_guard" { return @tr("Privacy filter"); }
+        if kind == "display_panel_overdrive" { return @tr("Overdrive"); }
+        if kind == "display_auto_brightness" { return @tr("Auto brightness"); }
+        if kind == "trackpoint_press_to_select" { return @tr("Press to select"); }
+        if kind == "trackpoint_scroll" { return @tr("Middle scroll"); }
+        if kind == "rgb_color" { return @tr("Static color"); }
+        if kind == "battery_charge_threshold" { return @tr("Thresholds"); }
+        return Words.title(kind);
+    }
+
     public pure function icon(key: string) -> image {
-        if (key == "all" || key == "overview") { return @image-url("assets/icons/layout-dashboard.svg"); }
-        if (key == "monitoring") { return @image-url("assets/icons/activity.svg"); }
+        if (key == "all" || key == "overview" || key == "shortcuts") { return @image-url("assets/icons/layout-dashboard.svg"); }
+        if (key == "updates") { return @image-url("assets/icons/refresh-cw.svg"); }
+        if (key == "about") { return @image-url("assets/branding/owls-compact.svg"); }
+        if (key == "monitoring" || key == "changes") { return @image-url("assets/icons/activity.svg"); }
         if (key == "board") { return @image-url("assets/icons/circuit-board.svg"); }
         if (key == "performance") { return @image-url("assets/icons/gauge.svg"); }
         if (key == "gpu") { return @image-url("assets/icons/gpu.svg"); }
@@ -111,9 +132,19 @@ export global Words {
         return @image-url("assets/icons/stethoscope.svg");
     }
 
+    public pure function gpu-in-use(key: string) -> bool {
+        return key == "A process is using the discrete GPU. Close GPU applications and try again"
+            || key == "The discrete GPU is in use. Check GPU processes and close the applications first";
+    }
     public pure function title(key: string) -> string {
+        if (key == "charge_restore") { return @tr("Restore at full charge or by"); }
+        if (key == "charge_due") { return @tr("Restore pending"); }
+        if (key == "charge_original") { return @tr("Previous setting"); }
+        if (key == "charge_stopped" || key == "Automatic charge recovery stopped") {
+            return @tr("Automatic restore stopped. Check the battery before restoring manually.");
+        }
         if (key == "start_service") { return @tr("Start Owls service"); }
-        if (key == "gpu_retry") { return @tr("Detect hardware again"); }
+        if (key == "detect_hardware") { return @tr("Detect hardware again"); }
         if (key == "gpu_not_verified") { return @tr("The active graphics mode could not be verified."); }
         if (key == "gpu_no_modes") { return @tr("No other graphics mode is available."); }
         if (key == "gpu_connect_ac") { return @tr("Connect AC power"); }
@@ -130,8 +161,13 @@ export global Words {
         if (key == "all") { return @tr("All tools"); }
         if (key == "shortcuts") { return @tr("Quick controls"); }
         if (key == "updates") { return @tr("App updates"); }
+        if (key == "http_proxy") { return @tr("HTTP proxy"); }
+        if (key == "language") { return @tr("Language"); }
+        if (key == "appearance") { return @tr("Appearance"); }
         if (key == "overview") { return @tr("Overview"); }
         if (key == "monitoring") { return @tr("Monitoring"); }
+        if (key == "changes") { return @tr("Recent changes"); }
+        if (key == "last_change") { return @tr("Last change"); }
         if (key == "board" || key == "Mainboard") { return @tr("Motherboard"); }
         if (key == "performance") { return @tr("Performance"); }
         if (key == "gpu") { return @tr("Graphics"); }
@@ -171,6 +207,8 @@ export global Words {
         if (key == "restore_failed") { return @tr("Restore failed"); }
         if (key == "skipped") { return @tr("Skipped"); }
         if (key == "unchanged") { return @tr("Unchanged"); }
+        if (key == "level_preview_expired") { return @tr("The level check timed out. Adjust the level again."); }
+        if (key == "level_changed") { return @tr("The control changed. Adjust it again."); }
         if (key == "unknown") { return @tr("Unknown"); }
         if (key == "active") { return @tr("Active"); }
         if (key == "idle") { return @tr("Idle"); }
@@ -193,6 +231,12 @@ export global Words {
         if (key == "save_profile") { return @tr("Save profile"); }
         if (key == "update_profile") { return @tr("Update profile"); }
         if (key == "omit_control") { return @tr("Leave unchanged"); }
+        if (key == "threshold_unchanged") { return @tr("Change a threshold to preview it."); }
+        if (key == "threshold_step") { return @tr("Use − or + to choose a supported percentage."); }
+        if (key == "profile_copy_suffix") { return @tr("copy"); }
+        if (key == "Rule is unchanged") { return @tr("Rule is unchanged."); }
+        if (key == "Profile name already exists" || key == "Rule name already exists") { return @tr("Choose a different name. This one is already in use."); }
+        if (key == "Profile is unchanged") { return @tr("Profile is unchanged."); }
         if (key == "profile_stale") { return @tr("Profiles changed. Reopen this profile before saving."); }
         if (key == "pause_profile_rules") { return @tr("Automation will pause. Review affected rules before resuming."); }
         if (key == "clipboard_unavailable") { return @tr("Clipboard unavailable."); }
@@ -223,14 +267,13 @@ export global Words {
         if (key == "Cannot verify the pending GPU change. Check the service state directory and boot identity") { return @tr("Cannot verify the pending GPU change. Check the service state directory and boot identity."); }
         if (key == "gpu_target") { return @tr("Target mode"); }
         if (key == "gpu_preview_failed") { return @tr("The preview could not verify this GPU request. Detect hardware and try again."); }
-        if (key == "gpu_request") { return @tr("Requested mode"); }
         if (key == "gpu_auto") { return @tr("Optimized uses Standard on AC power and Eco on battery. Select a manual mode to stop automatic switching."); }
         if (key == "gpu_restart" || key == "Restart to verify the requested graphics mode") { return @tr("Keep AC power connected and restart to apply the new display route."); }
         if (key == "gpu_via_standard" || key == "Switch to Hybrid before changing graphics mode") { return @tr("Switch to Standard before moving between Ultimate and Eco."); }
         if (key == "gpu_ac" || key == "Connect AC power before switching the GPU MUX" || key == "Connect external power before changing the MUX") { return @tr("Switching to or from Ultimate requires AC power and a restart."); }
         if (key == "gpu_power" || key == "Cannot verify the current power source" || key == "Cannot verify the power source") { return @tr("Cannot verify the current power source"); }
         if (key == "gpu_warning") { return @tr("Save your work and close GPU applications. The screen may go blank. If Windows uses BitLocker, keep your recovery key available."); }
-        if (key == "A process is using the discrete GPU. Close GPU applications and try again" || key == "The discrete GPU is in use. Check GPU processes and close the applications first") { return @tr("Close apps using the discrete GPU and try again. Run owls gpu processes to check for active apps."); }
+        if (gpu-in-use(key)) { return @tr("Close apps using the discrete GPU and try again."); }
         if (key == "An external display is attached or the active internal panel is unverified" || key == "Cannot verify one internal display. Disconnect external displays and check the active console") { return @tr("Disconnect external displays and check that the laptop screen is active."); }
         if (key == "Wait for the discrete GPU to enter runtime suspend") { return @tr("Wait for the discrete GPU to enter runtime suspend."); }
         if (key == "Check for a pending firmware restart or an external GPU.") { return @tr("Check for a pending firmware restart or an external GPU."); }
@@ -254,7 +297,12 @@ export global Words {
         if (key == "wave") { return @tr("Wave"); }
         if (key == "rainbow") { return @tr("Rainbow"); }
         if (key == "off") { return @tr("Off"); }
+        if (key == "requested") { return @tr("Requested"); }
+        if (key == "backlight_low") { return @tr("Low"); }
+        if (key == "backlight_mid") { return @tr("Mid"); }
+        if (key == "backlight_high") { return @tr("High"); }
         if (key == "keyboard_backlight") { return @tr("Keyboard backlight"); }
+        if (key == "keyboard_light") { return @tr("Keyboard light"); }
         if (key == "keyboard") { return @tr("Keyboard"); }
         if (key == "rgb_effect") { return @tr("Lighting effect"); }
         if (key == "rgb_color") { return @tr("Light color"); }
@@ -275,6 +323,11 @@ export global Words {
         if (key == "hold_for") { return @tr("Hold for"); }
         if (key == "cooldown") { return @tr("Cooldown"); }
         if (key == "manual_override") { return @tr("Manual override"); }
+        if (key == "rule_attention") { return @tr("Check rules"); }
+        if (key == "rule_wait_trigger") { return @tr("Check the device. This rule can run again when the trigger clears and returns."); }
+        if (key == "rules_may_run") { return @tr("Matching rules can apply their profiles immediately."); }
+        if (key == "override_ends") { return @tr("Resuming ends your manual override."); }
+        if (key == "rule_recheck") { return @tr("The last attempt failed. This rule may run again."); }
         if (key == "rule_last_off") { return @tr("This leaves no enabled rules. Automation will turn off."); }
         if (key == "rule_master_off") { return @tr("Automation stays off until you enable it."); }
         if (key == "rule_armed") { return @tr("This rule can run as soon as you save it."); }
@@ -291,7 +344,10 @@ export global Words {
         if (key == "delete_last_rule") { return @tr("Deleting the last rule turns off automation."); }
         if (key == "rule_hint") { return @tr("Choose when to apply a profile. Enable automation after adding a rule."); }
         if (key == "no_automatic_profiles") { return @tr("No profiles can run unattended on this device."); }
-        if (key == "invalid_seconds") { return @tr("Enter seconds with up to three decimal places."); }
+        if (key == "invalid_duration" || key == "invalid_cooldown") {
+            return (key == "invalid_duration" ? @tr("Hold for (s)") : @tr("Cooldown (s)"))
+                + " · " + @tr("Enter seconds with up to three decimal places.");
+        }
         if (key == "threshold_order") { return @tr("Start must be below stop. Use values from 0 to 100%."); }
         if (key == "select_level") { return @tr("Choose a supported value."); }
         if (key == "select_trigger") { return @tr("Choose a trigger."); }
@@ -333,6 +389,8 @@ export global Words {
         if (key == "gpu_temperature_target") { return @tr("GPU temperature target"); }
         if (key == "gpu_power_limit") { return @tr("GPU power limit"); }
         if (key == "thermal_profile") { return @tr("ROG performance mode"); }
+        if (key == "turbo_ac") { return @tr("Turbo requires AC power"); }
+        if (key == "keyboard_static") { return @tr("Choosing a color switches the keyboard to the Static effect."); }
         if (key == "compatibility") { return @tr("Compatibility mode"); }
         if (key == "No ROG performance interface detected. Close other control apps and rescan.") { return @tr("No ROG performance interface detected. Close other control apps and rescan."); }
         if (key == "Cannot identify a single keyboard brightness interface. Check HID devices and rescan.") { return @tr("Cannot identify a single keyboard brightness interface. Check HID devices and rescan."); }
@@ -502,6 +560,8 @@ export global Words {
     }
 }
 
+export struct Target { kind: string, device: string }
+
 export component Label inherits Text {
     font-size: 13px;
     color: Theme.text;
@@ -519,17 +579,41 @@ export component NumberLabel inherits Label {
     font-family: Theme.numerals;
 }
 
-// The control moves over indices, which may represent irregular firmware
-// steps. Only the owner can turn an index into a request for a preview.
+export global LevelScale {
+    pure callback exact([string], string) -> int;
+    pure callback nearest([float], float) -> int;
+}
+
+// Measure the rail in hardware units. Only the index of an advertised
+// setting reaches the owner. RGB channels use a contiguous 0-based range.
 export component LevelRail inherits Rectangle {
-    in property <int> count;
+    in property <[float]> values;
+    in property <int> count: values.length;
     in property <float> position;
     in property <bool> enabled: count > 1;
     in property <brush> track: Theme.active-edge;
     in property <brush> fill: Theme.control;
     private property <int> last: max(0, count - 1);
+    private property <float> low: value-at(0);
+    private property <float> high: value-at(last);
+    private property <float> span: high - low;
+    pure function value-at(index: int) -> float {
+        return root.values.length == 0 ? index : root.values[index];
+    }
+    pure function nearest(value: float) -> int {
+        return root.values.length == 0 ? round(value) : LevelScale.nearest(root.values, value);
+    }
     callback adjust(int);
-    out property <bool> dragging: pointer.pressed;
+    // The button can stay down after Escape or a lost grab. Only a fresh
+    // press can start another drag or authorize its release.
+    out property <bool> dragging;
+    public function cancel-drag() {
+        if root.dragging {
+            root.dragging = false;
+            root.abandon();
+        }
+    }
+    changed enabled => { if !root.enabled { root.cancel-drag(); } }
     out property <bool> has-key-focus: keys.has-focus;
     callback accept-level();
     callback released();
@@ -542,14 +626,14 @@ export component LevelRail inherits Rectangle {
     accessible-role: slider;
     accessible-enabled: enabled;
     accessible-orientation: horizontal;
-    accessible-value: clamp(position, 0, last);
-    accessible-value-minimum: 0;
-    accessible-value-maximum: last;
-    accessible-value-step: 1;
-    accessible-action-increment => { root.pick(floor(root.position) + 1); }
-    accessible-action-decrement => { root.pick(ceil(root.position) - 1); }
-    accessible-action-set-value(v) => { if v.is-float() { root.pick(round(v.to-float())); } }
-    accessible-action-default => { if root.enabled { root.accept-level(); } }
+    accessible-value: clamp(position, low, high);
+    accessible-value-minimum: low;
+    accessible-value-maximum: high;
+    accessible-value-step: count > 1 ? value-at(1) - low : 1;
+    accessible-action-increment => { root.move-by(1, false); }
+    accessible-action-decrement => { root.move-by(-1, false); }
+    accessible-action-set-value(v) => { if v.is-float() { root.pick(root.nearest(v.to-float())); } }
+    accessible-action-default => { if root.enabled && !pointer.pressed { root.accept-level(); } }
     forward-focus: keys;
     function pick(index: int) {
         if root.enabled {
@@ -558,16 +642,43 @@ export component LevelRail inherits Rectangle {
         }
     }
     function move-thumb() {
-        root.pick(round((pointer.mouse-x - rail.x) / max(1px, rail.width) * root.last));
+        let fraction = clamp((pointer.mouse-x - rail.x) / max(1px, rail.width), 0, 1);
+        root.pick(root.nearest(root.low + fraction * root.span));
+    }
+    public pure function adjacent(direction: int) -> int {
+        // A device may report a value between steps or outside its writable
+        // range. Never move the thumb opposite to the requested direction.
+        if root.count == 0 { return -1; }
+        if root.position < 0 { return direction > 0 ? 0 : -1; }
+        let closest = root.nearest(root.position);
+        let next = (root.value-at(closest) - root.position) * direction > 0 ? closest : closest + direction;
+        return next < 0 || next > root.last ? -1 : next;
+    }
+    function move-by(direction: int, page: bool) {
+        let next = root.adjacent(direction);
+        if next < 0 { return; }
+        if !page { root.pick(next); return; }
+        let target = root.nearest(root.position + direction * root.span / 10);
+        root.pick(direction > 0 ? max(next, target) : min(next, target));
     }
     keys := FocusScope {
         enabled: root.enabled;
-        changed has-focus => { if !self.has-focus { root.leave(); } }
+        changed has-focus => {
+            if !self.has-focus {
+                root.cancel-drag();
+                root.leave();
+            }
+        }
         key-pressed(e) => {
-            if e.text == Key.RightArrow || e.text == Key.UpArrow { root.pick(floor(root.position) + 1); }
-            else if e.text == Key.LeftArrow || e.text == Key.DownArrow { root.pick(ceil(root.position) - 1); }
-            else if e.text == Key.PageUp { root.pick(floor(root.position) + ceil(root.count / 10)); }
-            else if e.text == Key.PageDown { root.pick(ceil(root.position) - ceil(root.count / 10)); }
+            if root.dragging || pointer.pressed {
+                if e.text == Key.Escape { root.cancel-drag(); }
+                return e.text == Key.Tab || e.text == Key.Backtab ? reject : accept;
+            }
+            if e.modifiers.alt || e.modifiers.control || e.modifiers.meta { return reject; }
+            if e.text == Key.RightArrow || e.text == Key.UpArrow { root.move-by(1, false); }
+            else if e.text == Key.LeftArrow || e.text == Key.DownArrow { root.move-by(-1, false); }
+            else if e.text == Key.PageUp { root.move-by(1, true); }
+            else if e.text == Key.PageDown { root.move-by(-1, true); }
             else if e.text == Key.Home { root.pick(0); }
             else if e.text == Key.End { root.pick(root.last); }
             else if e.text == Key.Escape && root.cancelable { root.abandon(); }
@@ -581,12 +692,18 @@ export component LevelRail inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: MouseCursor.pointer;
         pointer-event(e) => {
-            if e.kind == PointerEventKind.cancel { root.abandon(); }
+            if e.kind == PointerEventKind.cancel { root.cancel-drag(); return; }
             if e.button != PointerEventButton.left { return; }
-            if e.kind == PointerEventKind.down { root.move-thumb(); }
-            if e.kind == PointerEventKind.up { root.released(); }
+            if e.kind == PointerEventKind.down {
+                root.dragging = true;
+                root.move-thumb();
+            }
+            if e.kind == PointerEventKind.up && root.dragging {
+                root.dragging = false;
+                root.released();
+            }
         }
-        moved => { if self.pressed { root.move-thumb(); } }
+        moved => { if root.dragging && self.pressed { root.move-thumb(); } }
     }
     rail := Rectangle {
         width: max(1px, parent.width - 20px);
@@ -595,7 +712,7 @@ export component LevelRail inherits Rectangle {
         background: root.track;
         active := Rectangle {
             x: 0px;
-            width: rail.width * clamp(root.position, 0, root.last) / max(1, root.last);
+            width: rail.width * clamp((root.position - root.low) / max(1, root.span), 0, 1);
             border-radius: rail.border-radius;
             background: root.fill;
         }
@@ -619,6 +736,18 @@ export component Panel inherits Rectangle {
 
 export component Action inherits Rectangle {
     out property <bool> focused: focus.has-focus;
+    // A group shares only a transient focus request. Its selected value
+    // always comes from the provider, never from moving the focus ring.
+    in property <int> group-index: -1;
+    in property <int> group-size;
+    in property <int> column-step: 1;
+    in-out property <int> focus-target: -1;
+    changed focus-target => {
+        if root.group-index >= 0 && root.focus-target == root.group-index {
+            root.focus-target = -1;
+            if root.enabled { focus.focus(); }
+        }
+    }
     in property <string> hint;
     in property <bool> selected;
     in property <bool> enabled: true;
@@ -633,7 +762,7 @@ export component Action inherits Rectangle {
     accessible-enabled: enabled;
     accessible-action-default => { if (root.enabled) { root.clicked(); } }
     border-radius: 10px;
-    border-width: 1px;
+    border-width: focused && !solid ? 2px : 1px;
     border-color: focused ? Theme.focus : solid ? transparent : selected && prominent ? Theme.brand.mix(Theme.active-edge, 0.50)
         : selected ? Theme.active-edge
         : framed && !solid ? Theme.border : transparent;
@@ -644,7 +773,8 @@ export component Action inherits Rectangle {
         : selected ? Theme.active
         : framed ? Theme.subtle.mix(Theme.raised, feedback)
         : Theme.subtle.with-alpha(feedback);
-    animate background { duration: 105ms; easing: ease-out; }
+    // Keep text contrast when a button gains or loses primary emphasis.
+    animate feedback { duration: 105ms; easing: ease-out; }
     forward-focus: focus;
     @children
     // The inset line marks a committed value independently of keyboard focus.
@@ -665,7 +795,10 @@ export component Action inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        clicked => {
+            if root.group-index >= 0 { focus.focus(); }
+            root.clicked();
+        }
     }
     focus := FocusScope {
         width: 0px;
@@ -675,8 +808,60 @@ export component Action inherits Rectangle {
                 if !e.repeat { root.clicked(); }
                 return accept;
             }
-            return reject;
+            if root.group-size < 2 || e.modifiers.control || e.modifiers.alt || e.modifiers.meta { return reject; }
+            if e.text == Key.Home { root.focus-target = 0; }
+            else if e.text == Key.End { root.focus-target = root.group-size - 1; }
+            else if e.text == Key.LeftArrow { root.focus-target = max(0, root.group-index - 1); }
+            else if e.text == Key.RightArrow { root.focus-target = min(root.group-size - 1, root.group-index + 1); }
+            else if e.text == Key.UpArrow { root.focus-target = max(0, root.group-index - root.column-step); }
+            else if e.text == Key.DownArrow { root.focus-target = min(root.group-size - 1, root.group-index + root.column-step); }
+            else { return reject; }
+            return accept;
         }
+    }
+}
+
+export global QuickControls {
+    callback arrange(string, string);
+    public pure function history-key(event: KeyEvent) -> string {
+        if !event.modifiers.control || event.modifiers.alt || event.modifiers.meta { return ""; }
+        if event.text == "z" || event.text == "Z" { return event.modifiers.shift ? "redo" : "undo"; }
+        if !event.modifiers.shift && (event.text == "y" || event.text == "Y") { return "redo"; }
+        return "";
+    }
+    public function toggle(item: HomeItem) {
+        if item.key != "" { self.arrange(item.key, item.hidden ? "show" : "hide"); }
+    }
+}
+
+// The star edits only the layout. Keep its hit area separate from the action
+// that opens a control or sends a request to the hardware owner.
+export component ShortcutStar inherits Action {
+    in property <HomeItem> item;
+    in property <string> title;
+    in property <bool> searchable;
+    private property <bool> shown: !item.hidden;
+    width: 29px;
+    height: 27px;
+    border-radius: 7px;
+    accessible-id: "quick-star-" + (item.device == item.device-label ? item.key : item.kind + "/" + item.device-label);
+    accessible-checkable: true;
+    accessible-checked: shown;
+    hint: (shown ? @tr("Remove from quick controls") : @tr("Add to quick controls"))
+        + " · " + title + (item.multiple ? " · " + Words.title(item.device-label) : "")
+        + (searchable ? " · Ctrl+D" : "");
+    Tooltip { text: @markdown("\{root.hint}"); }
+    clicked => { QuickControls.toggle(root.item); }
+    Path {
+        width: 16px;
+        height: 16px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke-width: 1.8px;
+        stroke-line-join: round;
+        stroke: root.shown ? Theme.brand : Theme.subtle;
+        fill: root.shown ? Theme.brand : transparent;
+        commands: "M12 2L15 8.5L22 9.4L16.9 14.3L18.2 21.5L12 18L5.8 21.5L7.1 14.3L2 9.4L9 8.5Z";
     }
 }
 

@@ -54,13 +54,21 @@ impl Control {
             }
         };
         let selected = policy::name(p.active);
+        let choices: Vec<_> = p.schemes.iter().copied().map(policy::name).collect();
+        let choice_labels = choices
+            .iter()
+            .zip(&p.schemes)
+            .filter(|(key, _)| key.starts_with("scheme-"))
+            .filter_map(|(key, &id)| Some((key.clone(), policy::friendly_name(id)?)))
+            .collect();
         let mut caps = vec![Capability {
             id: "windows.power_scheme".into(),
             device: "system".into(),
             kind: "performance_profile".into(),
             source: "PowerGetActiveScheme".into(),
             current: json!(selected),
-            choices: p.schemes.iter().copied().map(policy::name).collect(),
+            choices,
+            choice_labels,
             ..base(allow && p.allowed())
         }];
         if let (Some(ac), Some(index)) = (p.ac, p.boost) {

@@ -139,6 +139,33 @@ pub fn name(id: GUID) -> String {
     }
 }
 
+pub fn friendly_name(id: GUID) -> Option<String> {
+    // The size is in bytes, including the UTF-16 terminator. A missing or
+    // oversized name must never remove a plan from the enumeration.
+    let mut buffer = [0u16; 512];
+    let mut bytes = size_of_val(&buffer) as u32;
+    // SAFETY: the GUID and aligned output buffer live for the entire call.
+    unsafe {
+        PowerReadFriendlyName(
+            None,
+            Some(&id),
+            None,
+            None,
+            Some(buffer.as_mut_ptr().cast()),
+            &mut bytes,
+        )
+    }
+    .ok()
+    .ok()?;
+    if !bytes.is_multiple_of(2) {
+        return None;
+    }
+    let units = buffer.get(..bytes as usize / 2)?;
+    let text = String::from_utf16(units.strip_suffix(&[0])?).ok()?;
+    let text = text.trim();
+    (!text.is_empty() && !text.contains(char::is_control)).then(|| text.to_owned())
+}
+
 pub struct Policy {
     pub active: GUID,
     pub schemes: Vec<GUID>,

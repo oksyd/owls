@@ -339,7 +339,7 @@ pub fn manual_only(op: &Operation) -> bool {
         || (matches!(&op.control, Control::FanMode(mode) if mode == "custom"))
 }
 
-fn integer(cap: &Capability, number: i64) -> Result<(), Failure> {
+pub(crate) fn integer(cap: &Capability, number: i64) -> Result<(), Failure> {
     let (Some(min), Some(max), Some(step)) = (cap.min, cap.max, cap.step) else {
         return Err(Failure::new(12, "Missing hardware limits"));
     };

@@ -558,7 +558,7 @@ impl Provider for Mock {
 
     fn gpu_processes(&mut self) -> Result<Value, Failure> {
         Ok(if self.scenario == "gpu-busy" {
-            json!([{"device": "dgpu", "pid": 1248, "name": "mock-game"}])
+            json!([{"device": "dgpu", "pid": 1248, "name": "mock-game", "integrated": false}])
         } else {
             json!([])
         })

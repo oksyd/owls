@@ -1,8 +1,8 @@
 //! A gesture on the home panel consents to a single, reversible level change.
 //! Both directions still go through the owner's preview and revision check.
 use super::{
-    Action, App, Flyout, LevelChange, Request, Response, Snapshot, review, state::Transition,
-    tuning, view,
+    Action, Activity, App, Flight, Flyout, LevelChange, Request, Response, Snapshot, review,
+    state::Transition, tuning, view,
 };
 use crate::core::{Capability, Change, Outcome, guidance, safety};
 use slint::{ComponentHandle, Timer, TimerMode};
@@ -13,6 +13,7 @@ use std::{
 };
 
 const STALE: &str = "Settings changed after preview. Review the current values.";
+const EXPIRED: &str = "level_preview_expired";
 const PREVIEW_TIMEOUT: Duration = Duration::from_secs(4);
 const UNDO_TIMEOUT: Duration = Duration::from_secs(6);
 
@@ -32,6 +33,31 @@ struct Level {
     revision: u64,
     stage: Stage,
     since: Instant,
+}
+
+fn same_control(before: &Capability, after: &Capability) -> bool {
+    let mut current = after.clone();
+    current.updated_at = before.updated_at;
+    current == *before
+}
+
+// A keyboard draft or held pointer predates the Set request. Two controllers
+// can publish identical percentages and labels for the same display slot.
+fn same_draft_target(draft: &LevelChange, old: &Snapshot, new: &Snapshot) -> bool {
+    fn target<'a>(draft: &LevelChange, state: &'a Snapshot) -> Option<&'a Capability> {
+        let mut caps = state
+            .capabilities
+            .iter()
+            .filter(|cap| cap.kind == draft.kind.as_str() && cap.device == draft.device.as_str());
+        let cap = caps.next()?;
+        caps.next().is_none().then_some(cap)
+    }
+    let (Some(before), Some(after)) = (target(draft, old), target(draft, new)) else {
+        return false;
+    };
+    old.ac_connected == new.ac_connected
+        && same_control(before, after)
+        && view::session_control(old, before) == view::session_control(new, after)
 }
 
 impl Level {
@@ -59,13 +85,23 @@ impl Level {
         matches!(&request.action, Action::Set { change } if *change == self.change)
     }
 
+    fn previewing(&self) -> bool {
+        matches!(self.stage, Stage::Preview | Stage::UndoPreview)
+    }
+
+    fn queued_preview(&self, request: &Request) -> bool {
+        self.previewing() && request.dry_run && !request.confirmed && self.targets(request)
+    }
+
+    fn expired(&self) -> bool {
+        self.previewing() && self.since.elapsed() >= PREVIEW_TIMEOUT
+    }
+
     fn matches(&self, state: &Snapshot) -> bool {
         let Ok((cap, _)) = safety::validate(state, &self.change) else {
             return false;
         };
-        let mut current = cap.clone();
-        current.updated_at = self.before.updated_at;
-        current == self.before
+        same_control(&self.before, cap)
             && self.ac == state.ac_connected
             && self.session == view::session_control(state, cap)
             && guidance::can_control(state, cap)
@@ -80,13 +116,27 @@ impl Level {
             && (self.stage != Stage::UndoPreview || self.revision == state.revision)
     }
 
+    fn accepts_poll(&self, state: &Snapshot) -> bool {
+        // The desktop's own revision is checked on the actual undo
+        // preview. A merged poll carries the service's revision instead.
+        match self.stage {
+            Stage::Offered => self.can_undo(state),
+            Stage::Preview | Stage::UndoPreview => !self.expired() && self.matches(state),
+            Stage::Writing => self.matches(state),
+        }
+    }
+
+    fn can_undo(&self, state: &Snapshot) -> bool {
+        self.stage == Stage::Offered && self.since.elapsed() < UNDO_TIMEOUT && self.matches(state)
+    }
+
     fn approve(&mut self, request: &Request, reply: &Response) -> Option<Request> {
         let state = reply.snapshot.as_ref()?;
         let row = tuning::plain_row(reply)?;
         if !request.dry_run
             || request.confirmed
             || !self.targets(request)
-            || !matches!(self.stage, Stage::Preview | Stage::UndoPreview)
+            || !self.previewing()
             || !reply.success
             || reply.outcome() != Outcome::Verified
             || review::verify(request, reply).is_err()
@@ -145,25 +195,11 @@ impl Quick {
     }
 
     pub(super) fn cancel_pending(&self, ui: &Flyout) {
-        // Only a verified receipt may survive a brief dismissal. Its original
-        // timer keeps running, and undo still needs a fresh matching preview.
-        if !self
-            .level
-            .borrow()
-            .as_ref()
-            .is_some_and(|l| l.stage == Stage::Offered)
-        {
+        // A confirmed write can finish while hidden. Keep its readback
+        // context and the original deadline of an existing undo offer.
+        if self.level.borrow().as_ref().is_some_and(Level::previewing) {
             self.clear(ui);
         }
-    }
-
-    fn preview(&self, level: Level) -> Request {
-        let mut request = Request::new(Action::Set {
-            change: level.change.clone(),
-        });
-        request.dry_run = true;
-        self.level.replace(Some(level));
-        request
     }
 
     fn offer(&self, ui: &Flyout, undo: Level) {
@@ -172,9 +208,9 @@ impl Quick {
         let kind = &undo.change.kind;
         ui.set_undo_change(LevelChange {
             kind: kind.as_str().into(),
-            previous: view::control_text(kind, &undo.change.value).into(),
-            next: view::control_text(kind, &undo.before.current).into(),
-            direct: false,
+            previous: view::control_label(&undo.before, &undo.change.value).into(),
+            next: view::control_label(&undo.before, &undo.before.current).into(),
+            ..Default::default()
         });
         self.level.replace(Some(undo));
         let ui = ui.as_weak();
@@ -213,7 +249,7 @@ pub(super) fn bind(app: &Rc<App>, ui: &Flyout) {
                 .as_ref()
                 .and_then(|s| Level::new(s, change))
         {
-            a.send(a.quick_levels.preview(level));
+            a.preview_level(level);
         } else {
             a.submit(&token);
         }
@@ -228,24 +264,65 @@ pub(super) fn bind(app: &Rc<App>, ui: &Flyout) {
             return;
         };
         a.quick_levels.clear(&ui);
-        if level.stage != Stage::Offered
-            || level.since.elapsed() >= UNDO_TIMEOUT
-            || !a
-                .snapshot
-                .borrow()
-                .as_ref()
-                .is_some_and(|s| level.matches(s))
+        if !a
+            .snapshot
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| level.can_undo(s))
         {
             ui.set_error(STALE.into());
             return;
         }
         level.stage = Stage::UndoPreview;
         level.since = Instant::now();
-        a.send(a.quick_levels.preview(level));
+        a.preview_level(level);
     });
 }
 
 impl App {
+    fn preview_level(self: &Rc<Self>, level: Level) {
+        let mut request = Request::new(Action::Set {
+            change: level.change.clone(),
+        });
+        request.dry_run = true;
+        self.quick_levels.level.replace(Some(level));
+        // One deadline includes time queued behind a background poll. Reuse
+        // the undo timer, which is idle while a new gesture is in flight.
+        let weak = Rc::downgrade(self);
+        self.quick_levels
+            .timer
+            .start(TimerMode::SingleShot, PREVIEW_TIMEOUT, move || {
+                if let Some(app) = weak.upgrade() {
+                    app.expire_level_preview();
+                }
+            });
+        self.send(request);
+    }
+
+    pub(super) fn expire_level_preview(self: &Rc<Self>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let pending = self
+            .quick_levels
+            .level
+            .borrow()
+            .as_ref()
+            .is_some_and(|level| match self.flight.get() {
+                Flight::Poll => self
+                    .queued
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|r| level.queued_preview(r)),
+                Flight::Reading => level.previewing(),
+                _ => false,
+            });
+        if pending && ui.get_activity() == Activity::Preview && !self.writing() {
+            // Use the same cancellation and epoch as the header's Cancel
+            // button so a late response cannot become an ordinary review.
+            self.answer(false);
+            ui.set_error(EXPIRED.into());
+        }
+    }
+
     pub(super) fn observe_levels(
         &self,
         ui: &Flyout,
@@ -253,34 +330,56 @@ impl App {
         reply: &Response,
         transition: Transition,
     ) {
+        let sample = matches!(request.action, Action::Status | Action::Probe);
+        if sample {
+            let draft = ui.get_level_draft();
+            if !draft.kind.is_empty()
+                && !self
+                    .snapshot
+                    .borrow()
+                    .as_ref()
+                    .zip(reply.snapshot.as_ref())
+                    .is_some_and(|(old, new)| reply.success && same_draft_target(&draft, old, new))
+            {
+                ui.set_level_draft(Default::default());
+                ui.set_error("level_changed".into());
+            }
+        }
         let quick = &self.quick_levels;
         let Some(level) = quick.level.take() else {
             return;
         };
-        if transition == Transition::Stable
-            && reply.success
-            && (home(ui) || level.stage == Stage::Offered)
-        {
-            if matches!(request.action, Action::Status) {
-                if reply.snapshot.as_ref().is_some_and(|s| level.matches(s)) {
-                    quick.level.replace(Some(level));
-                    return;
-                }
-                // The user gesture was queued behind this poll. Do not
-                // forward its preview after another control took over.
-                if self
-                    .queued
-                    .borrow()
+        let stable =
+            transition == Transition::Stable && reply.success && (!level.previewing() || home(ui));
+        if sample {
+            // A delayed timer must not let an already expired preview leave the queue.
+            if stable
+                && reply
+                    .snapshot
                     .as_ref()
-                    .is_some_and(|r| r.dry_run && level.targets(r))
-                {
-                    self.queued.take();
-                    ui.set_error(STALE.into());
-                }
-            } else if request.dry_run
-                && level.targets(request)
-                && matches!(level.stage, Stage::Preview | Stage::UndoPreview)
+                    .is_some_and(|s| level.accepts_poll(s))
             {
+                quick.level.replace(Some(level));
+                return;
+            }
+            if self
+                .queued
+                .borrow()
+                .as_ref()
+                .is_some_and(|r| level.queued_preview(r))
+            {
+                self.queued.take();
+                let why = if !reply.success {
+                    reply.message.as_str()
+                } else if level.expired() {
+                    EXPIRED
+                } else {
+                    STALE
+                };
+                ui.set_error(why.into());
+            }
+        } else if stable {
+            if level.queued_preview(request) {
                 quick.level.replace(Some(level));
                 return;
             } else if let Some(undo) = level.reverse(request, reply) {
@@ -297,8 +396,9 @@ impl App {
         let Some(mut level) = self.quick_levels.level.take() else {
             return false;
         };
+        self.quick_levels.timer.stop();
         if !reply.snapshot.as_ref().is_some_and(|s| level.fresh(s)) {
-            ui.set_error(STALE.into());
+            ui.set_error(if level.expired() { EXPIRED } else { STALE }.into());
             return true;
         }
         if self.queued.borrow().is_some() {
@@ -313,7 +413,7 @@ impl App {
         // The completion handler drains the queue after publishing this
         // observation. No modal state, timer or second approval survives.
         self.queued.replace(Some(write));
-        ui.set_busy(true);
+        ui.set_activity(Activity::Apply);
         true
     }
 }
@@ -349,6 +449,20 @@ mod tests {
             value: json!(40),
         };
         (state, change)
+    }
+
+    #[test]
+    fn queued_adjustments_and_undo_keep_their_original_preview_deadline() {
+        let (state, change) = panel();
+        let mut level = Level::new(&state, change).unwrap();
+        for stage in [Stage::Preview, Stage::UndoPreview] {
+            level.stage = stage;
+            level.since = Instant::now();
+            assert!(level.accepts_poll(&state));
+            level.since -= PREVIEW_TIMEOUT;
+            assert!(!level.accepts_poll(&state));
+            assert!(!level.fresh(&state));
+        }
     }
 
     #[test]
@@ -440,8 +554,14 @@ mod tests {
         reply.data[0]["actual"] = json!(40);
         let mut undo = level.reverse(&write, &reply).unwrap();
         assert_eq!(undo.change.value, 75);
+        assert!(undo.can_undo(&state));
+        let offered = undo.since;
+        undo.since -= UNDO_TIMEOUT;
+        assert!(!undo.can_undo(&state));
+        undo.since = offered;
         assert!(undo.approve(&request, &reply).is_none());
         undo.stage = Stage::UndoPreview;
+        assert!(!undo.can_undo(&state));
         assert!(undo.fresh(&state));
         state.capabilities[0].current = json!(50);
         assert!(!undo.fresh(&state));

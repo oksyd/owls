@@ -88,17 +88,18 @@ impl Profile {
         self.validated_changes().map(|_| ())
     }
 
-    fn validated_changes(&self) -> Result<Vec<Change>, Failure> {
-        if self.version != 1
-            || self.name.is_empty()
-            || self.name.len() > 128
-            || self.name.chars().count() > 64
-            || self.name.trim() != self.name
-            || !self
-                .name
+    pub(crate) fn valid_name(name: &str) -> bool {
+        !name.is_empty()
+            && name.len() <= 128
+            && name.chars().count() <= 64
+            && name.trim() == name
+            && name
                 .chars()
                 .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' '))
-        {
+    }
+
+    fn validated_changes(&self) -> Result<Vec<Change>, Failure> {
+        if self.version != 1 || !Self::valid_name(&self.name) {
             return Err(invalid("Unsupported version or invalid profile name"));
         }
         if self.fans.len() > 32 || (self.cooling.is_some() && !self.fans.is_empty()) {

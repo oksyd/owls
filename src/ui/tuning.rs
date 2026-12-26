@@ -1,20 +1,21 @@
 //! Fine tuning is still a preview. A changed thumb revokes the Apply button
 //! immediately. Only the device's fresh reply can authorize the new value.
 use super::{Action, App, Flyout, LevelReview, Request, Response, Words, model, view};
-use crate::core::{Change, Snapshot, safety};
+use crate::core::{Capability, Change, Snapshot, safety};
 use serde_json::Value;
 use slint::{ComponentHandle, Model, SharedString, TimerMode};
 use std::{rc::Rc, time::Duration};
 
-fn labels(kind: &str, value: i64) -> SharedString {
-    if kind == "display_brightness" {
-        format!("{value}%").into()
+fn label(ui: &Flyout, cap: &Capability, value: i64) -> SharedString {
+    let value = Value::from(value);
+    if let Some(key) = view::backlight_label(cap, &value) {
+        ui.global::<Words>().invoke_title(key.into())
     } else {
-        value.to_string().into()
+        view::control_text(&cap.kind, &value).into()
     }
 }
 
-fn levels(state: &Snapshot, change: &Change) -> Option<Vec<i64>> {
+fn levels(state: &Snapshot, change: &Change) -> Option<(Capability, Vec<i64>)> {
     if !matches!(
         change.kind.as_str(),
         "display_brightness" | "keyboard_backlight"
@@ -26,7 +27,8 @@ fn levels(state: &Snapshot, change: &Change) -> Option<Vec<i64>> {
     if !cap.readable || cap.reboot || safety::manual_only(&op) {
         return None;
     }
-    view::editor_levels(state, cap).filter(|v| v.len() > 1)
+    let values = view::editor_levels(state, cap).filter(|v| v.len() > 1)?;
+    Some((op.capability, values))
 }
 
 /// Both kinds of level adjustment defer to the full review when an
@@ -60,7 +62,7 @@ pub(super) fn preview(ui: &Flyout, confirm: &Request, reply: &Response) -> Optio
         return None;
     }
     let row = plain_row(reply)?;
-    let values = levels(reply.snapshot.as_ref()?, change)?;
+    let (cap, values) = levels(reply.snapshot.as_ref()?, change)?;
     let checked = values.iter().position(|v| change.value == *v)? as i32;
     let title = |key: &str| ui.global::<Words>().invoke_title(key.into());
     let name = title(&change.kind);
@@ -71,8 +73,9 @@ pub(super) fn preview(ui: &Flyout, confirm: &Request, reply: &Response) -> Optio
         } else {
             format!("{name} · {}", title(device)).into()
         },
-        previous: labels(&change.kind, row["previous"].as_i64()?),
-        labels: model(values.into_iter().map(|v| labels(&change.kind, v))),
+        previous: label(ui, &cap, row["previous"].as_i64()?),
+        values: model(values.iter().map(|&v| v as f32)),
+        labels: model(values.into_iter().map(|v| label(ui, &cap, v))),
         checked,
         selection: checked,
     })
@@ -121,28 +124,24 @@ impl App {
             return;
         };
         let state = self.snapshot.borrow();
-        let values = state
-            .as_ref()
-            .and_then(|s| levels(s, change))
-            .unwrap_or_default();
         // Never interpret a slider index against a changed firmware range.
-        if !values
-            .iter()
-            .map(|v| labels(&change.kind, *v))
-            .eq(selected.labels.iter())
-        {
+        let current = state.as_ref().and_then(|s| levels(s, change));
+        let Some((cap, values)) = current.filter(|(cap, values)| {
+            values.iter().map(|&v| v as f32).eq(selected.values.iter())
+                && values
+                    .iter()
+                    .map(|&v| label(&ui, cap, v))
+                    .eq(selected.labels.iter())
+        }) else {
             drop(pending);
             self.invalidate_review();
             ui.set_error("Settings changed after preview. Review the current values.".into());
             return;
-        }
+        };
         let Some(value) = values.get(selected.selection as usize) else {
             return;
         };
-        if ui.get_busy()
-            || selected.selection == selected.checked
-            || labels(&change.kind, *value) == selected.previous
-        {
+        if ui.get_busy() || selected.selection == selected.checked || cap.current == *value {
             return;
         }
         let mut request = Request::new(Action::Set {

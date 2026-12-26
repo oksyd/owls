@@ -3097,8 +3097,10 @@ name = "owls"
 version = "0.1.7"
 dependencies = [
  "arboard",
+ "chrono",
  "dirs",
  "embed-resource",
+ "futures-lite",
  "graviola",
  "osarg",
  "reqx",

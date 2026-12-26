@@ -356,6 +356,7 @@ omits 'mock-game'
 request 6 gpu eco --yes
 request 0 gpu processes
 contains '"name":"mock-game"'
+contains '"integrated":false'
 request 0 gpu status
 omits 'mock-game'
 stop

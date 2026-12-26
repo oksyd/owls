@@ -1,5 +1,5 @@
 import { LineEdit } from "std-widgets.slint";
-import { Theme, Words, Label, Caption, Button, Panel, Choice, Row, LevelRail } from "components.slint";
+import { Theme, Words, Label, Caption, Button, Panel, Choice, Row, LevelRail, ShortcutStar } from "components.slint";
 
 export global RgbCodec {
     // Transparent means missing or incomplete. Actual RGB colors are opaque.
@@ -85,7 +85,7 @@ export component ColorEditor inherits VerticalLayout {
 
 // Selection comes from the provider. A stored Static color may be visible
 // even when the device is currently using another effect.
-export component ColorChoice inherits Button {
+component ColorChoice inherits Button {
     in property <Choice> item;
     private property <bool> custom: item.label == "custom";
     private property <color> paint: RgbCodec.decode(item.label);
@@ -128,6 +128,28 @@ export component ColorChoice inherits Button {
     }
 }
 
+export component ColorPalette inherits HorizontalLayout {
+    in property <[Choice]> choices;
+    in property <string> device;
+    in property <string> title;
+    in property <bool> quick;
+    in property <bool> busy;
+    callback submit(string);
+    private property <int> focus-target: -1;
+    cross-axis-alignment: center;
+    for choice[i] in root.choices: ColorChoice {
+        accessible-id: (root.quick ? "quick-" : "setting-") + "rgb_color-"
+            + (root.device == "" ? "" : root.device + "-") + i;
+        accessible-label: root.title + (root.device == "" ? "" : " · " + Words.title(root.device)) + " · " + self.hint;
+        group-index: i;
+        group-size: root.choices.length;
+        focus-target <=> root.focus-target;
+        item: choice;
+        enabled: !root.busy && choice.token != "";
+        clicked => { if !choice.selected { root.submit(choice.token); } }
+    }
+}
+
 export component LightingPanel inherits Panel {
     in property <Row> data;
     in property <bool> busy;
@@ -157,6 +179,11 @@ export component LightingPanel inherits Panel {
                 horizontal-alignment: right;
                 wrap: word-wrap;
             }
+            if root.data.shortcut.key != "": ShortcutStar {
+                item: root.data.shortcut;
+                title: Words.title(root.data.name);
+                enabled: !root.busy;
+            }
         }
         if root.data.value != "": HorizontalLayout {
             spacing: 14px;
@@ -184,14 +211,13 @@ export component LightingPanel inherits Panel {
                 }
             }
         }
-        if root.data.choices.length > 0: HorizontalLayout {
+        if root.data.choices.length > 0: ColorPalette {
             alignment: space-between;
-            cross-axis-alignment: center;
-            for action in root.data.choices: ColorChoice {
-                item: action;
-                enabled: !root.busy && action.token != "" && !action.selected;
-                clicked => { root.submit(action.token); }
-            }
+            choices: root.data.choices;
+            title: Words.title(root.data.name);
+            device: root.data.action-device;
+            busy: root.busy;
+            submit(token) => { root.submit(token); }
         }
         if root.data.detail != "": Caption {
             text: Words.title(root.data.detail);

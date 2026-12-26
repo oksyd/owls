@@ -1,5 +1,5 @@
 //! Exercise shortcuts and page navigation on the same software window.
-use super::{App, EditFields, Flyout, fixture, view};
+use super::{Activity, App, EditFields, Flight, Flyout, ResultView, fixture, view};
 use crate::core::{Action, Capability, Request, Response, Snapshot, Status, safety};
 use serde_json::json;
 use slint::{ComponentHandle, Model};
@@ -48,16 +48,17 @@ pub(super) fn check(ui: &Flyout, app: &Rc<App>) {
     assert_eq!(original.graphics.current, "hybrid");
     assert_eq!(original.graphics.choices.row_count(), 4);
     assert_eq!(original.usage.row_count(), 0);
-    assert_eq!(original.shortcuts.row_count(), 4);
+    assert_eq!(original.shortcuts.row_count(), 5);
     let brightness = original.shortcuts.row_data(1).unwrap();
-    assert_eq!(brightness.level, 74.);
+    assert_eq!(brightness.level, 75.);
     assert_eq!(brightness.choices.row_data(0).unwrap().label, "1%");
     assert_eq!(brightness.choices.row_data(99).unwrap().label, "100%");
     for (i, (page, value, count)) in [
         ("display", "240 Hz", 3),
         ("display", "75%", 100),
         ("battery", "80%", 3),
-        ("light", "2", 4),
+        ("light", "backlight_mid", 4),
+        ("display", "enabled", 2),
     ]
     .into_iter()
     .enumerate()
@@ -81,6 +82,14 @@ pub(super) fn check(ui: &Flyout, app: &Rc<App>) {
     assert!(original.graphics.choices == next.graphics.choices);
     assert!(original.shortcuts == next.shortcuts);
     assert!(brightness.choices == next.shortcuts.row_data(1).unwrap().choices);
+
+    let mut optional_only = laptop.clone();
+    optional_only
+        .capabilities
+        .retain(|c| c.kind == "display_panel_overdrive");
+    view::render_flyout(ui, &optional_only);
+    assert_eq!(ui.get_home_visible().row_count(), 0);
+    assert!(ui.get_data().usage.row_count() > 0);
 
     // Only the active GPU supplies the compact status line.
     laptop.cpu.temperature_celsius = Some(85.);
@@ -260,6 +269,29 @@ fn graphics_recovery(ui: &Flyout, mut state: Snapshot) {
     assert_eq!(empty.hint, "gpu_no_modes");
 }
 
+fn navigation_cycles(panel: &Flyout, app: &Rc<App>) {
+    panel.invoke_navigate("all".into());
+    panel.set_tool_query("settings".into());
+    panel.invoke_navigate("settings".into());
+    let depth = app.trail.borrow().len();
+    for _ in 0..3 {
+        panel.invoke_navigate("updates".into());
+        panel.invoke_navigate("settings".into());
+        assert_eq!(app.trail.borrow().len(), depth);
+        panel.invoke_navigate("all".into());
+        assert!(panel.get_tool_query().is_empty());
+        panel.set_tool_query("settings".into());
+        panel.invoke_navigate("settings".into());
+        assert_eq!(app.trail.borrow().len(), depth);
+    }
+    panel.invoke_back();
+    assert_eq!(panel.get_page(), "all");
+    assert_eq!(panel.get_tool_query(), "settings");
+    panel.invoke_back();
+    assert_eq!(panel.get_page(), "overview");
+    assert!(app.trail.borrow().is_empty());
+}
+
 fn navigation(panel: &Flyout, app: &Rc<App>, ready: &Response) {
     assert!(panel.window().is_visible() && panel.get_online());
     panel.invoke_navigate("overview".into());
@@ -268,10 +300,71 @@ fn navigation(panel: &Flyout, app: &Rc<App>, ready: &Response) {
     assert_eq!(height, 498.);
     assert!(!panel.get_pinned() && !panel.get_expanded());
 
+    // Explicitly revealing quick controls returns a pinned panel to its root.
+    panel.set_pinned(true);
+    panel.invoke_navigate("settings".into());
+    assert_eq!(panel.get_page(), "settings");
+    app.quick_controls();
+    assert_eq!(panel.get_page(), "overview");
+    assert!(panel.get_pinned() && app.trail.borrow().is_empty());
+    panel.set_pinned(false);
+    navigation_cycles(panel, app);
+
     // Navigating in the directory preserves the return path across polls.
     panel.invoke_navigate("all".into());
     assert_eq!(panel.get_page(), "all");
     assert_eq!(panel.get_panel_height(), height);
+    panel.set_tool_query("brightness".into());
+    let selected = panel
+        .get_results()
+        .iter()
+        .find(|t| t.kind == "display_brightness")
+        .unwrap();
+    let choice = super::ToolChoice {
+        query: panel.get_tool_query(),
+        page: selected.page,
+        kind: selected.kind,
+        device: selected.device,
+        title: selected.title,
+    };
+    panel.set_tool_choice(choice.clone());
+    app.receive(Request::new(Action::Status), Response::new(5, "Offline"));
+    assert_eq!(panel.get_results().row_count(), 0);
+    assert_eq!(
+        panel.get_pages().iter().collect::<Vec<_>>(),
+        ["settings", "updates", "about"]
+    );
+    let offline = panel.get_tools();
+    app.receive(Request::new(Action::Status), Response::new(5, "Offline"));
+    assert_eq!(panel.get_tools(), offline);
+    panel.invoke_locate(choice.kind.clone(), choice.device.clone());
+    assert_eq!(panel.get_page(), "all");
+    panel.invoke_navigate("updates".into());
+    assert_eq!(panel.get_page(), "updates");
+    panel.invoke_back();
+    assert_eq!(panel.get_tool_query(), "brightness");
+    app.receive(Request::new(Action::Status), ready.clone());
+    assert_eq!(panel.get_tool_choice(), choice);
+    assert!(panel.invoke_find_tool(panel.get_results(), panel.get_tool_query(), choice) >= 0);
+    assert!(app.queued.borrow().is_none());
+    panel.set_tool_query(Default::default());
+    panel.set_tool_choice(Default::default());
+
+    // A temporary switch to local mode removes the catalog, not the route.
+    panel.invoke_navigate("profiles".into());
+    let mut local = ready.clone();
+    local.snapshot.as_mut().unwrap().service = "local".into();
+    app.receive(Request::new(Action::Status), local);
+    assert!(panel.get_page_unavailable());
+    assert_eq!(panel.get_page(), "profiles");
+    assert!(panel.get_profile_page().import_token.is_empty());
+    app.receive(Request::new(Action::Status), ready.clone());
+    assert!(!panel.get_page_unavailable());
+    assert_eq!(panel.get_page(), "profiles");
+    assert!(!panel.get_profile_page().import_token.is_empty());
+    panel.invoke_back();
+    assert_eq!(panel.get_page(), "all");
+
     let sections = panel.get_sections();
     assert_eq!(sections.row_count(), 3);
     panel.set_expanded(true);
@@ -283,6 +376,13 @@ fn navigation(panel: &Flyout, app: &Rc<App>, ready: &Response) {
     app.receive(Request::new(Action::Status), ready.clone());
     assert_eq!(panel.get_sections(), sections);
     assert_eq!(panel.get_page(), "monitoring");
+    app.receive(Request::new(Action::Status), Response::new(5, "Offline"));
+    assert!(!panel.get_online() && panel.get_home_items().row_count() == 0);
+    assert_eq!(panel.get_page(), "monitoring");
+    app.receive(Request::new(Action::Status), ready.clone());
+    assert_eq!(panel.get_page(), "monitoring");
+    assert_eq!(panel.get_minutes(), 15);
+    assert!(panel.get_home_visible().row_count() > 0);
     panel.invoke_back();
     assert_eq!(panel.get_page(), "all");
     assert!(panel.get_expanded());
@@ -292,14 +392,24 @@ fn navigation(panel: &Flyout, app: &Rc<App>, ready: &Response) {
 
     // A nested editor has its own back step and refuses invalid input.
     panel.invoke_navigate("profiles".into());
-    let import = panel
-        .get_rows()
-        .iter()
-        .find_map(|r| r.choices.iter().find(|c| c.label == "import"))
-        .unwrap();
-    panel.invoke_submit(import.token);
+    let import = panel.get_profile_page().import_token;
+    panel.invoke_submit(import.clone());
     assert_eq!(panel.get_editor(), "import");
     assert_eq!(panel.get_panel_height(), height);
+    let untouched = panel.get_edit_fields();
+    assert!(!app.unsaved(panel));
+    panel.set_edit_fields(EditFields {
+        value: "test".into(),
+        ..untouched.clone()
+    });
+    assert!(app.unsaved(panel));
+    app.quick_controls();
+    assert_eq!(panel.get_page(), "profiles");
+    assert_eq!(panel.get_edit_fields().value, "test");
+    panel.set_edit_fields(untouched);
+    panel.invoke_back();
+    assert!(!app.dialog() && !app.unsaved(panel));
+    panel.invoke_submit(import);
     panel.set_edit_fields(EditFields {
         value: "[invalid".into(),
         ..Default::default()
@@ -329,11 +439,30 @@ fn navigation(panel: &Flyout, app: &Rc<App>, ready: &Response) {
     panel.invoke_finish_edit();
     assert!(app.queued.borrow().is_none());
     panel.invoke_rescan();
+    assert!(panel.get_cancellable() && panel.get_activity() == Activity::Refresh);
+    panel.invoke_back();
+    assert!(app.queued.borrow().is_none() && !panel.get_busy());
+    assert_eq!(panel.get_edit_fields().value, "[invalid");
+    assert_eq!(panel.get_editor(), "import");
+    panel.invoke_rescan();
     assert_eq!(app.queued.take(), Some(Request::new(Action::Probe)));
     app.receive(Request::new(Action::Probe), ready.clone());
     assert!(!panel.get_draft_blocked());
     assert_eq!(panel.get_edit_fields().value, "[invalid");
     panel.invoke_back();
+    assert!(panel.get_deciding());
+    panel.invoke_back();
+    assert!(!panel.get_deciding());
+    assert_eq!(panel.get_edit_fields().value, "[invalid");
+    panel.invoke_back();
+    assert!(panel.get_deciding());
+    app.hide_panel();
+    app.show_panel(false).unwrap();
+    assert!(!panel.get_deciding());
+    assert_eq!(panel.get_edit_fields().value, "[invalid");
+    panel.invoke_back();
+    panel.invoke_answer(true);
+    assert!(app.queued.borrow().is_none() && !app.unsaved(panel));
     assert!(panel.get_editor().is_empty() && panel.get_validation_error().is_empty());
     assert_eq!(panel.get_page(), "profiles");
     panel.invoke_back();
@@ -364,15 +493,29 @@ fn navigation(panel: &Flyout, app: &Rc<App>, ready: &Response) {
     panel.invoke_navigate("share".into());
     panel.set_share_editing(true);
     let mut options = panel.get_share_options();
-    options.die = "A-die".into();
+    options.die = "A".into();
+    options.hide_bios = true;
     panel.set_share_options(options);
     panel.invoke_back();
     assert_eq!(panel.get_page(), "share");
     assert!(!panel.get_share_editing());
-    assert_eq!(panel.get_share_options().die, "A-die");
+    assert_eq!(panel.get_share_options().die, "A");
     panel.invoke_back();
-    assert!(panel.get_share_options().die.is_empty());
+    assert!(app.unsaved(panel));
+    app.hide_panel();
+    app.show_panel(false).unwrap();
     assert_eq!(panel.get_page(), "overview");
+    panel.invoke_navigate("share".into());
+    assert!(panel.get_share_options().hide_bios);
+    assert_eq!(panel.get_share_options().die, "A");
+    app.request_restart(panel, super::Decision::Update);
+    assert_eq!(panel.get_decision(), super::Decision::Update);
+    panel.invoke_back();
+    assert_eq!(panel.get_decision(), super::Decision::None);
+    assert_eq!(panel.get_share_options().die, "A");
+    panel.set_share_options(Default::default());
+    panel.invoke_back();
+    assert!(!app.unsaved(panel));
 }
 
 fn results(panel: &Flyout, app: &Rc<App>, ready: &Response) {
@@ -391,17 +534,35 @@ fn results(panel: &Flyout, app: &Rc<App>, ready: &Response) {
     reply.data = json!([{"kind":"gpu_switch","device":"system","previous":"hybrid","desired":"discrete","actual":"hybrid","status":"pending_reboot"}]);
     app.receive(change.clone(), reply);
     assert!(panel.get_showing_result() && app.dialog());
-    assert!(panel.get_preview().is_empty() && !panel.get_confirmable());
+    assert!(!panel.get_has_preview() && !panel.get_confirmable());
     let receipt = panel.get_last_change();
     assert_eq!(receipt.status, "pending_reboot");
     let gpu = receipt.entries.row_data(0).unwrap();
     assert_eq!(gpu.requested, "discrete");
     assert_eq!(gpu.reported, "hybrid");
+    app.hide_panel();
+    app.show_panel(false).unwrap();
+    assert!(panel.get_showing_result());
+    assert_eq!(panel.get_last_change(), receipt);
+    app.show_exit_warning(panel, Default::default(), true);
+    panel.invoke_back();
+    assert!(panel.get_showing_result() && !panel.get_quitting());
     app.receive(Request::new(Action::Status), Response::new(5, "Offline"));
     assert!(panel.get_showing_result());
     panel.invoke_answer(true);
     assert!(!app.dialog() && app.queued.borrow().is_none());
+    assert!(panel.get_lock_shortcuts() && !panel.get_lock_navigation());
     app.receive(Request::new(Action::Status), ready.clone());
+    assert_eq!(panel.get_last_change(), receipt);
+    // The same pending receipt, viewed again after acknowledgement, is
+    // ordinary history. Hiding it should release tray actions immediately.
+    assert_eq!(panel.get_result_view(), ResultView::Closed);
+    panel.set_result_view(ResultView::History);
+    assert!(panel.get_lock_navigation());
+    app.hide_panel();
+    assert!(!panel.get_lock_navigation());
+    app.show_panel(false).unwrap();
+    assert!(!panel.get_showing_result());
     assert_eq!(panel.get_last_change(), receipt);
 
     // A failed operation that arrives after dismissal must remain visible.
@@ -425,6 +586,7 @@ fn results(panel: &Flyout, app: &Rc<App>, ready: &Response) {
     let result = panel.get_last_change();
     assert!(panel.get_showing_result());
     assert_eq!(result.profile, "Travel");
+    assert_eq!(panel.get_changes().row_data(1).unwrap(), receipt);
     let row = |i| result.entries.row_data(i).unwrap();
     assert_eq!(row(0).reported, "80%");
     assert_eq!(row(0).status, "restored");
@@ -434,8 +596,11 @@ fn results(panel: &Flyout, app: &Rc<App>, ready: &Response) {
     assert!(!app.dialog() && app.queued.borrow().is_none());
     let mut other = ready.clone();
     other.snapshot.as_mut().unwrap().device.model = "Another PC".into();
+    panel.invoke_navigate("gpu".into());
     app.receive(Request::new(Action::Status), other);
+    assert_eq!(panel.get_page(), "overview");
     assert!(panel.get_last_change().status.is_empty());
+    assert_eq!(panel.get_changes().row_count(), 0);
     app.receive(Request::new(Action::Status), ready.clone());
 }
 
@@ -452,6 +617,69 @@ fn quick_level_guards(panel: &Flyout, app: &Rc<App>, ready: &Response) {
         .unwrap()
         .token;
     let poll = Request::new(Action::Status);
+
+    // A raw channel replacement can look identical on screen. Cancel both
+    // keyboard and pointer input before release can bind it to the new owner.
+    for dragging in [false, true] {
+        let draft = super::LevelChange {
+            kind: "display_brightness".into(),
+            device: "internal".into(),
+            index: 39,
+            previous: "75%".into(),
+            next: "40%".into(),
+            direct: true,
+            dragging,
+        };
+        panel.set_level_draft(draft.clone());
+        let mut same = ready.clone();
+        let cap = same
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .capabilities
+            .iter_mut()
+            .find(|c| c.kind == "display_brightness")
+            .unwrap();
+        cap.updated_at += 1;
+        app.receive(poll.clone(), same);
+        assert_eq!(panel.get_level_draft(), draft);
+        let mut other = ready.clone();
+        let state = other.snapshot.as_mut().unwrap();
+        if dragging {
+            state
+                .capabilities
+                .iter_mut()
+                .find(|c| c.kind == "display_brightness")
+                .unwrap()
+                .id
+                .push_str(".replacement");
+        } else {
+            state.ac_connected = Some(state.ac_connected != Some(true));
+        }
+        app.receive(poll.clone(), other);
+        assert!(panel.get_level_draft().kind.is_empty());
+        assert_eq!(panel.get_error(), "level_changed");
+        assert!(app.queued.borrow().is_none());
+        panel.set_error("".into());
+        app.receive(poll.clone(), ready.clone());
+    }
+
+    // A poll can fail while still returning a snapshot. Its queued inline
+    // preview must not fall through to the ordinary confirmation sheet.
+    panel.invoke_adjust(token.clone());
+    let mut failed = Response::new(5, "Offline");
+    failed.snapshot = ready.snapshot.clone();
+    app.receive(poll.clone(), failed);
+    assert!(app.queued.borrow().is_none() && !panel.get_busy());
+    assert_eq!(panel.get_error(), "Offline");
+    panel.set_error("".into());
+
+    panel.invoke_adjust(token.clone());
+    app.expire_level_preview();
+    assert_eq!(panel.get_error(), "level_preview_expired");
+    assert!(app.queued.borrow().is_none() && !panel.get_busy());
+    assert!(app.flight.get() == Flight::Poll);
+    panel.set_error("".into());
 
     // A change detected during a background read must cancel the gesture
     // before it can even request a preview.
@@ -477,7 +705,7 @@ fn quick_level_guards(panel: &Flyout, app: &Rc<App>, ready: &Response) {
     panel.invoke_adjust(token.clone());
     let request = app.queued.take().unwrap();
     app.receive(request, preview.clone());
-    assert!(panel.get_confirmable() && !panel.get_preview().is_empty());
+    assert!(panel.get_confirmable() && panel.get_has_preview());
     assert!(app.queued.borrow().is_none());
     panel.invoke_answer(false);
 
@@ -488,24 +716,27 @@ fn quick_level_guards(panel: &Flyout, app: &Rc<App>, ready: &Response) {
         .remove("override_minutes");
     let epoch = app.panel_epoch.get();
     panel.invoke_adjust(token.clone());
+    let late = app.queued.take().unwrap();
+    app.flight.set(Flight::Reading);
+    app.expire_level_preview();
+    assert!(app.flight.get() == Flight::Idle && !panel.get_busy());
+    app.complete(epoch, late, preview.clone());
+    assert_eq!(panel.get_error(), "level_preview_expired");
+    assert!(app.queued.borrow().is_none() && !app.dialog());
+    panel.set_error("".into());
+    app.flight.set(Flight::Poll);
+    let epoch = app.panel_epoch.get();
+    panel.invoke_adjust(token.clone());
     let request = app.queued.take().unwrap();
     app.hide_panel();
     app.show_panel(false).unwrap();
-    app.receive_for_epoch(epoch, request, preview);
+    app.receive_for_epoch(epoch, request, preview.clone());
     assert!(!panel.get_busy() && !app.dialog() && app.queued.borrow().is_none());
     assert!(panel.get_undo_change().kind.is_empty());
     app.receive(poll.clone(), ready.clone());
 
-    // A completed receipt survives dismissal without carrying any permission
-    // to write. Reopening and undoing must still queue a dry run.
-    let mut preview = ready.clone();
-    preview.data = json!([{"kind":"display_brightness","device":"internal","status":"preview",
-        "previous":75, "desired":40, "actual":75}]);
-    panel.invoke_adjust(token);
-    app.receive(app.queued.take().unwrap(), preview.clone());
-    let write = app.queued.take().unwrap();
-    assert!(write.confirmed && !write.dry_run);
-    let state = preview.snapshot.as_mut().unwrap();
+    let mut applied = preview.clone();
+    let state = applied.snapshot.as_mut().unwrap();
     state.revision += 1;
     state
         .capabilities
@@ -513,25 +744,88 @@ fn quick_level_guards(panel: &Flyout, app: &Rc<App>, ready: &Response) {
         .find(|c| c.kind == "display_brightness")
         .unwrap()
         .current = json!(40);
-    preview.data[0]["status"] = json!("verified");
-    preview.data[0]["actual"] = json!(40);
-    app.receive(write, preview.clone());
-    let receipt = panel.get_undo_change();
-    assert_eq!(receipt.previous, "75%");
-    assert_eq!(receipt.next, "40%");
-    app.hide_panel();
-    app.show_panel(false).unwrap();
-    app.receive(poll.clone(), preview);
-    assert_eq!(panel.get_undo_change(), receipt);
-    panel.invoke_undo_level();
-    let undo = app.queued.take().unwrap();
-    assert!(undo.dry_run && !undo.confirmed);
-    assert!(matches!(undo.action, Action::Set { change } if change.value == 75));
-    assert!(panel.get_undo_change().kind.is_empty());
-    app.receive(poll, ready.clone());
+    applied.data[0]["status"] = json!("verified");
+    applied.data[0]["actual"] = json!(40);
+
+    // The same verified receipt is usable whether the popup closed just
+    // before or just after the reply. Reopening never dispatches a write.
+    for hide_before_reply in [false, true] {
+        let epoch = app.panel_epoch.get();
+        panel.invoke_adjust(token.clone());
+        app.receive(app.queued.take().unwrap(), preview.clone());
+        app.expire_level_preview();
+        assert!(app.writing());
+        if hide_before_reply {
+            app.hide_panel();
+            assert!(app.writing() && panel.get_undo_change().kind.is_empty());
+        }
+        let write = app.queued.take().unwrap();
+        assert!(write.confirmed && !write.dry_run);
+        app.receive_for_epoch(epoch, write, applied.clone());
+        let receipt = panel.get_undo_change();
+        assert_eq!(receipt.previous, "75%");
+        assert_eq!(receipt.next, "40%");
+        if !hide_before_reply {
+            app.hide_panel();
+        }
+        app.show_panel(false).unwrap();
+        app.receive(poll.clone(), applied.clone());
+        assert!(app.queued.borrow().is_none());
+        assert_eq!(panel.get_undo_change(), receipt);
+
+        panel.invoke_rescan();
+        let probe = app.queued.take().unwrap();
+        assert_eq!(probe, Request::new(Action::Probe));
+        app.receive(probe, applied.clone());
+        assert_eq!(panel.get_undo_change(), receipt);
+        if hide_before_reply {
+            panel.invoke_undo_level();
+            let undo = app.queued.take().unwrap();
+            assert!(undo.dry_run && !undo.confirmed);
+            assert!(matches!(undo.action, Action::Set { change } if change.value == 75));
+        } else {
+            // A fresh external change retires the offer even on a manual scan.
+            app.receive(Request::new(Action::Probe), ready.clone());
+            panel.invoke_undo_level();
+            assert!(app.queued.borrow().is_none());
+        }
+        assert!(panel.get_undo_change().kind.is_empty());
+        app.receive(poll.clone(), ready.clone());
+    }
 }
 
 fn tuning(panel: &Flyout, app: &Rc<App>, ready: &Response) {
+    let key = |key: &str| panel.global::<super::Words>().invoke_title(key.into());
+    let light = panel
+        .get_data()
+        .shortcuts
+        .iter()
+        .find(|r| r.name == "keyboard_backlight")
+        .unwrap();
+    panel.invoke_submit(light.choices.row_data(0).unwrap().token);
+    let mut preview = ready.clone();
+    preview.data = json!([{
+        "kind":"keyboard_backlight","device":"keyboard","previous":2,"desired":0,"status":"preview"
+    }]);
+    app.receive(app.queued.take().unwrap(), preview);
+    let levels = panel.get_levels();
+    assert_eq!(levels.previous, key("backlight_mid"));
+    assert!(levels.labels.iter().eq([
+        key("off"),
+        key("backlight_low"),
+        key("backlight_mid"),
+        key("backlight_high")
+    ]));
+    panel.invoke_tune(2, true);
+    assert!(!app.recheck.running() && !panel.get_confirmable());
+    panel.invoke_tune(3, true);
+    app.recheck.stop();
+    app.recheck_level();
+    let next = app.queued.take().unwrap();
+    assert!(next.dry_run && matches!(next.action, Action::Set { change } if change.value == 3));
+    panel.invoke_back();
+    assert!(!app.dialog());
+
     let brightness = panel
         .get_data()
         .shortcuts
@@ -626,7 +920,7 @@ fn tuning(panel: &Flyout, app: &Rc<App>, ready: &Response) {
     panel.set_error("".into());
     reply.data[0]["override_minutes"] = json!(15);
     app.receive(request, reply);
-    assert!(panel.get_preview().contains("15"));
+    assert_eq!(panel.get_plan().override_minutes, "15");
     assert_eq!(panel.get_levels().labels.row_count(), 0);
     panel.invoke_answer(false);
     app.receive(Request::new(Action::Status), ready.clone());
@@ -669,11 +963,62 @@ fn battery_navigation(panel: &Flyout, app: &Rc<App>, mut reply: Response) {
         assert!(panel.get_rows().iter().all(|r| !r.detail.contains("BAT1")));
     };
     check();
+    // A second activation from the native submenu may target another
+    // device on the same page. Back must restore the first selection.
+    panel.invoke_locate("battery_charge_threshold".into(), "BAT0".into());
+    assert_eq!(panel.get_target().device, "BAT0");
+    assert!(
+        panel
+            .get_selected_rows()
+            .row_data(0)
+            .unwrap()
+            .detail
+            .contains("BAT0")
+    );
+    panel.invoke_back();
+    check();
+    panel.invoke_navigate("all".into());
+    panel.set_tool_query("BAT0".into());
+    let chosen = panel
+        .get_results()
+        .iter()
+        .find(|r| r.kind == "battery_charge_threshold")
+        .unwrap();
+    panel.set_tool_choice(super::ToolChoice {
+        query: panel.get_tool_query(),
+        page: chosen.page,
+        kind: chosen.kind.clone(),
+        device: chosen.device.clone(),
+        title: chosen.title,
+    });
+    panel.invoke_locate(chosen.kind, chosen.device);
+    assert_eq!(panel.get_target().device, "BAT0");
+    panel.invoke_navigate("all".into());
+    assert!(panel.get_tool_query().is_empty());
+    panel.set_tool_query("Display".into());
+    panel.invoke_back();
+    assert_eq!(panel.get_target().device, "BAT0");
+    panel.invoke_back();
+    assert_eq!(panel.get_page(), "all");
+    assert_eq!(panel.get_tool_query(), "BAT0");
+    assert_eq!(panel.get_tool_choice().device, "BAT0");
+    panel.invoke_back();
+    check();
+    assert!(app.queued.borrow().is_none());
     let s = reply.snapshot.as_mut().unwrap();
     s.capabilities.reverse();
     s.batteries[1].full_wh = None;
+    s.batteries[1].remaining_wh = Some(0.);
+    s.batteries[1].status = "Discharging".into();
+    s.batteries[1].power_watts = Some(-8.5);
+    s.batteries[1].cycles = Some(0);
     app.receive(Request::new(Action::Status), reply.clone());
     assert_eq!(panel.get_data().battery, "80% / 20%");
+    let second = panel.get_packs().row_data(1).unwrap();
+    assert_eq!(second.power, "8.5 W");
+    assert_eq!(second.stored, "0 Wh");
+    assert_eq!(second.cycles, "0");
+    assert!(second.full.is_empty());
     check();
     let s = reply.snapshot.as_mut().unwrap();
     s.capabilities.retain(|c| c.device != "BAT1");
@@ -687,6 +1032,37 @@ fn battery_navigation(panel: &Flyout, app: &Rc<App>, mut reply: Response) {
     panel.invoke_back();
     assert_eq!(panel.get_page(), "overview");
     assert!(!panel.get_missing_target() && panel.get_target().kind.is_empty());
+
+    let s = reply.snapshot.as_mut().unwrap();
+    fixture::temporary_charge(s);
+    let deadline = view::local_time(s.timestamp + 90 * 60_000).unwrap();
+    app.receive(Request::new(Action::Status), reply.clone());
+    panel.invoke_locate("battery_charge_threshold".into(), "BAT0".into());
+    let first = || panel.get_rows().row_data(0).unwrap();
+    assert_eq!(first().name, "battery_full");
+    assert!(first().detail.contains("40 – 80%"));
+    assert!(
+        first()
+            .detail
+            .contains(&deadline.format("%H:%M").to_string())
+    );
+    let key = |key: &str| panel.global::<super::Words>().invoke_title(key.into());
+    reply.snapshot.as_mut().unwrap().timestamp += 90 * 60_000;
+    app.receive(Request::new(Action::Status), reply.clone());
+    assert!(first().detail.contains(key("charge_due").as_str()));
+    let restore = reply
+        .snapshot
+        .as_mut()
+        .unwrap()
+        .capabilities
+        .iter_mut()
+        .find_map(|cap| cap.charge_restore.as_mut())
+        .unwrap();
+    restore.deadline_ms = None;
+    app.receive(Request::new(Action::Status), reply);
+    assert!(first().detail.contains(key("charge_stopped").as_str()));
+    assert!(app.queued.borrow().is_none());
+    panel.invoke_back();
 }
 
 fn thresholds(panel: &Flyout, app: &Rc<App>, mut ready: Response) {
@@ -708,6 +1084,9 @@ fn thresholds(panel: &Flyout, app: &Rc<App>, mut ready: Response) {
     let mut fields = panel.get_edit_fields();
     assert_eq!(fields.value, "40");
     assert_eq!(fields.upper, "80");
+    panel.invoke_finish_edit();
+    assert_eq!(panel.get_validation_error(), "threshold_unchanged");
+    assert!(app.queued.borrow().is_none());
     fields.value = "85".into();
     panel.set_edit_fields(fields.clone());
     panel.invoke_finish_edit();
@@ -745,13 +1124,15 @@ fn thresholds(panel: &Flyout, app: &Rc<App>, mut ready: Response) {
     }
     app.receive(request.clone(), ready.clone());
     assert!(panel.get_confirmable());
-    assert!(panel.get_preview().contains("15"));
-    assert!(panel.get_preview().contains("40 – 80%") && panel.get_preview().contains("85 – 90%"));
+    assert_eq!(panel.get_plan().override_minutes, "15");
+    let entry = panel.get_plan().entries.row_data(0).unwrap();
+    assert_eq!(entry.previous, "40 – 80%");
+    assert_eq!(entry.requested, "85 – 90%");
     let mut local = ready.clone();
     local.snapshot.as_mut().unwrap().service = "local".into();
     app.receive(Request::new(Action::Status), local);
     assert!(panel.get_draft_blocked() && !panel.get_confirmable());
-    assert!(panel.get_preview().is_empty() && app.pending.borrow().is_none());
+    assert!(!panel.get_has_preview() && app.pending.borrow().is_none());
     panel.invoke_answer(true);
     panel.invoke_finish_edit();
     assert!(app.queued.borrow().is_none());
@@ -778,7 +1159,7 @@ fn thresholds(panel: &Flyout, app: &Rc<App>, mut ready: Response) {
     assert!(panel.get_confirmable());
     app.hide_panel();
     app.show_panel(false).unwrap();
-    assert!(!panel.get_confirmable() && panel.get_preview().is_empty());
+    assert!(!panel.get_confirmable() && !panel.get_has_preview());
     assert!(app.pending.borrow().is_none());
     assert_eq!(panel.get_edit_fields(), fields);
     let mut replacement = Response::new(0, "OK");
@@ -815,6 +1196,10 @@ fn automation(panel: &Flyout, app: &Rc<App>, mut ready: Response) {
         ..Default::default()
     };
     panel.set_edit_fields(fields.clone());
+    panel.invoke_back();
+    assert_eq!(panel.get_decision(), super::Decision::Discard);
+    panel.invoke_answer(false);
+    assert_eq!(panel.get_edit_fields(), fields);
     panel.invoke_finish_edit();
     let request = app.queued.take().unwrap();
     assert!(request.dry_run);
@@ -863,8 +1248,40 @@ fn automation(panel: &Flyout, app: &Rc<App>, mut ready: Response) {
     });
     app.receive_for_epoch(app.panel_epoch.get(), write, ready.clone());
     assert!(!app.dialog() && button("enable").is_some());
+    panel.invoke_submit(button("disable").unwrap().token);
+    let toggle = app.queued.take().unwrap();
+    assert!(toggle.dry_run && !toggle.confirmed && panel.get_editor().is_empty());
+    let mut disabled = rule.clone();
+    disabled.disabled = true;
+    assert_eq!(
+        toggle.action,
+        Action::RuleSave {
+            previous: Some("Travel".into()),
+            revision: 14,
+            rule: disabled.clone(),
+        }
+    );
+    let mut reply = ready.clone();
+    reply.data = json!({"command":"edit_rule","rule":disabled,"changes":[]});
+    app.receive(toggle, reply);
+    assert!(panel.get_confirmable() && panel.get_preview().contains("Travel"));
+    panel.invoke_back();
+    assert!(!app.dialog() && app.pending.borrow().is_none() && app.queued.borrow().is_none());
     panel.invoke_submit(button("edit_rule").unwrap().token);
     assert_eq!(panel.get_edit_fields(), fields);
+    let mut changed = fields.clone();
+    changed.cooldown = "30.0".into();
+    panel.set_edit_fields(changed.clone());
+    assert_eq!(
+        panel.invoke_check_rule(changed.clone()),
+        "Rule is unchanged"
+    );
+    assert!(!app.edited(panel));
+    panel.invoke_finish_edit();
+    assert!(app.queued.borrow().is_none());
+    changed.cooldown = "31".into();
+    panel.set_edit_fields(changed.clone());
+    assert!(panel.invoke_check_rule(changed.clone()).is_empty());
     panel.invoke_finish_edit();
     let edit = app.queued.take().unwrap();
     assert!(
@@ -876,7 +1293,7 @@ fn automation(panel: &Flyout, app: &Rc<App>, mut ready: Response) {
         Response::new(4, "Authorization required"),
     );
     assert_eq!(panel.get_validation_error(), "Authorization required");
-    assert_eq!(panel.get_edit_fields(), fields);
+    assert_eq!(panel.get_edit_fields(), changed);
     let status = &mut ready.snapshot.as_mut().unwrap().automation;
     status.config_revision += 1;
     status.enabled = true;
@@ -885,6 +1302,8 @@ fn automation(panel: &Flyout, app: &Rc<App>, mut ready: Response) {
     panel.invoke_finish_edit();
     assert!(!panel.get_validation_error().is_empty() && app.queued.borrow().is_none());
     panel.invoke_back();
+    assert_eq!(panel.get_decision(), super::Decision::Discard);
+    panel.invoke_answer(true);
     assert!(button("disable").is_some() && button("resume").is_some());
     panel.invoke_submit(button("delete").unwrap().token);
     let delete = app.queued.take().unwrap();
@@ -909,19 +1328,69 @@ fn automation(panel: &Flyout, app: &Rc<App>, mut ready: Response) {
     panel.set_error("".into());
 }
 
+fn profile_review(panel: &Flyout, app: &Rc<App>, mut reply: Response) {
+    let mut request = Request::new(Action::ProfileApply {
+        name: "silent".into(),
+    });
+    request.dry_run = true;
+    reply.data = json!([
+        {"kind":"performance_profile","device":"system","previous":"balanced","desired":"quiet",
+         "status":"preview","override_minutes":15},
+        {"kind":"display_refresh_rate","device":"internal","previous":240,"desired":60,"status":"preview"}
+    ]);
+    app.receive(request.clone(), reply.clone());
+    assert!(panel.get_confirmable() && panel.get_has_preview());
+    let plan = panel.get_plan();
+    let title = panel.global::<super::Words>().invoke_title("silent".into());
+    assert_eq!(plan.profile, title);
+    assert_eq!(plan.override_minutes, "15");
+    assert_eq!(plan.entries.row_count(), 2);
+    assert_eq!(plan.entries.row_data(1).unwrap().requested, "60 Hz");
+    panel.invoke_answer(false);
+    panel.invoke_answer(true);
+    assert!(!panel.get_has_preview() && app.pending.borrow().is_none());
+    assert!(app.queued.borrow().is_none());
+
+    let mut duplicate = reply.clone();
+    duplicate.data[1] = duplicate.data[0].clone();
+    app.receive(request.clone(), duplicate);
+    assert!(!panel.get_confirmable() && panel.get_plan().entries.row_count() == 0);
+    panel.invoke_answer(true);
+    assert!(app.queued.borrow().is_none());
+    panel.invoke_answer(false);
+
+    let revision = reply.snapshot.as_ref().unwrap().revision;
+    app.receive(request.clone(), reply);
+    panel.invoke_answer(true);
+    let write = app.queued.take().unwrap();
+    assert_eq!(write.action, request.action);
+    assert_eq!(write.expected_revision, Some(revision));
+    assert!(write.confirmed && !write.dry_run && !panel.get_has_preview());
+    app.flight.set(Flight::Poll);
+    panel.set_activity(Activity::Idle);
+}
+
 fn profiles(panel: &Flyout, app: &Rc<App>, mut ready: Response) {
     ready.snapshot.as_mut().unwrap().automation.config_revision = 12;
     app.receive(Request::new(Action::Status), ready.clone());
     panel.invoke_navigate("profiles".into());
-    let capture = panel
-        .get_rows()
-        .iter()
-        .find_map(|row| row.choices.iter().find(|item| item.label == "capture"))
-        .unwrap();
-    panel.invoke_submit(capture.token);
+    panel.invoke_submit(panel.get_profile_page().capture_token);
     assert_eq!(panel.get_editor(), "profile");
     let fields = panel.get_profile_fields();
     assert!(fields.row_count() >= 3);
+    assert!(!app.unsaved(panel));
+    let selection = panel.global::<super::ProfileSelection>();
+    selection.invoke_clear(fields.clone());
+    assert!(app.unsaved(panel) && fields.iter().all(|field| field.selected == 0));
+    selection.invoke_reset(fields.clone());
+    assert!(!app.unsaved(panel) && app.queued.borrow().is_none());
+    let original = fields.row_data(0).unwrap();
+    let mut omitted = original.clone();
+    omitted.selected = 0;
+    fields.set_row_data(0, omitted);
+    assert!(app.unsaved(panel));
+    fields.set_row_data(0, original);
+    assert!(!app.unsaved(panel));
     assert_eq!(fields.row_data(fields.row_count() - 1).unwrap().selected, 0);
     for i in 1..fields.row_count() {
         let mut field = fields.row_data(i).unwrap();
@@ -982,6 +1451,9 @@ fn profiles(panel: &Flyout, app: &Rc<App>, mut ready: Response) {
     assert_eq!(panel.get_editor(), "profile");
     assert_eq!(panel.get_edit_fields().value, "Work day");
     assert_eq!(panel.get_profile_fields().row_data(1).unwrap().selected, 0);
+    panel.invoke_finish_edit();
+    assert_eq!(panel.get_validation_error(), "Profile is unchanged");
+    assert!(app.queued.borrow().is_none());
     // An external edit must never redirect a previously opened draft.
     ready.snapshot.as_mut().unwrap().automation.config_revision += 1;
     app.receive(Request::new(Action::Status), ready);
@@ -1004,6 +1476,31 @@ fn service_recovery(panel: &Flyout, app: &Rc<App>, ready: &Response) {
     state.simulated = false;
     state.service = "local".into();
     let poll = Request::new(Action::Status);
+    app.receive(poll.clone(), local.clone());
+    let tray = panel.get_tray();
+    panel.set_tray(true);
+    panel.invoke_navigate("profiles".into());
+    app.flight.set(Flight::Writing);
+    app.focus_changed(false);
+    panel.set_service_error("service_permission".into());
+    app.flight.set(Flight::Idle);
+    app.schedule();
+    assert!(app.panel_visible() && panel.get_page_unavailable());
+    assert_eq!(panel.get_active_error(), "service_permission");
+    app.flight.set(Flight::Poll);
+    panel.invoke_back();
+    panel.set_tray(tray);
+    panel.set_error("settings_write_error".into());
+    app.receive(poll.clone(), local.clone());
+    assert_eq!(panel.get_service_error(), "service_permission");
+    // Keep the same machine identity while switching from local mode to
+    // the service. A simulated device is a separate machine.
+    let mut recovered = local.clone();
+    recovered.snapshot.as_mut().unwrap().service = "ready".into();
+    app.receive(poll.clone(), recovered);
+    assert!(panel.get_service_error().is_empty());
+    assert_eq!(panel.get_error(), "settings_write_error");
+    panel.set_error("".into());
     app.receive(poll.clone(), local);
     assert!(!panel.get_busy() && app.queued.borrow().is_none());
     panel.invoke_start_service();
@@ -1023,6 +1520,56 @@ fn service_recovery(panel: &Flyout, app: &Rc<App>, ready: &Response) {
     }
 }
 
+fn panel_lifecycle(panel: &Flyout, app: &Rc<App>, ready: &Response) {
+    let tray = panel.get_tray();
+    panel.set_tray(true);
+    panel.invoke_navigate("updates".into());
+    panel.set_proxy_draft("http://example.org:8080".into());
+    panel.window().set_minimized(true);
+    app.focus_changed(false);
+    assert!(!app.panel_visible() && panel.window().is_visible());
+    app.receive(Request::new(Action::Status), Response::new(5, "Offline"));
+    app.receive(Request::new(Action::Probe), ready.clone());
+    assert!(!panel.get_online() && panel.get_message().is_empty());
+    app.show_panel(true).unwrap();
+    assert!(app.panel_visible() && panel.get_online());
+    assert_eq!(panel.get_message(), "OK");
+    assert_eq!(panel.get_page(), "updates");
+    assert_eq!(panel.get_proxy_draft(), "http://example.org:8080");
+    panel.set_proxy_draft(panel.get_http_proxy());
+    panel.invoke_back();
+
+    // A native prompt can temporarily take focus and then return it.
+    app.flight.set(Flight::Authorizing);
+    app.focus_changed(false);
+    app.focus_changed(true);
+    app.flight.set(Flight::Idle);
+    app.schedule();
+    assert!(app.panel_visible());
+
+    // Dismiss a completed background write only if the user stayed away.
+    app.flight.set(Flight::Writing);
+    app.focus_changed(false);
+    assert!(app.panel_visible());
+    app.flight.set(Flight::Idle);
+    app.notify_success(panel, "verified");
+    app.schedule();
+    assert!(!panel.window().is_visible());
+    app.flight.set(Flight::Poll);
+    app.show_panel(true).unwrap();
+    assert_eq!(panel.get_message(), "verified");
+
+    app.flight.set(Flight::Writing);
+    app.focus_changed(false);
+    panel.set_result_view(ResultView::Attention);
+    app.flight.set(Flight::Idle);
+    app.schedule();
+    assert!(app.panel_visible() && panel.get_showing_result());
+    panel.set_result_view(ResultView::Closed);
+    app.flight.set(Flight::Poll);
+    panel.set_tray(tray);
+}
+
 fn interactions(panel: &Flyout, app: &Rc<App>, state: Snapshot) {
     // Hold the queue behind a synthetic poll so no callback can start real IPC.
     app.flight.set(super::Flight::Poll);
@@ -1035,10 +1582,17 @@ fn interactions(panel: &Flyout, app: &Rc<App>, state: Snapshot) {
     app.receive(Request::new(Action::Status), Response::new(5, "Offline"));
     assert_eq!(panel.get_connection_error(), "Offline");
     assert_eq!(panel.get_error(), "Hardware access denied");
-    app.receive(Request::new(Action::Status), ready.clone());
+    // If Retry was queued behind an in-flight status poll, a second
+    // timeout must still leave the explicit request for complete() to run.
+    panel.invoke_rescan();
+    app.receive(Request::new(Action::Status), Response::new(5, "Offline"));
+    let retry = app.queued.take().unwrap();
+    assert_eq!(retry, Request::new(Action::Probe));
+    app.receive(retry, ready.clone());
     assert!(panel.get_connection_error().is_empty());
     assert_eq!(panel.get_error(), "Hardware access denied");
     panel.set_error("".into());
+    panel_lifecycle(panel, app, &ready);
     for (charging, gpu) in [(true, false), (false, true), (true, true)] {
         let policy = crate::daemon::DesktopPolicy {
             gpu,
@@ -1053,12 +1607,14 @@ fn interactions(panel: &Flyout, app: &Rc<App>, state: Snapshot) {
         assert!(!app.dialog() && app.queued.borrow().is_none());
     }
     navigation(panel, app, &ready);
+    super::updates::check_update_navigation(panel, app);
     results(panel, app, &ready);
     quick_level_guards(panel, app, &ready);
     tuning(panel, app, &ready);
     battery_navigation(panel, app, ready.clone());
     thresholds(panel, app, ready.clone());
     automation(panel, app, ready.clone());
+    profile_review(panel, app, ready.clone());
     profiles(panel, app, ready.clone());
     app.receive(Request::new(Action::Status), ready.clone());
 
@@ -1079,14 +1635,44 @@ fn interactions(panel: &Flyout, app: &Rc<App>, state: Snapshot) {
     assert_eq!(query, Request::new(Action::GpuProcesses));
     let mut processes = Response::new(0, "OK");
     processes.data = json!([{"pid":123,"device":"gpu","name":"example"}]);
-    app.receive(query, processes);
-    assert!(panel.get_preview().contains("example") && panel.get_preview().contains("123"));
+    app.receive(query, processes.clone());
+    assert!(panel.get_inspecting() && !panel.get_has_preview());
+    let adapter = panel.get_gpu_clients().adapters.row_data(0).unwrap();
+    let client = adapter.rows.row_data(0).unwrap();
+    assert_eq!(client.name, "example");
+    assert_eq!(client.pid, "123");
     assert!(!panel.get_confirmable() && app.pending.borrow().is_none());
     assert!(panel.get_message().is_empty());
     assert_eq!(panel.get_panel_height(), 498.);
+    app.receive(Request::new(Action::Status), ready.clone());
+    assert!(app.queued.borrow().is_none());
+    panel.invoke_processes();
+    let refresh = app.queued.take().unwrap();
+    assert_eq!(refresh, Request::new(Action::GpuProcesses));
+    app.receive(refresh, Response::new(4, "Authorization required"));
+    let failed = panel.get_gpu_clients();
+    assert!(failed.open && failed.adapters.row_count() == 0);
+    assert_eq!(failed.error, "Authorization required");
+    panel.invoke_processes();
+    let mut empty = Response::new(0, "OK");
+    empty.data = json!([]);
+    app.receive(app.queued.take().unwrap(), empty);
+    let free = panel.get_gpu_clients();
+    assert!(free.open && free.error.is_empty() && free.adapters.row_count() == 0);
     panel.invoke_back();
-    assert!(panel.get_preview().is_empty());
+    assert!(!app.dialog() && app.pending.borrow().is_none() && app.queued.borrow().is_none());
     assert_eq!(panel.get_page(), "gpu");
+    panel.invoke_processes();
+    app.receive(app.queued.take().unwrap(), processes.clone());
+    let epoch = app.panel_epoch.get();
+    panel.invoke_processes();
+    let delayed = app.queued.take().unwrap();
+    app.hide_panel();
+    assert_eq!(panel.get_gpu_clients().adapters.row_count(), 0);
+    app.receive_for_epoch(epoch, delayed, processes);
+    app.show_panel(false).unwrap();
+    assert!(!panel.get_inspecting() && panel.get_gpu_clients().adapters.row_count() == 0);
+    panel.invoke_navigate("gpu".into());
     panel.invoke_back();
     assert_eq!(panel.get_page(), "overview");
     panel.invoke_navigate("gpu".into());
@@ -1110,6 +1696,56 @@ fn interactions(panel: &Flyout, app: &Rc<App>, state: Snapshot) {
         request
     };
 
+    // Viewing a blocker is opt-in. It must retire the rejected request,
+    // including after a busy GPU is only discovered during the write.
+    let mut blocked = Response::new(
+        6,
+        "A process is using the discrete GPU. Close GPU applications and try again",
+    );
+    blocked.snapshot.clone_from(&ready.snapshot);
+    for confirmed in [false, true] {
+        let mut request = submit();
+        if confirmed {
+            app.receive(request, preview.clone());
+            panel.invoke_answer(true);
+            request = app.queued.take().unwrap();
+            assert!(request.confirmed && !request.dry_run);
+        }
+        app.receive(request, blocked.clone());
+        assert_eq!(panel.get_showing_result(), confirmed);
+        assert!(panel.get_inspect_blocker() && !panel.get_confirmable());
+        assert!(app.queued.borrow().is_none());
+        panel.invoke_processes();
+        assert!(!app.dialog() && app.pending.borrow().is_none());
+        let query = app.queued.take().unwrap();
+        assert_eq!(query, Request::new(Action::GpuProcesses));
+        app.receive(query, Response::new(0, "OK"));
+        assert!(!panel.get_inspect_blocker());
+        panel.invoke_back();
+    }
+
+    // Retiring a dispatched read must not release the next operation's
+    // lock, present a stale preview or dispatch another queued request.
+    let epoch = app.panel_epoch.get();
+    let delayed = submit();
+    app.flight.set(Flight::Reading);
+    assert!(panel.get_cancellable() && panel.get_activity() == Activity::Preview);
+    let job = app.runtime.spawn(std::future::pending::<()>());
+    app.read_abort.set(Some(job.abort_handle()));
+    let page = panel.get_page();
+    panel.invoke_back();
+    assert!(app.flight.get() == Flight::Idle && !panel.get_busy());
+    assert_eq!(panel.get_page(), page);
+    assert!(app.read_abort.take().is_none());
+    app.flight.set(Flight::Poll);
+    panel.invoke_rescan();
+    app.complete(epoch, delayed, preview.clone());
+    assert!(app.flight.get() == Flight::Poll && !app.dialog());
+    assert!(panel.get_activity() == Activity::Refresh);
+    assert_eq!(*app.queued.borrow(), Some(Request::new(Action::Probe)));
+    panel.invoke_back();
+    assert!(!panel.get_busy() && app.queued.borrow().is_none());
+
     // Closing cancels queued work, delayed replies and an open review.
     panel.invoke_submit(eco.token.clone());
     assert!(app.queued.borrow().is_some());
@@ -1125,7 +1761,7 @@ fn interactions(panel: &Flyout, app: &Rc<App>, state: Snapshot) {
     app.hide_panel();
     app.receive_for_epoch(epoch, delayed, preview.clone());
     app.show_panel(false).unwrap();
-    assert!(panel.window().is_visible() && panel.get_preview().is_empty());
+    assert!(panel.window().is_visible() && !panel.get_has_preview());
     assert!(!app.dialog() && app.pending.borrow().is_none());
     panel.invoke_navigate("gpu".into());
     app.receive(submit(), preview.clone());
@@ -1136,9 +1772,9 @@ fn interactions(panel: &Flyout, app: &Rc<App>, state: Snapshot) {
     panel.set_available_height(387.);
     assert_eq!(panel.get_panel_height(), 387.);
     panel.set_available_height(642.);
-    assert!(!panel.get_preview().is_empty() && app.queued.borrow().is_none());
+    assert!(panel.get_has_preview() && app.queued.borrow().is_none());
     app.hide_panel();
-    assert!(app.pending.borrow().is_none() && panel.get_preview().is_empty());
+    assert!(app.pending.borrow().is_none() && !panel.get_has_preview());
 
     // A confirmed write still needs its result even if the popup closes.
     app.show_panel(false).unwrap();
@@ -1147,6 +1783,9 @@ fn interactions(panel: &Flyout, app: &Rc<App>, state: Snapshot) {
     let request = submit();
     app.receive(request.clone(), preview);
     panel.invoke_answer(true);
+    assert!(panel.get_activity() == Activity::Apply && !panel.get_cancellable());
+    panel.invoke_answer(false);
+    assert!(app.writing() && panel.get_busy());
     app.hide_panel();
     let write = app.queued.take().unwrap();
     assert_eq!(write.action, request.action);
@@ -1200,7 +1839,8 @@ fn brightness_levels(ui: &Flyout, laptop: &Snapshot) {
     let row = ui.get_data().shortcuts.row_data(1).unwrap();
     assert_eq!(row.value, "37%");
     assert!(!row.has_preset);
-    assert_eq!(row.level, 17. / 21.);
+    assert_eq!(row.level, 37.);
+    assert!(row.values.iter().eq([20., 41., 88.]));
     assert!(
         row.choices
             .iter()
@@ -1213,7 +1853,8 @@ fn brightness_levels(ui: &Flyout, laptop: &Snapshot) {
     let updated = ui.get_data().shortcuts.row_data(1).unwrap();
     assert!(row.choices == updated.choices);
     assert!(updated.has_preset && updated.choices.row_data(2).unwrap().selected);
-    assert_eq!(updated.level, 2.);
+    assert_eq!(updated.level, 88.);
+    assert!(updated.values == row.values);
     state.capabilities[index].verified = false;
     assert!(
         view::editor_levels(&state, &state.capabilities[index])

@@ -8,6 +8,7 @@ use crate::core::{
 };
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use std::borrow::Cow;
 
 use super::{
     BatteryState, BoardState, Choice, CurvePoint, Flyout, GraphicsState, Group, HomeItem,
@@ -16,6 +17,8 @@ use super::{
 
 #[path = "automation.rs"]
 pub(super) mod automation;
+#[path = "battery.rs"]
+mod battery;
 #[path = "diagnostics.rs"]
 mod diagnostics;
 #[path = "quick.rs"]
@@ -31,7 +34,21 @@ pub fn new_flyout() -> Result<Flyout, slint::PlatformError> {
         ui.set_numerals("Consolas".into());
     }
     ui.global::<Words>().on_localize(localize);
-    super::editor::bind_colors(&ui);
+    ui.on_match_tools(super::directory::matches);
+    ui.on_find_tool(super::directory::find);
+    ui.on_browse_tools(super::directory::browse);
+    ui.on_result_links(super::receipt::links);
+    // Sheets share one native window. A stationary pointer otherwise leaves
+    // the covered control's tooltip (or its delay timer) alive over the sheet.
+    let weak = ui.as_weak();
+    ui.on_clear_hover(move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerExited);
+        }
+    });
+    super::editor::bind(&ui);
+    super::profiles::bind(&ui);
     Ok(ui)
 }
 
@@ -44,13 +61,62 @@ pub fn localize(key: SharedString, chinese: bool) -> SharedString {
     }
 }
 
+// Windows supplies an opaque battery token for matching writes and recovery.
+// Only presentation uses the current pack order. Keep actual slot names (BAT0,
+// BAT1, etc.) on platforms which expose them.
+pub(super) fn device_key<'a>(s: Option<&Snapshot>, device: &'a str) -> Cow<'a, str> {
+    if !device.starts_with("battery-") {
+        return device.into();
+    }
+    if let Some(s) = s
+        && s.batteries.len() > 1
+        && let Some(index) = s.batteries.iter().position(|pack| pack.id == device)
+    {
+        return format!("Battery {}", index + 1).into();
+    }
+    "battery".into()
+}
+
+pub(super) fn device_label(ui: &Flyout, s: &Snapshot, device: &str) -> String {
+    ui.global::<Words>()
+        .invoke_title(device_key(Some(s), device).as_ref().into())
+        .to_string()
+}
+
+pub(super) fn sensor_name(s: &Snapshot, sensor: &Sensor) -> SharedString {
+    if sensor.device.starts_with("battery-")
+        && let Some(suffix) = sensor.name.strip_prefix(&sensor.device)
+    {
+        let key = device_key(Some(s), &sensor.device);
+        let name = if key == "battery" { "Battery" } else { &key };
+        return format!("{name}{suffix}").into();
+    }
+    sensor.name.as_str().into()
+}
+
+// Alert history may still reference a Windows sensor after its pack is gone.
+fn alert_text<'a>(ui: &Flyout, s: &Snapshot, text: &'a str) -> Cow<'a, str> {
+    if let Some(start) = text.find("battery-")
+        && let Some((id, _)) = text[start..].split_once('.')
+        && let Some(key) = id.strip_prefix("battery-")
+        && key.len() == 16
+        && key.bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        return text.replacen(id, &device_label(ui, s, id), 1).into();
+    }
+    text.into()
+}
+
 pub fn model<T: Clone + 'static>(items: impl IntoIterator<Item = T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(items.into_iter().collect::<Vec<_>>()))
 }
 
 // Rebuilding every repeater on each poll loses keyboard focus and can interrupt
 // button clicks. In a stable topology, only notify Slint of changed readings.
-fn refresh<T: Clone + PartialEq + 'static>(previous: ModelRc<T>, next: Vec<T>) -> ModelRc<T> {
+pub(super) fn refresh<T: Clone + PartialEq + 'static>(
+    previous: ModelRc<T>,
+    next: Vec<T>,
+) -> ModelRc<T> {
     if previous.row_count() != next.len() {
         return model(next);
     }
@@ -79,14 +145,22 @@ fn value(v: Option<f64>, unit: &str) -> String {
     result
 }
 
-pub(super) fn time(timestamp: u64) -> String {
-    let seconds = timestamp / 1_000;
-    format!(
-        "{:02}:{:02}:{:02} UTC",
-        seconds / 3600 % 24,
-        seconds / 60 % 60,
-        seconds % 60
-    )
+pub(super) fn local_time(timestamp: u64) -> Option<chrono::DateTime<chrono::Local>> {
+    if timestamp == 0 {
+        return None;
+    }
+    let utc = chrono::DateTime::from_timestamp_millis(timestamp.try_into().ok()?)?;
+    Some(utc.with_timezone(&chrono::Local))
+}
+
+#[test]
+fn timestamps_use_the_local_zone_at_the_time_of_the_observation() {
+    use chrono::TimeZone;
+    let sample = 1_741_501_800_000;
+    let time = local_time(sample).unwrap();
+    let expected = chrono::Local.timestamp_millis_opt(sample as i64).unwrap();
+    assert_eq!(time.naive_local(), expected.naive_local());
+    assert!(local_time(0).is_none() && local_time(u64::MAX).is_none());
 }
 
 pub fn raw(v: &Value) -> String {
@@ -129,21 +203,16 @@ pub(super) fn reversible_level(state: &Snapshot, cap: &Capability) -> bool {
 
 pub(super) fn control_text(kind: &str, value: &Value) -> String {
     match kind {
+        // A failed write or a saved profile can lack a matching capability.
+        "performance_profile" if value.as_str().is_some_and(|v| v.starts_with("scheme-")) => {
+            "custom_plan".into()
+        }
         "battery_charge_limit" | "display_brightness" if value.is_number() => format!("{value}%"),
         "battery_charge_threshold" if value.as_array().is_some_and(|v| v.len() == 2) => {
             format!("{} – {}%", value[0], value[1])
         }
         "display_refresh_rate" if value.is_number() => format!("{value} Hz"),
         _ => raw(value),
-    }
-}
-
-pub(super) fn control_value(ui: &Flyout, kind: &str, value: &Value) -> SharedString {
-    let text = control_text(kind, value);
-    if kind == "fan_curve" && custom_curve(&text) {
-        text.into()
-    } else {
-        ui.global::<Words>().invoke_title(text.into())
     }
 }
 
@@ -160,7 +229,11 @@ pub fn custom_curve(name: &str) -> bool {
     !matches!(name, "auto" | "silent" | "airflow")
 }
 
-fn choice(label: &str, action: Action, selected: bool) -> Choice {
+pub(super) fn token(action: &Action) -> SharedString {
+    serde_json::to_string(action).unwrap_or_default().into()
+}
+
+pub(super) fn choice(label: &str, action: Action, selected: bool) -> Choice {
     Choice {
         // User-defined names can also be translation keys, e.g. "quiet".
         literal: match &action {
@@ -174,7 +247,7 @@ fn choice(label: &str, action: Action, selected: bool) -> Choice {
             _ => false,
         },
         label: label.into(),
-        token: serde_json::to_string(&action).unwrap_or_default().into(),
+        token: token(&action),
         selected,
     }
 }
@@ -275,6 +348,95 @@ pub(super) fn candidates(s: &Snapshot, cap: &Capability) -> Vec<Value> {
     values
 }
 
+pub(super) fn windows_power_plan(cap: &Capability) -> bool {
+    cap.kind == "performance_profile" && cap.controller == "Windows Power API"
+}
+
+fn plan_name<'a>(cap: &'a Capability, key: &str) -> Option<&'a str> {
+    if !windows_power_plan(cap) || !key.starts_with("scheme-") {
+        return None;
+    }
+    let name = cap.choice_labels.get(key)?.trim();
+    if name.is_empty()
+        || name.contains(char::is_control)
+        || name
+            .chars()
+            .any(|c| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        || name.split_whitespace().any(|word| {
+            let id = word.trim_matches(['{', '}']).trim_start_matches("scheme-");
+            id.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit())
+                && id.bytes().filter(u8::is_ascii_hexdigit).count() == 32
+        })
+    {
+        return None;
+    }
+    Some(name)
+}
+
+// Use a stable ordinal, never a GUID fragment, to distinguish plans with
+// identical names or missing metadata on older services.
+fn plan_number(cap: &Capability, key: &str) -> usize {
+    1 + cap
+        .choices
+        .iter()
+        .filter(|k| k.starts_with("scheme-") && k.as_str() < key)
+        .count()
+}
+
+pub(super) fn plan_label(cap: &Capability, key: &str) -> Option<String> {
+    let name = plan_name(cap, key)?;
+    let duplicate = cap.choices.iter().any(|other| {
+        other != key && plan_name(cap, other).is_some_and(|n| n.eq_ignore_ascii_case(name))
+    });
+    Some(if duplicate {
+        format!("{name} · {}", plan_number(cap, key))
+    } else {
+        name.to_owned()
+    })
+}
+
+pub(super) fn named_plan(cap: &Capability, value: &Value) -> bool {
+    value
+        .as_str()
+        .is_some_and(|key| plan_name(cap, key).is_some())
+}
+
+pub(super) fn backlight_label(cap: &Capability, value: &Value) -> Option<&'static str> {
+    if cap.kind != "keyboard_backlight"
+        || (cap.min, cap.max, cap.step) != (Some(0), Some(3), Some(1))
+    {
+        return None;
+    }
+    match value.as_u64()? {
+        0 => Some("off"),
+        1 => Some("backlight_low"),
+        2 => Some("backlight_mid"),
+        3 => Some("backlight_high"),
+        _ => None,
+    }
+}
+
+pub(super) fn control_label(cap: &Capability, value: &Value) -> String {
+    if windows_power_plan(cap)
+        && let Some(key) = value.as_str().filter(|s| s.starts_with("scheme-"))
+    {
+        if let Some(name) = plan_label(cap, key) {
+            return name;
+        }
+        if cap.choices.iter().any(|k| k == key)
+            && cap
+                .choices
+                .iter()
+                .any(|k| k != key && k.starts_with("scheme-"))
+        {
+            return format!("Custom power plan {}", plan_number(cap, key));
+        }
+    }
+    backlight_label(cap, value)
+        .map(str::to_owned)
+        .unwrap_or_else(|| control_text(&cap.kind, value))
+}
+
 fn controls(s: &Snapshot, cap: &Capability) -> Vec<Choice> {
     candidates(s, cap)
         .into_iter()
@@ -296,6 +458,7 @@ fn controls(s: &Snapshot, cap: &Capability) -> Vec<Choice> {
                 }
                 "battery_full" if change.value == true => "full".into(),
                 "battery_full" => "restore".into(),
+                "keyboard_backlight" | "performance_profile" => control_label(cap, &change.value),
                 _ if change.value == true => "enable".into(),
                 _ if change.value == false => "disable".into(),
                 "cpu_power_limit" | "gpu_power_limit" | "gpu_temperature_target" => {
@@ -304,12 +467,56 @@ fn controls(s: &Snapshot, cap: &Capability) -> Vec<Choice> {
                 _ => control_text(&cap.kind, &change.value),
             };
             let selected = cap.current == change.value && !super::editor::stored_color(cap);
-            Some(choice(&label, Action::Set { change }, selected))
+            let literal = named_plan(cap, &change.value);
+            let mut option = choice(&label, Action::Set { change }, selected);
+            option.literal |= literal;
+            Some(option)
         })
         .collect()
 }
 
-pub(super) fn capability_page(kind: &str) -> &str {
+// The Windows ASUS provider omits Turbo from this command when AC is
+// absent or unknown. A status change can precede the next firmware probe.
+pub(super) fn turbo_needs_ac(s: &Snapshot, cap: &Capability) -> bool {
+    cap.kind == "thermal_profile"
+        && s.ac_connected != Some(true)
+        && (cap.choices == ["silent", "balanced"] || cap.choices == ["silent", "balanced", "turbo"])
+        && channel_access(s, cap, false) == Access::Command
+}
+
+// Keep display-only choices out of the native menu and saved profiles.
+fn panel_notice(s: &Snapshot, cap: &Capability, buttons: &mut Vec<Choice>) -> Option<&'static str> {
+    if turbo_needs_ac(s, cap) && buttons.len() == 2 {
+        buttons.push(Choice {
+            label: "turbo".into(),
+            ..Default::default()
+        });
+        return Some("turbo_ac");
+    }
+    // On these keyboards the color command sends a Static effect report.
+    if cap.kind == "rgb_color"
+        && cap.source == "HID"
+        && safety::asus_command(cap)
+        && s.capabilities.iter().any(|effect| {
+            effect.kind == "rgb_effect"
+                && effect.device == cap.device
+                && channel_access(s, effect, false) == Access::Command
+        })
+    {
+        return Some("keyboard_static");
+    }
+    None
+}
+
+pub(super) fn target_page(kind: &str) -> &'static str {
+    match kind {
+        "profile" => "profiles",
+        "rule" => "automation",
+        _ => capability_page(kind),
+    }
+}
+
+pub(super) fn capability_page(kind: &str) -> &'static str {
     match kind {
         "system_driver" | "boot_sound" | "lid_resume" | "mcu_powersave" => "board",
         "charge_mode" => "battery",
@@ -327,9 +534,46 @@ pub(super) fn capability_page(kind: &str) -> &str {
     }
 }
 
+// The directory and detail pages must agree on which controls can be
+// addressed individually. Graphics routing has its own dedicated panel.
+pub(super) fn channel_page(cap: &Capability) -> Option<&'static str> {
+    let page = capability_page(&cap.kind);
+    if cap.status == Status::Unsupported
+        || cap.id.starts_with("monitor.")
+        || matches!(
+            cap.kind.as_str(),
+            "gpu_monitoring" | "gpu_switch" | "gpu_policy" | "gpu_pending"
+        )
+        || (cap.kind == "rgb_color" && safety::aura(cap) && !cap.writable)
+        || (cap.source == "nct6775"
+            && matches!(
+                cap.kind.as_str(),
+                "fan_pwm" | "pump_pwm" | "fan_curve_points" | "pump_curve_points"
+            ))
+    {
+        return None;
+    }
+    Some(page)
+}
+
+pub(super) fn channel_title(cap: &Capability) -> &str {
+    if windows_power_plan(cap) {
+        "windows.power_scheme"
+    } else if safety::strix_header(cap)
+        || matches!(
+            cap.kind.as_str(),
+            "cpu_power_limit" | "gpu_power_limit" | "gpu_temperature_target" | "firmware"
+        ) && !cap.device.is_empty()
+    {
+        &cap.device
+    } else {
+        &cap.kind
+    }
+}
+
 pub(super) use crate::core::guidance::session_control;
 
-fn control_status(cap: &Capability, access: Access) -> SharedString {
+pub(super) fn control_status(cap: &Capability, access: Access) -> SharedString {
     match access {
         Access::Blocked(Reason::Restart) => "pending_reboot".into(),
         _ if cap.status != Status::Available || !Control::supports(&cap.kind) => {
@@ -440,6 +684,7 @@ fn graphics(s: &Snapshot, previous: ModelRc<Choice>, can_elevate: bool) -> Graph
         ""
     };
     GraphicsState {
+        shortcut: HomeItem::default(),
         authorize,
         service_needed,
         thinkpad,
@@ -526,30 +771,6 @@ fn usage(s: &Snapshot) -> Vec<Metric> {
         })
     })
     .collect()
-}
-
-fn packs(s: &Snapshot) -> Vec<BatteryState> {
-    s.batteries
-        .iter()
-        .map(|b| BatteryState {
-            id: b.id.as_str().into(),
-            model: b.model.as_str().into(),
-            status: b.status.as_str().into(),
-            percent: b.percent.filter(|n| n.is_finite()).unwrap_or(-1.) as f32,
-            value: value(b.percent, "%").into(),
-            health: value(b.health_percent, "%").into(),
-            capacity: format!(
-                "{} / {}",
-                value(b.full_wh, " Wh"),
-                value(b.design_wh, " Wh")
-            )
-            .into(),
-            cycles: b
-                .cycles
-                .map_or_else(|| "—".to_owned(), |n| n.to_string())
-                .into(),
-        })
-        .collect()
 }
 
 fn lighting(entry: Row) -> LightState {
@@ -655,7 +876,7 @@ fn instruments(ui: &Flyout, s: &Snapshot, page: &str) -> Vec<Metric> {
     }
 }
 
-fn rows(ui: &Flyout, s: &Snapshot, page: &str, selected: &mut Vec<Row>) -> Vec<Row> {
+fn rows(ui: &Flyout, s: &Snapshot, page: &str, selected: &mut Vec<Row>) -> (Vec<Row>, bool) {
     let target = ui.get_target();
     let title = |key: &str| ui.global::<Words>().invoke_title(key.into()).to_string();
     let mut result = Vec::new();
@@ -669,67 +890,6 @@ fn rows(ui: &Flyout, s: &Snapshot, page: &str, selected: &mut Vec<Row>) -> Vec<R
         )
     };
     match page {
-        "profiles" => {
-            let mut create = row("new_profile", "", "");
-            let mut actions = Vec::new();
-            if s.automation.config_revision != 0
-                && s.automation.config_error.is_none()
-                && super::profiles::can_capture(s)
-            {
-                actions.push(Choice {
-                    label: "capture".into(),
-                    token: super::profiles::CAPTURE.into(),
-                    ..Default::default()
-                });
-            }
-            if let Some(error) = &s.automation.config_error {
-                create.detail = title(error).into();
-                create.status = "error".into();
-            } else {
-                actions.push(choice(
-                    "import",
-                    Action::ProfileImport {
-                        toml: String::new(),
-                    },
-                    false,
-                ));
-            }
-            create.choices = model(actions);
-            result.push(create);
-            for name in &s.profiles {
-                let mut profile = row(
-                    name,
-                    "",
-                    if s.profile.as_ref() == Some(name) {
-                        "active"
-                    } else {
-                        ""
-                    },
-                );
-                let builtin = crate::core::profile::BUILTINS.contains(&name.as_str());
-                let open = if s.automation.config_revision == 0 {
-                    "view"
-                } else if builtin {
-                    "customize"
-                } else {
-                    "edit"
-                };
-                let mut actions = vec![
-                    choice(open, Action::ProfileShow { name: name.clone() }, false),
-                    choice("apply", Action::ProfileApply { name: name.clone() }, false),
-                ];
-                if !builtin {
-                    profile.literal_name = true;
-                    actions.push(choice(
-                        "delete",
-                        Action::ProfileDelete { name: name.clone() },
-                        false,
-                    ));
-                }
-                profile.choices = model(actions);
-                result.push(profile);
-            }
-        }
         "automation" => result.extend(automation::rows(s, &title)),
         "alerts" => {
             let mut r = row("alerts", "", &s.alerts.len().to_string());
@@ -737,8 +897,13 @@ fn rows(ui: &Flyout, s: &Snapshot, page: &str, selected: &mut Vec<Row>) -> Vec<R
                 r.choices = [choice("test", Action::AlertTest, false)].into();
             }
             result.push(r);
-            result.extend(s.alerts.iter().map(|a| row(a, "", "")));
-            result.extend(s.alert_history.iter().rev().map(|a| row(a, "", "history")));
+            result.extend(s.alerts.iter().map(|a| row(&alert_text(ui, s, a), "", "")));
+            result.extend(
+                s.alert_history
+                    .iter()
+                    .rev()
+                    .map(|a| row(&alert_text(ui, s, a), "", "history")),
+            );
         }
         "diagnostics" => {
             result.push(row(
@@ -773,62 +938,63 @@ fn rows(ui: &Flyout, s: &Snapshot, page: &str, selected: &mut Vec<Row>) -> Vec<R
         }
         _ => (),
     }
-    if page == "cooling" && !local {
-        let mut names = std::collections::BTreeSet::new();
-        for cap in s.capabilities.iter().filter(|c| c.kind == "fan_curve") {
-            names.extend(cap.choices.iter().filter(|name| *name != "auto"));
-        }
-        for chunk in names.into_iter().collect::<Vec<_>>().chunks(3) {
-            let mut curves = row("presets", "", "");
-            curves.choices = model(
-                chunk
-                    .iter()
-                    .copied()
-                    .map(|name| choice(name, Action::CurveShow { name: name.clone() }, false)),
-            );
-            result.push(curves);
-        }
+    let mut channels = s
+        .capabilities
+        .iter()
+        .filter(|cap| page == "diagnostics" || channel_page(cap) == Some(page))
+        .collect::<Vec<_>>();
+    if page == "battery" {
+        battery::order(&mut channels, s, &target.device);
+    } else if page != "diagnostics" {
+        // Put controls before informational readings without reordering a
+        // channel just because it became busy or temporarily unavailable.
+        channels.sort_by_key(|cap| !Control::supports(&cap.kind));
     }
-    for cap in &s.capabilities {
-        // Sensor readings and DRM state already have dedicated rows on these pages.
-        if page != "diagnostics"
-            && (cap.id.starts_with("monitor.")
-                || (page == "light"
-                    && safety::aura(cap)
-                    && !cap.writable
-                    && cap.kind == "rgb_color")
-                || (page == "cooling"
-                    && cap.source == "nct6775"
-                    && matches!(
-                        cap.kind.as_str(),
-                        "fan_pwm" | "pump_pwm" | "fan_curve_points" | "pump_curve_points"
-                    ))
-                || cap.kind == "gpu_monitoring"
-                || matches!(
-                    cap.kind.as_str(),
-                    "gpu_switch" | "gpu_policy" | "gpu_pending"
-                )
-                || cap.status == Status::Unsupported
-                || capability_page(&cap.kind) != page)
-        {
-            continue;
-        }
-        // Route the entire group (including continuation rows) by the stable
-        // device and kind, never by a translated title or list position.
+    let mut needs_permission = false;
+    for cap in channels {
+        // Labels identify the controls to users. Routing always uses the
+        // original device and kind, including when jumping from search.
         let result = if target.kind == cap.kind.as_str() && target.device == cap.device.as_str() {
             &mut *selected
         } else {
             &mut result
         };
-        append_channel(result, ui, s, cap, page);
+        let reason = append_channel(result, ui, s, cap, page);
+        needs_permission |= matches!(reason, Some(Reason::Authorize | Reason::StartService));
+    }
+    if page == "cooling" && !local {
+        // Curve previews do not change any fan. Keep them after the
+        // controls and let the button grid wrap the names to fit.
+        let names: std::collections::BTreeSet<_> = s
+            .capabilities
+            .iter()
+            .filter(|cap| cap.kind == "fan_curve")
+            .flat_map(|cap| &cap.choices)
+            .filter(|name| *name != "auto")
+            .collect();
+        if !names.is_empty() {
+            let mut curves = row("presets", "", "");
+            curves.choices = model(
+                names
+                    .into_iter()
+                    .map(|name| choice(name, Action::CurveShow { name: name.clone() }, false)),
+            );
+            result.push(curves);
+        }
     }
     if page == "firmware" && !board.bios.is_empty() {
         result.push(row("BIOS", "", &board.bios));
     }
-    result
+    // The GPU switch already offers its own recovery action. Other GPU
+    // controls may need access even on machines without a mode switch.
+    if needs_permission && page == "gpu" {
+        let graphics = ui.get_data().graphics;
+        needs_permission = !graphics.authorize && !graphics.service_needed;
+    }
+    (result, needs_permission)
 }
 
-fn channel_detail(ui: &Flyout, cap: &Capability, page: &str) -> String {
+fn channel_detail(ui: &Flyout, s: &Snapshot, cap: &Capability, page: &str) -> String {
     let title = |key: &str| ui.global::<Words>().invoke_title(key.into()).to_string();
     if page == "cooling" && safety::strix_header(cap) {
         title(&cap.condition)
@@ -851,7 +1017,7 @@ fn channel_detail(ui: &Flyout, cap: &Capability, page: &str) -> String {
         format!("OpenRGB   ·   {}", title(key))
     } else if page == "diagnostics" {
         [
-            cap.device.as_str(),
+            device_label(ui, s, &cap.device).as_str(),
             &cap.controller,
             &title(&cap.condition),
             &title(&cap.persistence),
@@ -862,19 +1028,6 @@ fn channel_detail(ui: &Flyout, cap: &Capability, page: &str) -> String {
         .join("   ·   ")
     } else {
         let hint = match cap.kind.as_str() {
-            "battery_full"
-                if cap.controller == "Lenovo PM Device" && cap.status == Status::Available =>
-            {
-                "windows_full_tip"
-            }
-            "battery_full"
-                if cap.controller == "thinkpad_acpi" && cap.status == Status::Available =>
-            {
-                "charge_ttl"
-            }
-            "battery_full" if cap.controller == "asus-wmi" && cap.status == Status::Available => {
-                "rog_full_tip"
-            }
             "display_refresh_rate" if safety::desktop_refresh(cap) && cap.writable => {
                 "refresh_confirm"
             }
@@ -885,7 +1038,11 @@ fn channel_detail(ui: &Flyout, cap: &Capability, page: &str) -> String {
             _ if safety::asus_command(cap) && cap.writable => "command",
             _ => &cap.condition,
         };
-        let context = title(hint);
+        let context = if cap.kind == "battery_full" {
+            battery::full_detail(ui, s, cap)
+        } else {
+            title(hint)
+        };
         // Keep device identity where it helps distinguish targets. Driver
         // names and transport details belong to the technical list.
         let device = match cap.device.as_str() {
@@ -894,7 +1051,7 @@ fn channel_detail(ui: &Flyout, cap: &Capability, page: &str) -> String {
             "keyboard" if cap.kind == "keyboard_backlight" => String::new(),
             "keyboard" => title("keyboard"),
             _ if cap.kind == "firmware" => String::new(),
-            _ => cap.device.clone(),
+            id => device_label(ui, s, id),
         };
         [device.as_str(), &context]
             .into_iter()
@@ -904,29 +1061,27 @@ fn channel_detail(ui: &Flyout, cap: &Capability, page: &str) -> String {
     }
 }
 
-fn append_channel(result: &mut Vec<Row>, ui: &Flyout, s: &Snapshot, cap: &Capability, page: &str) {
+pub(super) fn channel_value(ui: &Flyout, cap: &Capability, page: &str) -> String {
     let title = |key: &str| ui.global::<Words>().invoke_title(key.into()).to_string();
-    let header = page == "cooling" && safety::strix_header(cap);
-    let windows_plan = cap.kind == "performance_profile" && cap.controller == "Windows Power API";
-    let detail = channel_detail(ui, cap, page);
-    // The driver exposes a disable flag. Keep its raw polarity in diagnostics.
-    let mut v = match (page, cap.kind.as_str(), cap.current.as_bool()) {
-        _ if page != "diagnostics" && safety::asus_command(cap) => String::new(),
-        ("gpu", "gpu_dgpu_disable", Some(disabled)) => raw(&json!(!disabled)),
-        ("gpu", "gpu_dgpu_power_state", Some(on)) => if on { "D0" } else { "D3cold" }.into(),
-        ("battery", "battery_pause", Some(paused)) => {
-            if paused {
-                "paused".into()
-            } else {
-                "auto".into()
-            }
-        }
-        _ => raw(&cap.current),
-    };
-    if matches!(cap.kind.as_str(), "fan_curve_points" | "pump_curve_points")
-        && let Some(points) = cap.current.as_array()
+    let current = &cap.current;
+    if page != "diagnostics" && safety::asus_command(cap) {
+        return String::new();
+    }
+    if page == "light"
+        && let Some(label) = backlight_label(cap, current)
     {
-        v = points
+        return label.to_owned();
+    }
+    match (page, cap.kind.as_str(), current) {
+        // Keep the driver's raw disable flag in diagnostics.
+        ("gpu", "gpu_dgpu_disable", Value::Bool(disabled)) => raw(&json!(!disabled)),
+        ("gpu", "gpu_dgpu_power_state", Value::Bool(on)) => {
+            if *on { "D0" } else { "D3cold" }.into()
+        }
+        ("battery", "battery_pause", Value::Bool(paused)) => {
+            if *paused { "paused" } else { "auto" }.into()
+        }
+        (_, "fan_curve_points" | "pump_curve_points", Value::Array(points)) => points
             .iter()
             .filter_map(|point| {
                 let t = point.get("temperature_celsius")?.as_u64()?;
@@ -934,47 +1089,57 @@ fn append_channel(result: &mut Vec<Row>, ui: &Flyout, s: &Snapshot, cap: &Capabi
                 Some(format!("{t}°/{pwm}"))
             })
             .collect::<Vec<_>>()
-            .join("  ");
-    } else if cap.kind == "battery_charge_threshold"
-        && let Some([start, end]) = cap.current.as_array().map(Vec::as_slice)
-    {
-        v = format!("{start} – {end}%");
-    } else if cap.kind == "firmware" && cap.current.is_object() {
-        v = title(&raw(&cap.current["current"]));
-        if let Some(next) = cap.current["pending"].as_str() {
-            v.push_str(&format!(" → {}", title(next)));
+            .join("  "),
+        (_, "firmware", Value::Object(_)) => {
+            let value = title(&raw(&current["current"]));
+            if let Some(next) = current["pending"].as_str() {
+                format!("{value} → {}", title(next))
+            } else {
+                value
+            }
         }
-    }
-    if cap.current.is_number() && !cap.unit.is_empty() {
-        if cap.unit != "%" {
-            v.push(' ');
+        (_, _, Value::Number(_)) if !cap.unit.is_empty() => {
+            let space = if cap.unit == "%" { "" } else { " " };
+            format!("{current}{space}{}", title(&cap.unit))
         }
-        v.push_str(&title(&cap.unit));
+        // Providers may omit a unit when it is implicit in the control.
+        _ if windows_power_plan(cap) => control_label(cap, current),
+        _ => control_text(&cap.kind, current),
     }
+}
+
+fn append_channel(
+    result: &mut Vec<Row>,
+    ui: &Flyout,
+    s: &Snapshot,
+    cap: &Capability,
+    page: &str,
+) -> Option<Reason> {
+    let title = |key: &str| ui.global::<Words>().invoke_title(key.into()).to_string();
+    let detail = channel_detail(ui, s, cap, page);
+    let v = channel_value(ui, cap, page);
     let mut entry = row(
-        if page == "diagnostics" && !cap.id.is_empty() {
-            &cap.id
-        } else if windows_plan {
-            "windows.power_scheme"
-        } else if header
-            || matches!(
-                cap.kind.as_str(),
-                "cpu_power_limit" | "gpu_power_limit" | "gpu_temperature_target" | "firmware"
-            ) && !cap.device.is_empty()
+        // Some battery capability IDs embed a private driver generation.
+        if page == "diagnostics"
+            && !cap.id.is_empty()
+            && !cap.kind.starts_with("battery_")
+            && !cap.id.starts_with("windows.boost.scheme-")
         {
-            &cap.device
+            &cap.id
         } else {
-            &cap.kind
+            channel_title(cap)
         },
         &detail,
         &v,
     );
-    entry.literal_value = cap.kind == "fan_curve" && cap.verified && custom_curve(&v);
+    entry.literal_value = named_plan(cap, &cap.current)
+        || cap.kind == "fan_curve" && cap.verified && custom_curve(&v);
     if page == "diagnostics" {
         entry.status = raw(&json!(cap.status)).into();
         result.push(entry);
-        return;
+        return None;
     }
+    entry.shortcut = shortcuts::for_channel(ui, cap);
     // Resolve input aliases before evaluating access, including Windows
     // desktop controls and pending BIOS changes.
     let cap = if page == "input"
@@ -984,7 +1149,7 @@ fn append_channel(result: &mut Vec<Row>, ui: &Flyout, s: &Snapshot, cap: &Capabi
             entry.kind == "firmware"
                 && entry.device == cap.device
                 && entry.controller == cap.controller
-                && entry.writable
+                && (entry.writable || (ui.get_can_elevate_controls() && entry.choices.len() > 1))
         }) {
         entry.detail = title("input_bios_tip").into();
         bios
@@ -1008,32 +1173,17 @@ fn append_channel(result: &mut Vec<Row>, ui: &Flyout, s: &Snapshot, cap: &Capabi
         }
     }
     if matches!(access, Access::Writable | Access::Command) {
+        // Keep accessible names distinct and stable when a second pack or
+        // display is attached. Fan headers already use the device as title.
+        if !matches!(cap.device.as_str(), "" | "system") && entry.name != cap.device.as_str() {
+            entry.action_device = device_key(Some(s), &cap.device).as_ref().into();
+        }
         let mut buttons = controls(s, cap);
-        // Each Windows custom scheme has a full GUID. Separate rows
-        // keep the identifiers visible without a wide button strip.
-        if windows_plan {
-            buttons.retain(|button| {
-                if !button.label.starts_with("scheme-") {
-                    return true;
-                }
-                if page == "performance" {
-                    let mut plan = row(
-                        "custom_plan",
-                        button.label.as_str(),
-                        if button.selected { "active" } else { "" },
-                    );
-                    if !button.selected {
-                        let mut action = button.clone();
-                        action.label = "apply".into();
-                        plan.choices = model([action]);
-                    }
-                    result.push(plan);
-                }
-                false
-            });
-            if entry.value.starts_with("scheme-") {
-                entry.value = "custom_plan".into();
+        if let Some(notice) = panel_notice(s, cap, &mut buttons) {
+            if !entry.detail.is_empty() {
+                entry.detail.push_str("\n");
             }
+            entry.detail.push_str(&title(notice));
         }
         let extra_rates = cap.kind == "display_refresh_rate" && buttons.len() > 5;
         if extra_rates {
@@ -1067,19 +1217,10 @@ fn append_channel(result: &mut Vec<Row>, ui: &Flyout, s: &Snapshot, cap: &Capabi
                 false,
             ));
         }
-        if header && buttons.len() > 3 {
-            entry.choices = model(buttons.iter().take(3).cloned());
-            result.push(entry);
-            for group in buttons.chunks(3).skip(1) {
-                let mut extra = row(&cap.device, "", "");
-                extra.choices = model(group.iter().cloned());
-                result.push(extra);
-            }
-            return;
-        }
         entry.choices = model(buttons);
     }
     result.push(entry);
+    access.reason()
 }
 
 pub fn curve(ui: &Flyout, toml: &str) {
@@ -1116,24 +1257,62 @@ fn refresh_rows(previous: ModelRc<Row>, mut next: Vec<Row>) -> ModelRc<Row> {
     refresh(previous, next)
 }
 
+fn refresh_readings(previous: ModelRc<Reading>, mut next: Vec<Reading>) -> ModelRc<Reading> {
+    // Slint keeps focus on a repeater index. Preserve sensor positions when
+    // providers enumerate them differently, and rebuild on a real replacement.
+    if previous.row_count() > 0 && !next.is_empty() {
+        let order: std::collections::HashMap<_, _> = previous
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.id, i))
+            .collect();
+        let position = |r: &Reading| order.get(&r.id).copied().unwrap_or(usize::MAX);
+        next.sort_by_key(position);
+        if next.iter().enumerate().any(|(i, r)| position(r) != i) {
+            return model(next);
+        }
+    }
+    refresh(previous, next)
+}
+
+pub(super) fn clear_details(ui: &Flyout) {
+    ui.set_rows(Default::default());
+    ui.set_profile_page(Default::default());
+    ui.set_selected_rows(Default::default());
+    ui.set_needs_permission(false);
+    ui.set_readings(Default::default());
+    ui.set_board(Default::default());
+    ui.set_instruments(Default::default());
+    ui.set_packs(Default::default());
+    ui.set_lights(Default::default());
+    ui.set_graph(Default::default());
+    ui.set_missing_target(false);
+}
+
 pub fn render(ui: &Flyout, s: &Snapshot, page: &str, history: &History, minutes: u64) {
     let nav = navigation(s);
     ui.set_has_profiles(nav.contains(&"profiles"));
-    let page = if !ui.get_editor().is_empty()
-        || (!ui.get_target().kind.is_empty() && page == capability_page(&ui.get_target().kind))
-        || nav.contains(&page)
-        || matches!(page, "overview" | "all" | "shortcuts" | "updates" | "about")
+    // A disappearing device must not send the user home and erase the back
+    // stack. Retain its location, but discard actions from the last sample.
+    let unavailable = !nav.contains(&page)
+        && !matches!(page, "overview" | "all" | "shortcuts" | "updates" | "about");
+    if unavailable
+        && !ui.get_page_unavailable()
+        && ui.get_resume_offset() <= 0.
+        && ui.get_page() == page
+        && ui.get_online()
     {
-        page
-    } else {
-        "overview"
-    };
-    let pages = ui.get_pages();
-    if pages.row_count() != nav.len() || pages.iter().zip(&nav).any(|(old, new)| old != *new) {
-        ui.set_sections(model(super::directory::sections(&nav)));
-        ui.set_pages(model(nav.into_iter().map(SharedString::from)));
+        ui.set_resume_offset(ui.get_scroll_offset());
     }
+    ui.set_page_unavailable(unavailable);
+    render_flyout(ui, s);
+    super::receipt::destinations(ui, s, &nav);
     ui.set_page(page.into());
+    super::directory::render(ui, Some((s, &nav)));
+    if page == "diagnostics" {
+        diagnostics::render(ui, s, &nav);
+    }
+    diagnostics::entry_points(ui, s, &nav);
     ui.set_device(
         format!(
             "{} {}    ·    {}",
@@ -1143,11 +1322,16 @@ pub fn render(ui: &Flyout, s: &Snapshot, page: &str, history: &History, minutes:
         )
         .into(),
     );
-    render_flyout(ui, s);
     ui.set_connecting(false);
-    ui.set_timestamp(time(s.timestamp).into());
-    if page == "diagnostics" {
-        diagnostics::render(ui, s);
+    ui.set_timestamp(
+        local_time(s.timestamp)
+            .map(|time| time.format("%H:%M:%S").to_string().into())
+            .unwrap_or_default(),
+    );
+    if unavailable {
+        clear_details(ui);
+        ui.set_missing_target(!ui.get_target().kind.is_empty());
+        return;
     }
     if page == "board" {
         let board = &s.motherboard;
@@ -1166,11 +1350,15 @@ pub fn render(ui: &Flyout, s: &Snapshot, page: &str, history: &History, minutes:
     ui.set_instruments(refresh(ui.get_instruments(), instruments(ui, s, page)));
     ui.set_packs(refresh(
         ui.get_packs(),
-        if page == "battery" { packs(s) } else { vec![] },
+        if page == "battery" {
+            battery::packs(ui, s)
+        } else {
+            vec![]
+        },
     ));
     let mut selected = Vec::new();
     let previous = ui.get_rows();
-    let mut next = if matches!(
+    let (mut next, needs_permission) = if matches!(
         page,
         "overview"
             | "all"
@@ -1178,17 +1366,41 @@ pub fn render(ui: &Flyout, s: &Snapshot, page: &str, history: &History, minutes:
             | "updates"
             | "about"
             | "shortcuts"
+            | "profiles"
             | "share"
             | "monitoring"
     ) {
-        Vec::new()
+        (Vec::new(), false)
     } else {
         rows(ui, s, page, &mut selected)
     };
+    ui.set_needs_permission(needs_permission);
     let target = ui.get_target();
-    ui.set_missing_target(
-        !target.kind.is_empty() && capability_page(&target.kind) == page && selected.is_empty(),
-    );
+    let catalog = if page == "profiles" {
+        super::profiles::page(ui, s, &target.device)
+    } else {
+        Default::default()
+    };
+    let located = match target.kind.as_str() {
+        "profile" => catalog.items.iter().any(|item| item.targeted),
+        "rule" => {
+            if let Some(index) = next
+                .iter()
+                .position(|r| r.literal_name && r.name == target.device)
+            {
+                selected.push(next.remove(index));
+            }
+            !selected.is_empty()
+        }
+        _ => !selected.is_empty(),
+    };
+    ui.set_profile_page(catalog);
+    ui.set_target_label(if matches!(target.kind.as_str(), "profile" | "rule") {
+        target.device.clone()
+    } else {
+        device_label(ui, s, &target.device).into()
+    });
+    ui.set_missing_target(!target.kind.is_empty() && target_page(&target.kind) == page && !located);
     if target.kind == "rgb_color" && page == "light" {
         next.splice(..0, selected.drain(..));
     }
@@ -1207,7 +1419,7 @@ pub fn render(ui: &Flyout, s: &Snapshot, page: &str, history: &History, minutes:
     ui.set_lights(refresh(ui.get_lights(), lights));
     ui.set_rows(refresh_rows(previous, next));
     let strix = crate::core::strix(s);
-    ui.set_readings(refresh(
+    ui.set_readings(refresh_readings(
         ui.get_readings(),
         s.sensors
             .iter()
@@ -1231,7 +1443,7 @@ pub fn render(ui: &Flyout, s: &Snapshot, page: &str, history: &History, minutes:
                 {
                     ui.global::<Words>().invoke_title(x.device.as_str().into())
                 } else {
-                    x.name.as_str().into()
+                    sensor_name(s, x)
                 },
                 detail: if x.status == "cached" {
                     format!(
@@ -1241,7 +1453,7 @@ pub fn render(ui: &Flyout, s: &Snapshot, page: &str, history: &History, minutes:
                     )
                     .into()
                 } else {
-                    format!("{}   ·   {}", x.device, x.source).into()
+                    format!("{}   ·   {}", device_label(ui, s, &x.device), x.source).into()
                 },
                 low: reading(x.min, &x.unit).into(),
                 high: reading(x.max, &x.unit).into(),

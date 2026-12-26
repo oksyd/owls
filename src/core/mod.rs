@@ -168,6 +168,15 @@ pub enum Status {
     Blocked,
     Error,
 }
+/// The displayable part of a verified temporary charge task. A stopped
+/// automatic restore retains the old limits but has no scheduled deadline.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ChargeRestore {
+    pub start: Option<u8>,
+    pub end: u8,
+    pub deadline_ms: Option<u64>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Capability {
@@ -183,6 +192,11 @@ pub struct Capability {
     pub current: Value,
     pub default: Value,
     pub choices: Vec<String>,
+    /// Optional display names. Only the original choice keys identify writes.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub choice_labels: std::collections::BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub charge_restore: Option<ChargeRestore>,
     pub min: Option<i64>,
     pub max: Option<i64>,
     pub step: Option<i64>,

@@ -1,16 +1,53 @@
 import { LineEdit } from "std-widgets.slint";
-import { Theme, Button, Label, Caption } from "components.slint";
+import { Theme, Action, Button, Label, Caption, Words } from "components.slint";
+import { DisclosureArrow } from "flyout.slint";
 import { Preference } from "preferences.slint";
+
+component ReleaseNotes inherits Rectangle {
+    in property <string> notes;
+    private property <bool> expanded;
+    private property <length> preview: 48px;
+    changed notes => { root.expanded = false; }
+    height: body.height + 6px;
+    body := Caption {
+        x: 4px;
+        y: 3px;
+        width: root.width - 26px;
+        height: root.expanded ? self.preferred-height : min(self.preferred-height, root.preview);
+        text: root.notes;
+        wrap: word-wrap;
+        vertical-alignment: top;
+    }
+    if body.preferred-height > root.preview: Action {
+        accessible-id: "update-notes";
+        hint: @tr("Release notes");
+        accessible-expandable: true;
+        accessible-expanded: root.expanded;
+        accessible-action-expand => { root.expanded = !root.expanded; }
+        clicked => { self.focus(); root.expanded = !root.expanded; }
+        DisclosureArrow {
+            x: parent.width - self.width - 5px;
+            y: 5px;
+            expanded: root.expanded;
+        }
+    }
+}
 
 export component Updates inherits VerticalLayout {
     in property <string> app-version;
     in property <bool> check-updates;
     in property <string> http-proxy;
+    in property <bool> valid-proxy;
+    in property <[string]> pages;
+    callback navigate(string);
     in property <string> state;
     in property <string> version;
     in property <string> notes;
     in property <string> sha;
+    in property <string> download-size;
     in property <string> error;
+    in property <bool> settings-failed;
+    in property <string> write-error;
     in property <int> progress;
     callback action(string);
     callback revert();
@@ -23,15 +60,25 @@ export component Updates inherits VerticalLayout {
     private property <bool> available: state == "available" || state == "managed";
     private property <bool> manual: state == "manual";
     in-out property <string> proxy-text;
+    in-out property <string> proxy-test;
+    private property <bool> testing: proxy-test == "checking";
     private property <bool> changed-proxy: proxy-text != http-proxy;
+    private property <bool> proxy-rejected;
+    private property <bool> proxy-required: settings-failed || changed-proxy || invalid;
+    private property <bool> invalid: proxy-text != "" && !valid-proxy;
+    private property <bool> blocked: error == "policy" || error == "charging" || error == "graphics";
     private property <bool> show-sha;
     changed sha => { root.show-sha = false; }
 
     function save-proxy(value: string) {
+        if !root.valid-proxy { root.proxy-rejected = true; return; }
         root.save("http_proxy", value);
         // A previous download failure can still be visible after a successful
         // save, including when trimming leaves the saved proxy unchanged.
-        if root.error != "proxy" && root.error != "config" { root.proxy-text = root.http-proxy; }
+        if root.error != "proxy" && root.write-error != "http_proxy" {
+            root.proxy-test = "";
+            root.proxy-text = root.http-proxy;
+        }
     }
 
     pure function failure(code: string) -> string {
@@ -48,7 +95,6 @@ export component Updates inherits VerticalLayout {
         if code == "graphics" { return @tr("Switch Optimized graphics to a manual mode before restarting Owls."); }
         if code == "policy" { return @tr("End temporary full charge and switch Optimized graphics to a manual mode before restarting Owls."); }
         if code == "busy" { return @tr("Owls is busy. Try again after other changes finish."); }
-        if code == "config" { return @tr("Could not save update settings."); }
         return @tr("Update failed. Please try again.");
     }
 
@@ -59,7 +105,7 @@ export component Updates inherits VerticalLayout {
         Label { text: "Owls " + root.app-version; font-size: 15px; font-weight: 650; horizontal-stretch: 1; }
         if !root.manual && !root.running: Button {
             accessible-id: "update-check";
-            enabled: !root.changed-proxy;
+            enabled: !root.proxy-required;
             label: root.state == "error" ? @tr("Retry") : @tr("Check for updates");
             clicked => { root.action("check"); }
         }
@@ -79,13 +125,35 @@ export component Updates inherits VerticalLayout {
             color: Theme.info;
             horizontal-stretch: 1;
         }
-        if root.state != "checking" && root.version != "": Caption {
-            text: "Owls " + root.version;
+        if root.state != "checking" && (root.version != "" || root.download-size != ""): Caption {
+            text: root.version == "" ? root.download-size
+                : "Owls " + root.version + (root.download-size == "" ? "" : " · " + root.download-size);
             horizontal-alignment: right;
         }
     }
     if root.manual: Caption {
         text: @tr("This CPU does not support in-app updates. Download updates from GitHub Releases.");
+        wrap: word-wrap;
+    }
+    if !root.manual && root.settings-failed: HorizontalLayout {
+        spacing: 6px;
+        cross-axis-alignment: center;
+        Caption {
+            text: @tr("Checks and downloads are paused until you repair preferences.");
+            color: Theme.warning;
+            horizontal-stretch: 1;
+            wrap: word-wrap;
+        }
+        Button {
+            accessible-id: "update-settings";
+            label: Words.title("settings");
+            clicked => { root.navigate("settings"); }
+        }
+    }
+    if !root.manual && root.write-error != "": Caption {
+        accessible-id: "update-write-error";
+        text: @tr("Could not save update settings.");
+        color: Theme.error;
         wrap: word-wrap;
     }
     if root.state == "downloading": Rectangle {
@@ -104,20 +172,40 @@ export component Updates inherits VerticalLayout {
         color: root.state == "current" ? Theme.success : Theme.subtle;
         wrap: word-wrap;
     }
-    if root.state == "error" || root.error != "": Caption {
+    if root.error != "" && root.error != "proxy" && !(root.proxy-test != "" && root.error == "network"): Caption {
         text: root.failure(root.error);
         color: Theme.error;
         wrap: word-wrap;
+    }
+    if root.blocked && root.state == "available": HorizontalLayout {
+        alignment: start;
+        for page in root.pages: recovery := HorizontalLayout {
+            private property <bool> relevant: (page == "battery" && root.error != "graphics")
+                || (page == "gpu" && root.error != "charging");
+            padding-right: self.relevant ? 6px : 0px;
+            if recovery.relevant: Button {
+                accessible-id: "update-open-" + page;
+                label: Words.title(page);
+                symbol: Words.icon(page);
+                clicked => { root.navigate(page); }
+            }
+        }
     }
     if root.available: VerticalLayout {
         spacing: 4px;
         HorizontalLayout {
             cross-axis-alignment: center;
+            spacing: 6px;
             Label {
                 text: @tr("Version {} available", root.version);
                 color: Theme.info;
                 font-weight: 600;
                 horizontal-stretch: 1;
+            }
+            if root.download-size != "": Caption {
+                accessible-id: "update-size";
+                text: root.download-size;
+                width: self.preferred-width;
             }
             if root.sha != "": Button {
                 accessible-id: "update-sha";
@@ -139,29 +227,26 @@ export component Updates inherits VerticalLayout {
             wrap: char-wrap;
             min-width: 0px;
         }
-        if root.notes != "": Caption {
-            text: root.notes;
-            wrap: word-wrap;
-            max-lines: 3;
-        }
+        if root.notes != "": ReleaseNotes { notes: root.notes; }
         if root.state == "managed": Caption {
             text: @tr("Update via GitHub Releases or your package manager.");
             wrap: word-wrap;
         }
     }
-    if root.available || root.state == "error" || root.manual: HorizontalLayout {
+    if root.available || root.state == "error" || root.manual || root.settings-failed: HorizontalLayout {
         spacing: 6px;
         alignment: start;
         if root.state == "available": Button {
             accessible-id: "update-install";
             solid: true;
             label: root.retry-install ? @tr("Retry and restart") : @tr("Update and restart");
-            enabled: !root.changed-proxy;
+            enabled: !root.proxy-required;
             clicked => { root.action("install"); }
         }
         Button {
             accessible-id: "update-release";
             label: @tr("GitHub Releases");
+            enabled: !root.testing;
             clicked => { root.action("release"); }
         }
     }
@@ -169,7 +254,7 @@ export component Updates inherits VerticalLayout {
         accessible-id: "update-daily";
         hint: @tr("Check for updates daily");
         selected: root.check-updates;
-        enabled: root.state != "installing" && (root.check-updates || (!root.running && !root.changed-proxy));
+        enabled: root.state != "installing" && (root.check-updates || (!root.running && !root.proxy-required));
         clicked => { root.save("check_updates", root.check-updates ? "false" : "true"); }
     }
     if !root.manual: HorizontalLayout {
@@ -177,29 +262,48 @@ export component Updates inherits VerticalLayout {
         cross-axis-alignment: center;
         Label { text: @tr("HTTP proxy"); font-weight: 550; width: self.preferred-width; }
         Caption {
-            text: root.changed-proxy ? @tr("Save to apply")
+            text: root.invalid ? @tr("http://host:port")
+                : root.testing ? @tr("Checking…")
+                : root.changed-proxy ? @tr("Save to apply")
                 : root.http-proxy == "" ? @tr("Leave blank for direct access") : @tr("Checks and downloads only");
-            color: root.changed-proxy ? Theme.warning : Theme.subtle;
+            color: root.testing ? Theme.info : root.changed-proxy ? Theme.warning : Theme.subtle;
             horizontal-alignment: right;
+            horizontal-stretch: 1;
         }
+    }
+    // Leave room for both the host and port when the flyout is compact.
+    if !root.manual: LineEdit {
+        text <=> root.proxy-text;
+        accessible-id: "update-proxy";
+        min-width: 0px;
+        accessible-label: @tr("HTTP proxy");
+        placeholder-text: @tr("http://host:port");
+        enabled: !root.running && !root.testing;
+        edited(value) => {
+            root.proxy-rejected = false;
+            root.proxy-test = "";
+        }
+        changed has-focus => {
+            if !self.has-focus && root.invalid { root.proxy-rejected = true; }
+        }
+        accepted(value) => { if root.changed-proxy { root.save-proxy(value); } }
     }
     if !root.manual: HorizontalLayout {
         spacing: 5px;
         cross-axis-alignment: center;
-        LineEdit {
-            text <=> root.proxy-text;
-            accessible-id: "update-proxy";
-            min-width: 0px;
-            accessible-label: @tr("HTTP proxy");
-            placeholder-text: @tr("http://host:port");
+        if root.changed-proxy && root.valid-proxy: Button {
+            accessible-id: root.testing ? "proxy-cancel" : "proxy-test";
             enabled: !root.running;
-            accepted(value) => { if root.changed-proxy { root.save-proxy(value); } }
+            label: root.testing ? @tr("Cancel") : root.proxy-text == "" ? @tr("Test direct") : @tr("Test proxy");
+            clicked => { root.action(root.testing ? "cancel" : "test-proxy"); }
         }
+        Rectangle { horizontal-stretch: 1; }
         Button {
             accessible-id: root.changed-proxy ? "update-revert" : "update-clear";
             label: root.changed-proxy ? @tr("Revert") : @tr("Clear");
-            enabled: !root.running && (root.changed-proxy || root.http-proxy != "");
+            enabled: !root.running && !root.testing && (root.changed-proxy || root.http-proxy != "");
             clicked => {
+                root.proxy-test = "";
                 if root.changed-proxy { root.revert(); }
                 else { root.proxy-text = ""; }
             }
@@ -207,10 +311,23 @@ export component Updates inherits VerticalLayout {
         Button {
             accessible-id: "update-save";
             label: @tr("Save");
-            enabled: !root.running && root.changed-proxy;
+            enabled: !root.running && !root.testing && root.changed-proxy && root.valid-proxy;
             solid: self.enabled;
             clicked => { root.save-proxy(root.proxy-text); }
         }
+    }
+    if !root.manual && root.changed-proxy && root.proxy-test != "" && !root.testing: Caption {
+        accessible-id: "proxy-result";
+        text: root.proxy-test == "ok" ? @tr("GitHub check succeeded.") : root.failure(root.proxy-test);
+        color: root.proxy-test == "ok" ? Theme.success : Theme.error;
+        wrap: word-wrap;
+    }
+    if !root.manual && ((root.invalid && root.proxy-rejected)
+        || (!root.changed-proxy && (root.error == "proxy" || root.invalid))): Caption {
+        accessible-id: "proxy-invalid";
+        text: root.failure("proxy");
+        color: Theme.error;
+        wrap: word-wrap;
     }
     Rectangle { height: 5px; }
     Rectangle { height: 1px; background: Theme.border; }

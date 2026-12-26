@@ -1,6 +1,6 @@
 import { Brightness, LevelChange } from "levels.slint";
 import { AutomationBar } from "automation.slint";
-import { ColorChoice } from "lighting.slint";
+import { ColorPalette } from "lighting.slint";
 import { HomeItem, Theme, Action, Button, Words, Label, NumberLabel, Caption, Metric, Row, Choice, GraphicsState } from "components.slint";
 import { Mark, Arrow, Quick, ModeBar, QuickState } from "flyout.slint";
 
@@ -46,17 +46,14 @@ export component Readouts inherits Action {
 }
 
 component Presets inherits Rectangle {
+    in property <string> device;
     in property <bool> prominent;
     in property <string> name;
     in property <[Choice]> choices;
     in property <bool> busy;
+    private property <int> focus-target: -1;
     callback submit(string);
-    private property <bool> levels: name == "keyboard_backlight" && choices.length == 4
-        && choices[0].label == "0" && choices[1].label == "1" && choices[2].label == "2" && choices[3].label == "3";
-    pure function title(key: string, index: int) -> string {
-        if root.levels {
-            return index == 0 ? Words.title("off") : index == 1 ? @tr("Low") : index == 2 ? @tr("Mid") : @tr("High");
-        }
+    pure function title(key: string) -> string {
         if root.name == "gpu" {
             if key == "eco" { return @tr("iGPU"); }
             if key == "auto" { return @tr("Auto"); }
@@ -70,8 +67,12 @@ component Presets inherits Rectangle {
         padding: 2px;
         spacing: 2px;
         for choice[i] in root.choices: item := Action {
-            private property <string> text: root.title(choice.label, i);
-            accessible-id: "quick-" + root.name + "-" + (root.name == "gpu" ? choice.label : "" + i);
+            private property <string> text: root.title(choice.label);
+            group-index: i;
+            group-size: root.choices.length;
+            focus-target <=> root.focus-target;
+            accessible-id: "quick-" + root.name + "-" + (root.device == "" ? "" : root.device + "-")
+                + (root.name == "gpu" ? choice.label : "" + i);
             accessible-role: radio-button;
             accessible-checkable: true;
             accessible-checked: choice.selected;
@@ -82,7 +83,10 @@ component Presets inherits Rectangle {
             marked: true;
             prominent: root.prominent;
             enabled: !root.busy && choice.token != "";
+            opacity: choice.token == "" ? 0.55 : 1;
             hint: root.name == "gpu" ? Quick.gpu(choice.label) + " · " + Quick.subtitle(choice.label) : item.text;
+            accessible-label: Words.title(root.name == "gpu" ? "gpu_switch" : root.name)
+                + (root.device == "" ? "" : " · " + Words.title(root.device)) + " · " + item.hint;
             Tooltip { text: @markdown("\{item.hint}"); }
             clicked => { if !choice.selected { root.submit(choice.token); } }
             HorizontalLayout {
@@ -172,6 +176,7 @@ component GraphicsControl inherits VerticalLayout {
 
 component Shortcut inherits Rectangle {
     in property <Row> channel;
+    in property <bool> windows-plan;
     in property <bool> busy;
     in property <bool> last;
     in property <bool> show-device;
@@ -189,16 +194,11 @@ component Shortcut inherits Rectangle {
     private property <bool> single: cooling && count == 1 && !channel.choices[0].selected;
     private property <bool> details-only: !(presets || slider || single || colors);
     private property <string> title: cooling ? Words.title(channel.detail)
-        : kind == "thermal_profile" ? @tr("ROG performance")
-        : kind == "keyboard_backlight" ? @tr("Backlight")
-        : kind == "display_brightness" ? @tr("Brightness")
-        : kind == "display_privacy_guard" ? @tr("Privacy filter")
-        : kind == "trackpoint_scroll" ? @tr("Middle scroll")
-        : kind == "rgb_color" ? @tr("Static color")
-        : kind == "battery_charge_threshold" ? @tr("Thresholds") : Words.title(kind);
+        : windows-plan ? Words.title("windows.power_scheme") : Words.quick-title(kind);
     private property <string> current: channel.literal-value ? channel.value : Words.title(channel.value);
     in-out property <LevelChange> level-draft;
-    private property <string> note: channel.status == "compatibility" ? ""
+    private property <string> note: stacked && channel.notice != "" ? Words.title(channel.notice)
+        : channel.status == "compatibility" ? ""
         : channel.status != "available" ? Words.title(channel.status)
         : channel.value == "command" ? ""
         : cooling ? current : !details-only && !stacked && !slider && !channel.has-preset ? current : "";
@@ -213,7 +213,8 @@ component Shortcut inherits Rectangle {
         width: root.details-only || root.stacked ? root.width : root.width - (root.single ? 107px : root.space + 4px);
         accessible-id: "quick-details-" + root.kind + (root.show-device || root.cooling ? "-" + root.channel.detail : "");
         enabled: !root.busy;
-        hint: root.title + (root.show-device ? " · " + root.channel.detail : "") + " " + root.current;
+        hint: root.title + (root.show-device ? " · " + Words.title(root.channel.detail) : "") + " " + root.current
+            + (root.channel.notice == "" ? "" : " · " + Words.title(root.channel.notice));
         Tooltip { text: @markdown("\{parent.hint}"); }
         clicked => { root.details(); }
         HorizontalLayout {
@@ -258,22 +259,24 @@ component Shortcut inherits Rectangle {
         height: 34px;
         busy: root.busy;
         channel: root.channel;
+        device: root.show-device ? root.channel.detail : "";
         level-draft <=> root.level-draft;
         submit(token) => { root.submit(token); }
     }
-    if root.colors: HorizontalLayout {
+    if root.colors: ColorPalette {
         x: root.width - root.space;
         width: root.space;
         height: 36px;
         alignment: space-around;
-        for choice[i] in root.channel.choices: ColorChoice {
-            accessible-id: "quick-rgb_color-" + i;
-            item: choice;
-            enabled: !root.busy && choice.token != "";
-            clicked => { if !choice.selected { root.submit(choice.token); } }
-        }
+        choices: root.channel.choices;
+        quick: true;
+        title: root.title;
+        device: root.show-device ? root.channel.detail : "";
+        busy: root.busy;
+        submit(token) => { root.submit(token); }
     }
     if root.presets: Presets {
+        device: root.show-device ? root.channel.detail : "";
         y: root.stacked ? 38px : (root.height - self.height) / 2;
         x: root.width - self.width;
         width: root.stacked ? root.width : root.space;
@@ -313,25 +316,33 @@ export component Home inherits VerticalLayout {
     if root.automation && (root.items.length == 0 || root.items[0].kind != "performance_profile"): AutomationBar {
         data: root.data.automation;
         busy: root.busy;
+        inspect(name) => { root.locate("rule", name); }
         navigate(name) => { root.navigate(name); }
         submit(token) => { root.submit(token); }
     }
     private property <bool> modes: data.mode.has-preset && data.mode.choices.length <= 6;
     for item[i] in root.items: VerticalLayout {
+        if item.kind == "performance_profile" && root.modes && root.data.windows-plan: Caption {
+            text: Words.title("windows.power_scheme");
+            height: 22px;
+        }
         if item.kind == "performance_profile" && root.modes: ModeBar {
             prominent: i == 0;
             channel: root.data.mode;
+            title: Words.title(root.data.windows-plan ? "windows.power_scheme" : item.kind);
             busy: root.busy;
             submit(token) => { root.submit(token); }
         }
         if item.kind == "performance_profile" && !root.modes: Shortcut {
             channel: root.data.mode;
+            windows-plan: root.data.windows-plan;
             busy: root.busy;
             details => { root.navigate("performance"); }
         }
         if i == 0 && item.kind == "performance_profile" && root.automation: AutomationBar {
             data: root.data.automation;
             busy: root.busy;
+            inspect(name) => { root.locate("rule", name); }
             navigate(name) => { root.navigate(name); }
             submit(token) => { root.submit(token); }
         }

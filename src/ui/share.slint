@@ -1,13 +1,29 @@
 import { Theme, Words, Button, Label, Caption } from "components.slint";
 import { Preference } from "preferences.slint";
+import { SheetScroll } from "panels.slint";
 
 export struct ShareOptions {
-    memory: bool, invert: bool, hide-bios: bool, vendor: string, die: string, gpu: string,
+    memory: bool, invert: bool, essentials: bool, hide-board: bool, hide-bios: bool,
+    vendor: string, die: string, gpu: string,
+}
+
+component CardChoice inherits Button {
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: self.selected;
+    segment: true;
+    horizontal-stretch: 1;
 }
 
 export component Share inherits VerticalLayout {
     in-out property <ShareOptions> options;
     in property <image> picture;
+    in property <string> summary;
+    in property <bool> has-board;
+    in property <bool> has-bios;
+    in-out property <bool> text-mode;
+    private property <bool> empty: summary == "";
+    private property <bool> show-text: text-mode || render-failed;
     in property <bool> ready;
     in property <bool> render-failed;
     in property <string> adapter;
@@ -19,32 +35,60 @@ export component Share inherits VerticalLayout {
     private property <bool> failed: status == "save-error" || status == "copy-error"
         || status == "save-full" || status == "save-denied" || status == "folder-error"
         || status == "missing" || status == "path-error";
-    private property <bool> receipt: !editing && !render-failed && saved != ""
-        && (!failed || status == "folder-error" || status == "missing" || status == "path-error");
+    // A clipboard or repeat-save failure does not invalidate the last PNG.
+    private property <bool> receipt: !editing && !render-failed && saved != "";
     in property <length> size;
     in property <bool> exporting;
+    in property <bool> can-export;
+    private property <bool> publishing: exporting && (status == "saving" || status == "copying");
+    private property <bool> annotated: options.vendor != "" || options.die != "";
+    // Only the annotations participate in Undo. Restoring a note must
+    // never undo a more recent decision to hide a board or BIOS.
+    private property <{ vendor: string, die: string }> cleared;
+    private property <bool> can-undo: cleared.vendor != "" || cleared.die != "";
+    changed editing => { if !root.editing { root.cleared = {}; } }
+    function set-notes(vendor: string, die: string) {
+        root.options.vendor = vendor;
+        root.options.die = die;
+        root.cleared = {};
+        root.action("refresh");
+    }
+    private property <int> card-focus: -1;
+    private property <string> omissions: options.memory
+        ? @tr("Hides the CPU, board, BIOS, modules, slots, chip details and notes.")
+        : @tr("Hides the board, BIOS, storage, OS, memory chip details and notes.");
+    function toggle-essentials() {
+        root.options.essentials = !root.options.essentials;
+        root.action("refresh");
+    }
     spacing: 6px;
 
     HorizontalLayout {
         spacing: 6px;
-        Button {
+        CardChoice {
             accessible-id: "share-system";
-            label: @tr("System specs");
-            segment: true;
+            group-index: 0;
+            group-size: 2;
+            focus-target <=> root.card-focus;
+            enabled: !root.publishing;
+            label: @tr("Card" => "System");
+            hint: @tr("System specs");
             selected: !root.options.memory;
-            horizontal-stretch: 1;
             clicked => {
                 root.options.memory = false;
                 root.editing = false;
                 root.action("refresh");
             }
         }
-        Button {
+        CardChoice {
             accessible-id: "share-memory";
-            label: @tr("Memory specs");
-            segment: true;
+            group-index: 1;
+            group-size: 2;
+            focus-target <=> root.card-focus;
+            enabled: !root.publishing;
+            label: @tr("Memory");
+            hint: @tr("Memory specs");
             selected: root.options.memory;
-            horizontal-stretch: 1;
             clicked => {
                 root.options.memory = true;
                 root.editing = false;
@@ -52,11 +96,44 @@ export component Share inherits VerticalLayout {
             }
         }
         Button {
+            accessible-id: "share-essentials";
+            accessible-role: switch;
+            accessible-checkable: true;
+            accessible-checked: self.selected;
+            hint: @tr("Essentials only") + "\n\n" + root.omissions;
+            selected: root.options.essentials;
+            solid: self.selected;
+            enabled: !root.publishing;
+            width: 32px;
+            segment: true;
+            symbol: @image-url("assets/icons/shield-check.svg");
+            clicked => { root.toggle-essentials(); }
+        }
+        Button {
+            accessible-id: "share-format";
+            enabled: !root.empty;
+            label: root.show-text ? "PNG" : @tr("Text");
+            hint: root.show-text ? @tr("Preview PNG") : @tr("Preview copied text");
+            width: 50px;
+            segment: true;
+            clicked => {
+                root.text-mode = !root.show-text;
+                root.editing = false;
+                if root.render-failed { root.action("retry"); }
+            }
+        }
+        Button {
             accessible-id: "share-theme";
+            enabled: !root.publishing;
             hint: @tr("Switch card theme");
             width: 32px;
             segment: true;
-            clicked => { root.options.invert = !root.options.invert; root.action("refresh"); }
+            clicked => {
+                root.text-mode = false;
+                root.editing = false;
+                root.options.invert = !root.options.invert;
+                root.action("refresh");
+            }
             Path {
                 width: 17px;
                 height: 17px;
@@ -70,72 +147,164 @@ export component Share inherits VerticalLayout {
         }
         Button {
             accessible-id: "share-options";
+            enabled: !root.publishing;
             hint: @tr("Card options");
             width: 32px;
             segment: true;
             symbol: Words.icon("settings");
             selected: root.editing;
+            accessible-checkable: true;
+            accessible-checked: self.selected;
             clicked => { root.editing = !root.editing; }
         }
     }
-    if root.editing: VerticalLayout {
-        height: max(root.size, 300px);
-        padding: 6px;
-        spacing: 6px;
-        Preference {
-            accessible-id: "share-bios";
-            hint: @tr("Include BIOS version");
-            selected: !root.options.hide-bios;
-            clicked => { root.options.hide-bios = !root.options.hide-bios; root.action("refresh"); }
+    if root.editing: settings := SheetScroll {
+        height: root.size;
+        content-height: controls.preferred-height;
+        function reveal(offset: length, extent: length) {
+            self.content-y = clamp(self.content-y, -offset, self.visible-height - offset - extent);
         }
-        if !root.options.memory && root.next-adapter != "": Button {
-            accessible-id: "share-gpu";
-            hint: @tr("Switch graphics card");
-            height: 34px;
-            horizontal-stretch: 1;
-            clicked => { root.options.gpu = root.next-adapter; root.action("refresh"); }
-            HorizontalLayout {
-                padding-left: 9px;
-                padding-right: 9px;
-                spacing: 8px;
-                cross-axis-alignment: center;
-                Image { source: Words.icon("gpu"); width: 17px; height: 17px; colorize: Theme.control; }
-                Label { text: root.adapter; horizontal-stretch: 1; }
-                Label { text: "›"; font-size: 20px; width: self.preferred-width; }
+        controls := VerticalLayout {
+            x: 0px;
+            width: settings.visible-width - 5px;
+            height: self.preferred-height;
+            padding: root.size >= 300px ? 6px : 2px;
+            spacing: root.size >= 300px ? 6px : 3px;
+            if root.options.essentials: VerticalLayout {
+                spacing: controls.spacing;
+                Label { text: @tr("Essentials only"); font-weight: 600; }
+                Caption { text: root.omissions; wrap: word-wrap; }
+                Button {
+                    accessible-id: "share-restore-details";
+                    label: @tr("Restore selected details");
+                    enabled: !root.publishing;
+                    clicked => { root.toggle-essentials(); }
+                }
             }
-        }
-        Rectangle { height: 1px; background: Theme.border; }
-        Label { text: @tr("DRAM manufacturer"); font-weight: 600; }
-        HorizontalLayout {
-            spacing: 3px;
-            for name in ["", "SK hynix", "Samsung", "Micron"]: Button {
-                accessible-id: "share-vendor-" + name;
-                label: name == "" ? @tr("Auto") : name;
-                selected: root.options.vendor == name;
-                segment: true;
+            if !root.options.essentials && (root.has-board || root.has-bios): HorizontalLayout {
+                spacing: 12px;
+                if root.has-board: Preference {
+                    horizontal-stretch: 1;
+                    changed focused => { if self.focused { settings.content-y = 0px; } }
+                    accessible-id: "share-board";
+                    accessible-label: @tr("Include motherboard model");
+                    hint: @tr("Board model");
+                    selected: !root.options.hide-board;
+                    clicked => { root.options.hide-board = !root.options.hide-board; root.action("refresh"); }
+                }
+                if root.has-bios: Preference {
+                    horizontal-stretch: 1;
+                    changed focused => { if self.focused { settings.content-y = 0px; } }
+                    accessible-id: "share-bios";
+                    accessible-label: @tr("Include BIOS version");
+                    hint: @tr("BIOS version");
+                    selected: !root.options.hide-bios;
+                    clicked => { root.options.hide-bios = !root.options.hide-bios; root.action("refresh"); }
+                }
+            }
+            if !root.options.memory && root.next-adapter != "": Button {
+                accessible-id: "share-gpu";
+                changed focused => { if self.focused { settings.reveal(self.y, self.height); } }
+                hint: @tr("Switch graphics card");
+                height: 34px;
                 horizontal-stretch: 1;
-                clicked => { root.options.vendor = name; root.action("refresh"); }
+                clicked => { root.options.gpu = root.next-adapter; root.action("refresh"); }
+                HorizontalLayout {
+                    padding-left: 9px;
+                    padding-right: 9px;
+                    spacing: 8px;
+                    cross-axis-alignment: center;
+                    Image { source: Words.icon("gpu"); width: 17px; height: 17px; colorize: Theme.control; }
+                    Label { text: root.adapter; horizontal-stretch: 1; }
+                    Label { text: "›"; font-size: 20px; width: self.preferred-width; }
+                }
+            }
+            if !root.options.essentials: notes := VerticalLayout {
+                spacing: controls.spacing;
+                if root.has-board || root.has-bios || (!root.options.memory && root.next-adapter != ""): Rectangle { height: 1px; background: Theme.border; }
+                Label { text: @tr("DRAM manufacturer"); font-weight: 600; }
+                vendors := HorizontalLayout {
+                    private property <int> requested: -1;
+                    private property <[string]> names: ["", "SK hynix", "Samsung", "Micron"];
+                    spacing: 3px;
+                    for name[i] in vendors.names: CardChoice {
+                        accessible-id: "share-vendor-" + name;
+                        group-index: i;
+                        group-size: vendors.names.length;
+                        focus-target <=> vendors.requested;
+                        changed focused => { if self.focused { settings.reveal(notes.y + vendors.y, vendors.height); } }
+                        label: name == "" ? @tr("Auto") : name;
+                        selected: root.options.vendor == name;
+                        clicked => { root.set-notes(name, root.options.die); }
+                    }
+                }
+                Label { text: @tr("Die revision"); font-weight: 600; }
+                revisions := HorizontalLayout {
+                    private property <int> requested: -1;
+                    private property <[string]> names: ["", "A", "M", "B", "C", "D", "E"];
+                    spacing: 3px;
+                    for die[i] in revisions.names: CardChoice {
+                        accessible-id: "share-die-" + die;
+                        group-index: i;
+                        group-size: revisions.names.length;
+                        focus-target <=> revisions.requested;
+                        changed focused => { if self.focused { settings.reveal(notes.y + revisions.y, revisions.height); } }
+                        label: die == "" ? @tr("Off") : die;
+                        selected: root.options.die == die;
+                        clicked => { root.set-notes(root.options.vendor, die); }
+                    }
+                }
+                Caption {
+                    text: @tr("Manual entries are marked on the card and kept until you quit. Presets do not show live timings.");
+                    wrap: word-wrap;
+                }
             }
         }
-        Label { text: @tr("Die revision"); font-weight: 600; }
-        HorizontalLayout {
-            spacing: 3px;
-            for die in ["", "A", "M", "B", "C", "D", "E"]: Button {
-                accessible-id: "share-die-" + die;
-                label: die == "" ? @tr("Off") : die;
-                selected: root.options.die == die;
-                segment: true;
-                horizontal-stretch: 1;
-                clicked => { root.options.die = die; root.action("refresh"); }
-            }
-        }
-        Caption {
-            text: @tr("Manual entries are marked on the card and cleared when you leave. Presets do not show live timings.");
-            wrap: word-wrap;
-        }
-        Rectangle { vertical-stretch: 1; }
     }
-    if !root.editing: Rectangle {
+    if !root.editing && root.empty: Rectangle {
+        height: root.size;
+        border-radius: 12px;
+        background: Theme.raised;
+        Label {
+            accessible-id: "share-empty";
+            width: parent.width - 40px;
+            text: @tr("No details to share. Try the other card or check Card options.");
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+    }
+    if !root.editing && !root.empty && root.show-text: FocusScope {
+        height: root.size;
+        key-pressed(event) => {
+            if preview.scroll-key(event.text) { return accept; }
+            return reject;
+        }
+        Rectangle {
+            background: Theme.raised;
+            border-radius: 12px;
+            border-color: parent.has-focus ? Theme.focus : Theme.border;
+            border-width: 1px;
+            preview := SheetScroll {
+                x: 10px;
+                y: 9px;
+                width: parent.width - 14px;
+                height: parent.height - 18px;
+                content-height: copy-label.preferred-height;
+                copy-label := Label {
+                    accessible-role: text;
+                    accessible-id: "share-text-preview";
+                    accessible-label: root.summary;
+                    width: preview.visible-width - 9px;
+                    height: self.preferred-height;
+                    wrap: word-wrap;
+                    overflow: clip;
+                    text: root.summary;
+                    changed text => { preview.content-y = 0px; }
+                }
+            }
+        }
+    }
+    if !root.editing && !root.empty && !root.show-text: Rectangle {
         height: root.size;
         Rectangle {
             width: root.size;
@@ -144,22 +313,9 @@ export component Share inherits VerticalLayout {
             background: Theme.raised;
             clip: true;
             if root.ready: Image { source: root.picture; width: 100%; height: 100%; }
-            if !root.ready && !root.render-failed: Caption {
+            if !root.ready: Caption {
                 horizontal-alignment: center;
                 text: @tr("Preparing preview…");
-            }
-            if root.render-failed: VerticalLayout {
-                alignment: center;
-                spacing: 12px;
-                Caption { horizontal-alignment: center; text: @tr("Could not render card"); }
-                HorizontalLayout {
-                    alignment: center;
-                    Button {
-                        accessible-id: "share-retry";
-                        label: @tr("Retry");
-                        clicked => { root.action("retry"); }
-                    }
-                }
             }
             Rectangle { border-radius: 12px; border-width: 1px; border-color: Theme.border; }
         }
@@ -170,8 +326,11 @@ export component Share inherits VerticalLayout {
         offer := Caption {
             horizontal-stretch: 1;
             horizontal-alignment: root.receipt ? left : center;
-            color: root.editing || root.status == "" ? Theme.subtle : root.failed ? Theme.error : Theme.success;
-            text: root.editing ? @tr("Generated locally. No serial numbers or device IDs.")
+            color: root.editing || root.status == "" ? Theme.subtle
+                : root.exporting ? Theme.info : root.failed ? Theme.error : Theme.success;
+            text: root.editing || root.empty ? @tr("Generated locally. No serial numbers or device IDs.")
+                : root.status == "saving" ? @tr("Saving PNG…")
+                : root.status == "copying" ? @tr("Copying…")
                 : root.status == "saved" ? @tr("PNG saved")
                 : root.status == "image" ? @tr("Image copied")
                 : root.status == "text" ? @tr("Text copied")
@@ -182,11 +341,20 @@ export component Share inherits VerticalLayout {
                 : root.status == "save-denied" ? @tr("Cannot save PNG. Check folder permissions.")
                 : root.status == "save-full" ? @tr("Disk full. Free up space and try again.")
                 : root.status == "save-error" ? @tr("Cannot save PNG. Try copying the image.")
+                : root.status == "copy-error" && (!root.ready || root.receipt) ? @tr("Clipboard unavailable.")
                 : root.status == "copy-error" ? @tr("Clipboard unavailable. Try saving a PNG.")
-                : root.render-failed ? @tr("You can still copy the text.")
+                : root.render-failed ? @tr("Could not render card")
                 : root.receipt ? @tr("Last PNG")
-                : @tr("Generated locally") + "   ·   1200 × 1200 PNG";
+                : root.options.essentials ? (root.options.memory ? @tr("Memory only · No models or notes") : @tr("CPU, graphics and RAM only · No notes"))
+                : @tr("Generated locally") + "   ·   " + (root.show-text ? @tr("Text") : "1200 × 1200 PNG");
             Tooltip { text: @markdown("\{offer.text}"); }
+        }
+        if !root.editing && root.render-failed: Button {
+            accessible-id: "share-retry";
+            height: 24px;
+            segment: true;
+            label: @tr("Retry");
+            clicked => { root.action("retry"); }
         }
         if root.receipt: Button {
             accessible-id: "share-folder";
@@ -194,7 +362,7 @@ export component Share inherits VerticalLayout {
             segment: true;
             label: @tr("Open folder");
             hint: self.label + " · " + root.saved;
-            enabled: !root.exporting;
+            enabled: root.can-export;
             clicked => { root.action("folder"); }
         }
         if root.receipt: Button {
@@ -203,17 +371,36 @@ export component Share inherits VerticalLayout {
             segment: true;
             label: @tr("Copy path");
             hint: self.label + " · " + root.saved;
-            enabled: !root.exporting;
+            enabled: root.can-export;
             clicked => { root.action("path"); }
         }
     }
-    if root.editing: Button {
-        accessible-id: "share-done";
-        height: 36px;
-        horizontal-stretch: 1;
-        label: @tr("Preview");
-        solid: true;
-        clicked => { root.editing = false; }
+    if root.editing: HorizontalLayout {
+        spacing: 6px;
+        if (root.annotated || root.can-undo) && !root.options.essentials: Button {
+            accessible-id: root.can-undo ? "share-undo-clear" : "share-clear-notes";
+            label: root.can-undo ? @tr("Undo") : @tr("Clear notes");
+            hint: root.can-undo ? self.label + " · " + @tr("Clear notes") : self.label;
+            height: 36px;
+            clicked => {
+                if root.can-undo {
+                    root.set-notes(root.cleared.vendor, root.cleared.die);
+                } else {
+                    root.cleared = { vendor: root.options.vendor, die: root.options.die };
+                    root.options.vendor = "";
+                    root.options.die = "";
+                    root.action("refresh");
+                }
+            }
+        }
+        Button {
+            accessible-id: "share-done";
+            height: 36px;
+            horizontal-stretch: 1;
+            label: @tr("Preview");
+            solid: true;
+            clicked => { root.editing = false; }
+        }
     }
     if !root.editing: HorizontalLayout {
         spacing: 6px;
@@ -222,7 +409,9 @@ export component Share inherits VerticalLayout {
             height: 36px;
             horizontal-stretch: 1;
             label: @tr("Copy text");
-            enabled: !root.exporting;
+            hint: self.label + (root.show-text ? " · Ctrl+C" : "");
+            solid: root.show-text;
+            enabled: root.can-export;
             clicked => { root.action("text"); }
         }
         Button {
@@ -230,7 +419,8 @@ export component Share inherits VerticalLayout {
             height: 36px;
             horizontal-stretch: 1;
             label: @tr("Save PNG");
-            enabled: root.ready && !root.exporting;
+            hint: self.label + " · Ctrl+S";
+            enabled: root.can-export && root.ready;
             clicked => { root.action("save"); }
         }
         Button {
@@ -238,8 +428,9 @@ export component Share inherits VerticalLayout {
             height: 36px;
             horizontal-stretch: 1;
             label: @tr("Copy image");
-            solid: true;
-            enabled: root.ready && !root.exporting;
+            hint: self.label + (root.show-text ? "" : " · Ctrl+C");
+            solid: !root.show-text;
+            enabled: root.can-export && root.ready;
             clicked => { root.action("image"); }
         }
     }

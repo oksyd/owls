@@ -1,0 +1,117 @@
+import { Theme, Words, Label, Caption } from "components.slint";
+
+export struct PlannedChange {
+    kind: string, device: string, previous: string, requested: string, note: string,
+    unchanged: bool,
+}
+
+export struct ChangePlan {
+    profile: string, override-minutes: string, entries: [PlannedChange],
+    unchanged: int, display-change: bool, may-restart: bool,
+}
+
+component ValueColumn inherits VerticalLayout {
+    in property <string> value-id;
+    in property <string> heading;
+    in property <string> reading;
+    in property <bool> requested;
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    min-width: 0px;
+    spacing: 2px;
+    if root.heading != "": Caption { text: root.heading; wrap: word-wrap; }
+    Label {
+        accessible-id: root.value-id;
+        text: root.reading;
+        font-size: 15px;
+        font-weight: root.requested ? 650 : 450;
+        wrap: char-wrap;
+        overflow: clip;
+    }
+}
+
+export component PlanView inherits VerticalLayout {
+    in property <ChangePlan> plan;
+    spacing: 10px;
+    if root.plan.profile != "": HorizontalLayout {
+        spacing: 8px;
+        Label {
+            accessible-id: "plan-profile";
+            text: root.plan.profile;
+            horizontal-stretch: 1;
+            wrap: char-wrap;
+            font-weight: 650;
+            font-size: 15px;
+        }
+        if root.plan.entries.length > 1 || root.plan.unchanged > 0: Caption {
+            accessible-id: "plan-summary";
+            width: min(self.preferred-width, root.width * 0.56);
+            text: root.plan.unchanged == 0 ? @tr("{} settings", root.plan.entries.length)
+                : root.plan.unchanged == root.plan.entries.length ? @tr("All settings already match")
+                : @tr("{} of {} unchanged", root.plan.unchanged, root.plan.entries.length);
+            horizontal-alignment: right;
+            wrap: word-wrap;
+            overflow: clip;
+        }
+    }
+    if root.plan.override-minutes != "": Label {
+        accessible-id: "plan-pause";
+        text: @tr("Applying these changes pauses automation for {} minutes. You can resume it early.", root.plan.override-minutes);
+        wrap: word-wrap;
+        color: Theme.warning;
+    }
+    for line[i] in root.plan.entries: entry := VerticalLayout {
+        private property <bool> same-route: line.kind == "gpu_switch" && line.previous == line.requested;
+        spacing: 6px;
+        if i > 0 || root.plan.profile != "" || root.plan.override-minutes != "": Rectangle { height: 1px; background: Theme.border; }
+        HorizontalLayout {
+            spacing: 6px;
+            Label {
+                accessible-id: "plan-setting-" + i;
+                text: Words.title(line.kind) + (line.device == "" ? "" : " · " + Words.title(line.device));
+                horizontal-stretch: 1;
+                color: line.unchanged ? Theme.subtle : Theme.text;
+                font-weight: line.unchanged ? 450 : 600;
+                wrap: word-wrap;
+            }
+            if line.unchanged: Caption {
+                accessible-id: "plan-unchanged-" + i;
+                width: min(self.preferred-width, root.width * 0.50);
+                text: Words.title("unchanged") + " · " + line.requested;
+                horizontal-alignment: right;
+                wrap: word-wrap;
+                overflow: clip;
+            }
+        }
+        if !line.unchanged: HorizontalLayout {
+            private property <bool> headings: i == 0 || root.plan.entries[i - 1].unchanged;
+            spacing: 10px;
+            if line.previous != "" && !entry.same-route: ValueColumn {
+                value-id: "plan-current-" + i;
+                heading: line.kind == "gpu_switch" ? Words.title("gpu_active") : parent.headings ? @tr("Current") : "";
+                reading: line.previous;
+            }
+            if line.previous != "" && !entry.same-route: Label {
+                text: "→";
+                width: self.preferred-width;
+                color: Theme.subtle;
+                font-size: 16px;
+                vertical-alignment: bottom;
+            }
+            ValueColumn {
+                value-id: "plan-value-" + i;
+                heading: entry.same-route ? Words.title("gpu_active")
+                    : line.kind == "gpu_switch" ? Words.title("gpu_target")
+                    : parent.headings || line.previous == "" ? Words.title("requested") : "";
+                reading: line.requested;
+                requested: true;
+            }
+        }
+        if line.note != "": Label {
+            accessible-id: "plan-note-" + i;
+            text: line.note;
+            wrap: word-wrap;
+            overflow: clip;
+        }
+    }
+}

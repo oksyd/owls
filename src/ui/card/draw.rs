@@ -130,17 +130,34 @@ impl Card {
         } else {
             ("pc", "translate(389 88) scale(1.02)")
         };
+        // Give sparse cards a larger hero instead of stretching one or two
+        // available detail rows across the entire lower half.
+        let details = (self.rows.len() * 88).min(265);
+        let bottom = 543 - details;
+        let height = bottom - 80;
+        let shift = (height - 198) / 2;
+        let stats = self.visible_stats().count();
+        let art_shift = if stats > 0 {
+            0
+        } else if self.memory {
+            -152
+        } else {
+            -180
+        };
         write!(d.body,r##"<g class="{mode}">
             <rect width="600" height="600" fill="{base}"/>
-            <rect y="80" width="600" height="198" fill="url(#hero-{hero})"/>
-            <rect x="305" y="87" width="285" height="186" fill="url(#graph)" mask="url(#fade)" opacity=".28"/>
+            <rect y="80" width="600" height="{height}" fill="url(#hero-{hero})"/>
             <use xlink:href="#owl" class="brand" transform="translate(29 21)"/>
             <text class="logotype" x="74" y="49">Owls</text>
             <text class="title end" x="568" y="49">{}</text>
-            <path class="rule" d="M32 79.5H568M32 278.5H568M32 543.5H568"/>
-            <use xlink:href="#{art}" transform="{transform}"/>"##, self.title).unwrap();
-        for (i, stat) in self.stats.iter().enumerate() {
-            let y = if self.memory { 118 } else { 122 } + 86 * i as i32;
+            <path class="rule" d="M32 79.5H568M32 {bottom}.5H568M32 543.5H568"/>
+            <g transform="translate({art_shift} {shift})">
+                <rect x="305" y="87" width="285" height="186" fill="url(#graph)" mask="url(#fade)" opacity=".28"/>
+                <use xlink:href="#{art}" transform="{transform}"/>
+            </g>"##, self.title).unwrap();
+        for (i, stat) in self.visible_stats() {
+            let offset = if stats == 1 { 43 } else { 86 * i as i32 };
+            let y = if self.memory { 118 } else { 122 } + offset + shift as i32;
             let meta = if !self.memory {
                 90
             } else if i == 1 {
@@ -151,6 +168,10 @@ impl Card {
                 100
             };
             d.field("caption brand", 32, y, (meta - 40) as f32, &stat.title);
+            if stat.value.is_empty() {
+                d.field("hero", 32, y + 38, 352., &stat.detail);
+                continue;
+            }
             d.field(
                 "meta muted",
                 meta,
@@ -167,7 +188,7 @@ impl Card {
             }
         }
         for (i, row) in self.rows.iter().enumerate() {
-            let y = 308 + [0, 52, 103, 155, 206][i];
+            let y = bottom + (2 * i + 1) * details / (2 * self.rows.len());
             write!(
                 d.body,
                 r##"<g transform="translate(0 {y})"><use xlink:href="#ic-{}" x="32" y="-12"/>"##,
@@ -258,6 +279,25 @@ mod tests {
         for glyph in glyphs {
             assert_ne!(glyph.id.0, 0, "Missing glyph for {:?}", glyph.text);
         }
+    }
+
+    #[test]
+    fn sparse_cards_render_with_zero_or_one_detail_row() {
+        let mut state = Snapshot::default();
+        state.cpu.model = "CPU model".into();
+        let cpu = Card::new(&state, &Default::default(), false, true);
+        assert!(cpu.rows.is_empty());
+        assert!(!cpu.text().contains("GPU"));
+        assert_eq!(cpu.visible_stats().count(), 1);
+        cpu.drawing().tree("").unwrap();
+
+        state.cpu.model.clear();
+        state.motherboard.model = "Mainboard".into();
+        let board = Card::new(&state, &Default::default(), true, false);
+        assert_eq!(board.rows.len(), 1);
+        assert!(board.text().contains("Mainboard"));
+        assert_eq!(board.visible_stats().count(), 0);
+        board.drawing().tree("").unwrap();
     }
 
     #[test]

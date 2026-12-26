@@ -381,6 +381,42 @@ pub fn thinkpad(s: &mut Snapshot) {
     }
 }
 
+/// Display an active full charge without starting a task or a recovery file.
+pub fn temporary_charge(s: &mut Snapshot) {
+    let pack = &mut s.batteries[0];
+    pack.remaining_wh = Some(61.56);
+    pack.power_watts = Some(24.5);
+    pack.start = Some(99);
+    pack.end = Some(100);
+    for cap in s
+        .capabilities
+        .iter_mut()
+        .filter(|cap| cap.device == pack.id)
+    {
+        if cap.kind == "battery_full" {
+            cap.source = "service".into();
+            cap.current = json!(true);
+            cap.charge_restore = Some(crate::core::ChargeRestore {
+                start: Some(40),
+                end: 80,
+                deadline_ms: Some(s.timestamp + 90 * 60_000),
+            });
+        } else if matches!(
+            cap.kind.as_str(),
+            "battery_charge_threshold" | "battery_charge_limit"
+        ) {
+            cap.current = if cap.kind == "battery_charge_threshold" {
+                json!([99, 100])
+            } else {
+                json!(100)
+            };
+            cap.writable = false;
+            cap.status = Status::ReadOnly;
+            cap.condition = "Restore temporary full charge first".into();
+        }
+    }
+}
+
 /// Session display changes and machine controls can coexist on both laptops.
 pub fn laptop_controls(s: &mut Snapshot) {
     s.capabilities.retain(|c| c.kind != "display_refresh_rate");

@@ -266,6 +266,48 @@ fn http_proxy_receives_https_connect_and_failure_does_not_switch_to_direct() {
 }
 
 #[test]
+fn release_notes_keep_changelog_lines_and_mark_truncation() {
+    assert_eq!(
+        release_notes("## Changes\r\n \n* Keyboard\n* Dis\u{0}play\r\n"),
+        "Changes\n• Keyboard\n• Display"
+    );
+    assert_eq!(release_notes(" \n\t\r\n"), "");
+    assert_eq!(release_notes(&"x\n".repeat(32)).lines().count(), 32);
+    assert!(release_notes(&"x\n".repeat(33)).ends_with('…'));
+    assert_eq!(
+        release_notes(&"•".repeat(2049)),
+        format!("{}…", "•".repeat(2048))
+    );
+}
+
+#[test]
+fn download_size_uses_the_selected_release_asset() {
+    for (size, expected) in [
+        (96, "96 B"),
+        (1536, "1.5 KiB"),
+        (13_107_200, "12.5 MiB"),
+        (MAX_BINARY, "128.0 MiB"),
+    ] {
+        let mut metadata = fixture();
+        metadata["assets"][0]["size"] = json!(size);
+        let Check::New {
+            binary: Some(binary),
+            ..
+        } = select(
+            serde_json::from_value(metadata).unwrap(),
+            &Version::new(1, 0, 0),
+            false,
+            false,
+        )
+        .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(binary.download_size(), expected);
+    }
+}
+
+#[test]
 fn mock_release_download_rejects_tampering_and_bad_metadata() {
     let metadata = response(200, fixture().to_string().into_bytes());
     let Check::New {
@@ -278,7 +320,7 @@ fn mock_release_download_rejects_tampering_and_bad_metadata() {
     };
     assert_eq!(
         (version.as_str(), notes.as_str()),
-        ("99.10.0", "First Second")
+        ("99.10.0", "First\nSecond")
     );
     assert_eq!(binary.url, format!("{DOWNLOAD}/99.10.0/{}", binary.name));
     let mut written = Vec::new();

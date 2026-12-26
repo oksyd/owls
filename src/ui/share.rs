@@ -1,10 +1,10 @@
 //! Tray-only export. The service never receives clipboard data, file names or annotations.
 use super::{
-    App, Flyout,
+    App, Flyout, ProfileField, Snapshot,
     card::{self, Card, Specs},
 };
 use arboard::{Clipboard, ImageData};
-use slint::ComponentHandle;
+use slint::{ComponentHandle, ModelRc, Timer, TimerMode};
 use std::{
     cell::{Cell, RefCell},
     io::{self, Write},
@@ -30,6 +30,29 @@ enum Export {
 enum Receipt {
     Saved(PathBuf),
     Copied(&'static str),
+}
+
+enum CardExport {
+    Saving,
+    Copying,
+    Finished(Result<Receipt, &'static str>),
+}
+
+enum Origin {
+    Card(Arc<Request>),
+    Profile {
+        fields: ModelRc<ProfileField>,
+        revision: i32,
+    },
+}
+
+impl Origin {
+    fn profile(ui: &Flyout) -> Self {
+        Self::Profile {
+            fields: ui.get_profile_fields(),
+            revision: ui.get_edit_revision(),
+        }
+    }
 }
 
 impl Export {
@@ -83,35 +106,113 @@ pub(super) struct Session {
     pixels: RefCell<Option<Arc<Pixmap>>>,
     // X11 must keep the clipboard owner alive after the flyout is hidden.
     clipboard: RefCell<Option<Clipboard>>,
-    // This receipt belongs to the running application, not to a specific
-    // preview. Never send the user's home directory into the presentation.
-    saved: RefCell<Option<PathBuf>>,
+    profile_feedback: Timer,
+    // Back may release the preview before the worker finishes. Only the
+    // originating card can consume the result, even after a resize.
+    transfer: RefCell<Option<(Arc<Request>, CardExport)>>,
+    // A copied path must identify a PNG with exactly the visible content.
+    // Never send the user's home directory into the presentation.
+    saved: RefCell<Option<(Arc<Request>, PathBuf)>>,
 }
 
 impl Session {
     pub(super) fn has_draft(&self, ui: &Flyout) -> bool {
-        if ui.get_page() != "share" {
-            return false;
-        }
         let options = ui.get_share_options();
-        options.hide_bios
-            || !options.gpu.is_empty()
-            || !options.die.is_empty()
-            || !options.vendor.is_empty()
+        !options.die.is_empty() || !options.vendor.is_empty()
     }
 
-    pub(super) fn clear(&self, ui: &Flyout) {
+    // Freeze specs during routine polls. An explicit rescan or a new
+    // connection refreshes the source without resetting card options.
+    pub(super) fn recapture(&self, snapshot: &Snapshot) {
+        if let Some(specs) = self.specs.borrow_mut().as_mut() {
+            *specs = Specs::capture(snapshot);
+        }
+    }
+
+    // Keep the user's options in memory, but recapture hardware and render
+    // a fresh card on return. No previous preview can be exported meanwhile.
+    pub(super) fn leave(&self, ui: &Flyout) {
         ui.set_share_editing(false);
+        ui.set_share_text_mode(false);
         if self.specs.take().is_some() {
             self.current.take();
             self.pixels.take();
             ui.set_share_picture(Default::default());
+            ui.set_share_text(Default::default());
+            ui.set_share_has_board(false);
+            ui.set_share_has_bios(false);
+            ui.set_share_saved(Default::default());
             ui.set_share_status(Default::default());
             ui.set_share_failed(false);
             ui.set_share_adapter(Default::default());
             ui.set_share_next_adapter(Default::default());
-            ui.set_share_options(Default::default());
         }
+    }
+
+    pub(super) fn clear(&self, ui: &Flyout) {
+        self.leave(ui);
+        self.transfer.take();
+        self.saved.take();
+        ui.set_share_options(Default::default());
+    }
+
+    pub(super) fn export_in_progress(&self) -> bool {
+        matches!(
+            self.transfer.borrow().as_ref(),
+            Some((_, CardExport::Saving | CardExport::Copying))
+        )
+    }
+
+    fn saved_for(&self, card: &Card) -> Option<PathBuf> {
+        self.saved
+            .borrow()
+            .as_ref()
+            .filter(|(request, _)| &request.card == card)
+            .map(|(_, path)| path.clone())
+    }
+
+    fn begin_card(&self, ui: &Flyout, request: &Arc<Request>, saving: bool) {
+        let progress = if saving {
+            CardExport::Saving
+        } else {
+            CardExport::Copying
+        };
+        self.transfer.replace(Some((request.clone(), progress)));
+        self.show_transfer(ui);
+    }
+
+    fn show_transfer(&self, ui: &Flyout) {
+        let current = self.current.borrow();
+        let mut transfer = self.transfer.borrow_mut();
+        let Some((request, progress)) = transfer.as_ref() else {
+            return;
+        };
+        if current.as_ref().is_none_or(|r| r.card != request.card) {
+            return;
+        }
+        let status = match progress {
+            CardExport::Saving => "saving",
+            CardExport::Copying => "copying",
+            CardExport::Finished(result) => {
+                let status = match result {
+                    Ok(Receipt::Saved(path)) => {
+                        ui.set_share_saved(file_name(path).into());
+                        self.saved.replace(Some((request.clone(), path.clone())));
+                        "saved"
+                    }
+                    Ok(Receipt::Copied(kind)) => *kind,
+                    Err("missing") => {
+                        self.saved.take();
+                        ui.set_share_saved(Default::default());
+                        "missing"
+                    }
+                    Err(error) => *error,
+                };
+                transfer.take();
+                status
+            }
+        };
+        ui.set_share_status(status.into());
     }
 
     fn matches(&self, request: &Arc<Request>) -> bool {
@@ -119,6 +220,37 @@ impl Session {
             .borrow()
             .as_ref()
             .is_some_and(|r| Arc::ptr_eq(r, request))
+    }
+
+    fn update_preview(&self, ui: &Flyout, request: Request) -> bool {
+        let empty = request.card.is_empty();
+        let same_card = match self.current.borrow().as_deref() {
+            Some(previous) if previous == &request => return false,
+            Some(previous) => previous.card == request.card,
+            None if empty => return false,
+            None => false,
+        };
+        // Changing the panel size alone never changes the exported pixels.
+        // Retain them during a resize, but clear them before any content edit.
+        if !same_card {
+            self.pixels.take();
+            ui.set_share_text(request.card.text().into());
+            ui.set_share_saved(
+                self.saved_for(&request.card)
+                    .as_deref()
+                    .map(file_name)
+                    .unwrap_or_default()
+                    .into(),
+            );
+            ui.set_share_picture(Default::default());
+            ui.set_share_status(Default::default());
+        }
+        // Clearing the last visible field must also retire any pending
+        // render and leave no source for clipboard or file actions.
+        self.current.replace((!empty).then(|| Arc::new(request)));
+        self.show_transfer(ui);
+        ui.set_share_failed(false);
+        !empty
     }
 
     pub(super) fn refresh(self: &Rc<Self>, app: &App, ui: &Flyout) {
@@ -134,15 +266,7 @@ impl Session {
                 .card(ui),
             side: (ui.get_share_size() * ui.window().scale_factor()).round() as u32,
         };
-        if self.current.borrow().as_deref() == Some(&request) {
-            return;
-        }
-        self.current.replace(Some(Arc::new(request)));
-        self.pixels.take();
-        ui.set_share_picture(Default::default());
-        ui.set_share_status(Default::default());
-        ui.set_share_failed(false);
-        if self.rendering.replace(true) {
+        if !self.update_preview(ui, request) || self.rendering.replace(true) {
             return;
         }
         let state = self.clone();
@@ -168,7 +292,7 @@ impl Session {
                         state.pixels.replace(Some(Arc::new(full)));
                         ui.set_share_picture(card::preview(&preview));
                     }
-                    _ => ui.set_share_failed(true),
+                    _ => ui.set_share_failed(state.pixels.borrow().is_none()),
                 }
                 break;
             }
@@ -177,19 +301,38 @@ impl Session {
         .is_err()
         {
             self.rendering.set(false);
-            ui.set_share_failed(true);
+            ui.set_share_failed(self.pixels.borrow().is_none());
         }
     }
 
+    fn visible_card(&self, ui: &Flyout) -> Option<Arc<Request>> {
+        let request = self.current.borrow().clone()?;
+        // An option can change before the deferred render callback. Only
+        // authorize the exact card the user is currently previewing.
+        let specs = self.specs.borrow();
+        (specs.as_ref()?.compose_for(ui) == request.card
+            && ui.get_share_text() == request.card.text())
+        .then_some(request)
+    }
+
     fn export(self: &Rc<Self>, app: &App, ui: &Flyout, action: &str) {
-        let Some(request) = self.current.borrow().clone() else {
+        if !app.panel_visible()
+            || ui.get_modal()
+            || ui.get_share_editing()
+            || ui.get_busy()
+            || ui.get_exporting()
+        {
+            return;
+        }
+        let Some(request) = self.visible_card(ui) else {
+            self.refresh(app, ui);
             return;
         };
         let export = match (action, self.pixels.borrow().clone()) {
             ("text", _) => Export::Text(request.card.text()),
             ("image", Some(pixels)) => Export::Image(pixels),
             ("folder" | "path", _) => {
-                let Some(path) = self.saved.borrow().clone() else {
+                let Some(path) = self.saved_for(&request.card) else {
                     return;
                 };
                 if action == "folder" {
@@ -204,27 +347,28 @@ impl Session {
             },
             _ => return,
         };
-        self.publish(app, ui, Some(request), export);
+        self.publish(app, ui, Origin::Card(request), export);
     }
 
     pub(super) fn copy_profile(self: &Rc<Self>, app: &App, ui: &Flyout, text: String) {
-        ui.set_validation_error("".into());
-        self.publish(app, ui, None, Export::Text(text));
+        self.publish(app, ui, Origin::profile(ui), Export::Text(text));
     }
 
     // Both pages share the X11 clipboard owner. Never create a second owner
     // when switching pages, even if the first export is still in progress.
-    fn publish(
-        self: &Rc<Self>,
-        app: &App,
-        ui: &Flyout,
-        request: Option<Arc<Request>>,
-        export: Export,
-    ) {
+    fn publish(self: &Rc<Self>, app: &App, ui: &Flyout, origin: Origin, export: Export) {
         if ui.get_exporting() {
             return;
         }
         let saving = matches!(export, Export::Save { .. });
+        let card = matches!(origin, Origin::Card(_));
+        if let Origin::Card(request) = &origin {
+            self.begin_card(ui, request, saving);
+        } else {
+            self.profile_feedback.stop();
+            ui.set_profile_copied(false);
+            ui.set_validation_error("".into());
+        }
         let mut clipboard = if saving { None } else { self.clipboard.take() };
         let job = app.runtime.spawn_blocking(move || {
             let result = export.run(&mut clipboard);
@@ -241,41 +385,57 @@ impl Session {
             }
             let Some(ui) = weak.upgrade() else { return };
             ui.set_exporting(false);
-            let status = match result {
-                Ok(Receipt::Saved(path)) => {
-                    ui.set_share_saved(file_name(&path).into());
-                    state.saved.replace(Some(path));
-                    "saved"
-                }
-                Ok(Receipt::Copied(kind)) => kind,
-                Err(error) => error,
-            };
-            let Some(request) = request else {
-                if ui.get_editor() == "profile" {
-                    if status == "text" {
-                        ui.set_profile_copied(true);
-                        slint::Timer::single_shot(
-                            std::time::Duration::from_millis(1600),
-                            move || {
-                                if let Some(ui) = weak.upgrade() {
-                                    ui.set_profile_copied(false);
-                                }
-                            },
-                        );
-                    } else {
-                        ui.set_validation_error("clipboard_unavailable".into());
-                    }
-                }
-                return;
-            };
-            if state.matches(&request) {
-                ui.set_share_status(status.into());
-            }
+            state.finish(&ui, origin, result);
         })
         .is_err()
         {
             ui.set_exporting(false);
-            ui.set_share_status(if saving { "save-error" } else { "copy-error" }.into());
+            if card {
+                self.transfer.take();
+                ui.set_share_status(if saving { "save-error" } else { "copy-error" }.into());
+            } else {
+                ui.set_validation_error("clipboard_unavailable".into());
+            }
+        }
+    }
+
+    fn finish(&self, ui: &Flyout, origin: Origin, result: Result<Receipt, &'static str>) {
+        match origin {
+            Origin::Card(request) => {
+                // Switching machines clears the in-flight request. Even an
+                // identical public card must not inherit the previous receipt.
+                if let Some((pending, state)) = self.transfer.borrow_mut().as_mut()
+                    && Arc::ptr_eq(pending, &request)
+                {
+                    *state = CardExport::Finished(result);
+                }
+                self.show_transfer(ui);
+            }
+            Origin::Profile { fields, revision } => {
+                // Each editor owns a fresh fields model. Its rows can change
+                // in place while the clipboard is busy.
+                if ui.get_editor() != "profile"
+                    || fields != ui.get_profile_fields()
+                    || revision != ui.get_edit_revision()
+                {
+                    return;
+                }
+                if !matches!(result, Ok(Receipt::Copied("text"))) {
+                    ui.set_validation_error("clipboard_unavailable".into());
+                    return;
+                }
+                ui.set_profile_copied(true);
+                let weak = ui.as_weak();
+                self.profile_feedback.start(
+                    TimerMode::SingleShot,
+                    std::time::Duration::from_millis(1600),
+                    move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.set_profile_copied(false);
+                        }
+                    },
+                );
+            }
         }
     }
 }
@@ -377,6 +537,175 @@ pub(super) fn bind(app: &Rc<App>, ui: &Flyout) {
             app.share.export(&app, &ui, &action);
         }
     });
+}
+
+#[cfg(test)]
+pub(super) fn check_export_state(ui: &Flyout) {
+    let session = Session::default();
+    let mut machine = crate::core::Snapshot::default();
+    machine.cpu.model = "Example CPU".into();
+    machine.motherboard.model = "Private board".into();
+    machine.motherboard.bios = "Private-BIOS".into();
+    let specs = Specs::capture(&machine);
+    let preview = |side| Request {
+        card: specs.card(ui),
+        side,
+    };
+    let saved = |request: &Arc<Request>, name: &str| {
+        session.finish(
+            ui,
+            Origin::Card(request.clone()),
+            Ok(Receipt::Saved(name.into())),
+        );
+    };
+    assert!(session.update_preview(ui, preview(312)));
+    let original = session.current.borrow().clone().unwrap();
+    assert!(ui.get_share_text().contains("Private-BIOS"));
+    session.specs.replace(Some(Specs::capture(&machine)));
+    assert!(session.visible_card(ui).is_some());
+    session.begin_card(ui, &original, true);
+    assert!(session.update_preview(ui, preview(216)));
+    assert_eq!(ui.get_share_status(), "saving");
+    saved(&original, "one.png");
+    assert_eq!(ui.get_share_saved(), "one.png");
+    session.begin_card(ui, &original, false);
+    ui.set_share_options(super::ShareOptions {
+        essentials: true,
+        ..Default::default()
+    });
+    assert!(session.visible_card(ui).is_none());
+    session
+        .pixels
+        .replace(Some(Arc::new(Pixmap::new(1, 1).unwrap())));
+    assert!(session.update_preview(ui, preview(216)));
+    assert!(session.pixels.borrow().is_none() && ui.get_share_saved().is_empty());
+    assert!(!ui.get_share_text().contains("Private"));
+    session.finish(
+        ui,
+        Origin::Card(original.clone()),
+        Ok(Receipt::Copied("image")),
+    );
+    assert!(ui.get_share_status().is_empty());
+    ui.set_share_options(Default::default());
+    assert!(session.update_preview(ui, preview(216)));
+    assert_eq!(ui.get_share_saved(), "one.png");
+    session.begin_card(ui, &original, true);
+    ui.set_share_options(super::ShareOptions {
+        hide_board: true,
+        ..Default::default()
+    });
+    assert!(session.update_preview(ui, preview(216)));
+    assert!(!ui.get_share_text().contains("Private board"));
+    assert!(ui.get_share_text().contains("Private-BIOS"));
+    saved(&original, "late-board.png");
+    assert!(ui.get_share_saved().is_empty());
+    ui.set_share_options(super::ShareOptions {
+        hide_bios: true,
+        ..ui.get_share_options()
+    });
+    assert!(!session.has_draft(ui));
+    assert!(session.update_preview(ui, preview(216)));
+    let private = session.current.borrow().clone().unwrap();
+    assert_eq!(ui.get_share_text().as_str(), private.card.text());
+    assert!(!ui.get_share_text().contains("Private-BIOS"));
+    assert!(session.saved_for(&private.card).is_none());
+    let mut attached = machine.clone();
+    attached.gpu.push(crate::core::Gpu {
+        model: "External GPU".into(),
+        ..Default::default()
+    });
+    let recaptured = || Request {
+        card: session.specs.borrow().as_ref().unwrap().card(ui),
+        side: 216,
+    };
+    session.recapture(&machine);
+    assert!(!session.update_preview(ui, recaptured()));
+    session.recapture(&attached);
+    assert!(session.visible_card(ui).is_none());
+    assert!(session.update_preview(ui, recaptured()));
+    assert!(ui.get_share_text().contains("External GPU"));
+    assert!(!ui.get_share_text().contains("Private"));
+    session.recapture(&machine);
+    assert!(session.update_preview(ui, recaptured()));
+    assert_eq!(ui.get_share_text().as_str(), private.card.text());
+    // Explicit Back releases the image while the worker owns the export.
+    // Resume only on a matching card and expose just the base file name.
+    session.begin_card(ui, &private, true);
+    ui.set_share_text_mode(true);
+    session.leave(ui);
+    assert!(!ui.get_share_text_mode());
+    session.recapture(&attached);
+    assert!(session.specs.borrow().is_none());
+    assert!(session.export_in_progress());
+    saved(&private, "pictures/two.png");
+    assert!(!session.export_in_progress());
+    assert!(ui.get_share_status().is_empty() && ui.get_share_saved().is_empty());
+    assert!(session.update_preview(ui, preview(312)));
+    assert_eq!(ui.get_share_saved(), "two.png");
+    assert_eq!(ui.get_share_status(), "saved");
+    session.specs.replace(Some(Specs::capture(&machine)));
+    session.begin_card(ui, &private, false);
+    session.leave(ui);
+    session.finish(ui, Origin::Card(private.clone()), Err("copy-error"));
+    assert!(session.update_preview(ui, preview(216)));
+    assert_eq!(ui.get_share_saved(), "two.png");
+    assert_eq!(ui.get_share_status(), "copy-error");
+    session.begin_card(ui, &private, false);
+    session.finish(ui, Origin::Card(private), Err("missing"));
+    assert!(ui.get_share_saved().is_empty() && session.saved.borrow().is_none());
+    let blank = Request {
+        card: Specs::capture(&Default::default()).card(ui),
+        side: 216,
+    };
+    assert!(!session.update_preview(ui, blank));
+    assert!(ui.get_share_text().is_empty() && session.current.borrow().is_none());
+    assert!(session.update_preview(ui, preview(216)));
+    ui.set_share_options(super::ShareOptions {
+        die: "A".into(),
+        ..ui.get_share_options()
+    });
+    session.specs.replace(Some(specs));
+    session.leave(ui);
+    assert!(session.has_draft(ui));
+    assert!(session.specs.borrow().is_none());
+    let text = Specs::capture(&machine).card(ui).text();
+    assert!(text.contains("A-die") && !text.contains("Private-BIOS"));
+    session.clear(ui);
+    assert_eq!(ui.get_share_options(), super::ShareOptions::default());
+
+    // A new machine can produce the exact same public card.
+    let same_card = || Request {
+        card: Specs::capture(&machine).card(ui),
+        side: 216,
+    };
+    session.specs.replace(Some(Specs::capture(&machine)));
+    assert!(session.update_preview(ui, same_card()));
+    session.begin_card(ui, &original, true);
+    session.clear(ui);
+    session.specs.replace(Some(Specs::capture(&machine)));
+    assert!(session.update_preview(ui, same_card()));
+    saved(&original, "other-machine.png");
+    assert!(!session.export_in_progress());
+    assert!(ui.get_share_saved().is_empty() && ui.get_share_status().is_empty());
+    session.clear(ui);
+
+    ui.set_editor("profile".into());
+    ui.set_profile_fields(super::model([ProfileField::default()]));
+    let stale = Origin::Profile {
+        fields: ui.get_profile_fields(),
+        revision: ui.get_edit_revision() - 1,
+    };
+    session.finish(ui, stale, Ok(Receipt::Copied("text")));
+    assert!(!ui.get_profile_copied());
+    let closed = Origin::profile(ui);
+    ui.set_profile_fields(super::model([ProfileField::default()]));
+    session.finish(ui, closed, Err("copy-error"));
+    assert!(ui.get_validation_error().is_empty());
+    session.finish(ui, Origin::profile(ui), Ok(Receipt::Copied("text")));
+    assert!(ui.get_profile_copied());
+    ui.set_profile_copied(false);
+    ui.set_profile_fields(Default::default());
+    ui.set_editor(Default::default());
 }
 
 #[cfg(test)]

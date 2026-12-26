@@ -20,17 +20,22 @@ use zbus::{Connection, Proxy, message::Header};
 const DEADLINE: Duration = Duration::from_secs(6);
 const FRAME: Duration = Duration::from_millis(250);
 
-struct Watcher(mpsc::UnboundedSender<String>);
+struct Watcher {
+    registrations: mpsc::UnboundedSender<String>,
+    has_host: bool,
+}
 
 #[zbus::interface(name = "org.kde.StatusNotifierWatcher")]
 impl Watcher {
     fn register_status_notifier_item(&self, _service: &str, #[zbus(header)] header: Header<'_>) {
-        self.0.send(header.sender().unwrap().to_string()).unwrap();
+        self.registrations
+            .send(header.sender().unwrap().to_string())
+            .unwrap();
     }
 
     #[zbus(property)]
     fn is_status_notifier_host_registered(&self) -> bool {
-        true
+        self.has_host
     }
 }
 
@@ -160,6 +165,28 @@ fn compact() -> Option<String> {
     top_right(360, 498)
 }
 
+fn wait_for_footer(window: &str, height: i16) {
+    use x11rb::protocol::xproto::{ConnectionExt, ImageFormat};
+
+    // A correctly sized X11 window can still have an unpainted bottom strip.
+    // Let the connecting screen give way to the mock controls before sampling.
+    sleep(FRAME);
+    let (conn, _) = x11rb::connect(None).unwrap();
+    let id = window.parse().unwrap();
+    let format = ImageFormat::Z_PIXMAP;
+    wait("painted footer", || {
+        let footer = conn
+            .get_image(format, id, 12, height - 32, 120, 12, u32::MAX)
+            .ok()?
+            .reply()
+            .ok()?;
+        // The first button must contain both its background and foreground.
+        let (pixels, _) = footer.data.as_chunks::<4>();
+        let (first, rest) = pixels.split_first()?;
+        rest.iter().any(|pixel| pixel != first).then_some(())
+    });
+}
+
 fn hidden() {
     wait("panel to hide", || {
         visible("^Owls$").is_none().then_some(())
@@ -246,7 +273,7 @@ async fn share_specs(window: &str, outside: &str, item: &Proxy<'_>) {
     let tap = |x, y| click(window, x, y);
     tap(253, 470); // Share in the footer opens the hardware card.
     sleep(FRAME);
-    tap(193, 74); // Memory
+    tap(150, 74); // Memory
     sleep(FRAME);
     let summary = copy_text(window, "5600 MT/s");
     assert!(
@@ -279,17 +306,7 @@ async fn share_specs(window: &str, outside: &str, item: &Proxy<'_>) {
     assert_eq!((saved.width(), saved.height()), (1200, 1200));
     assert!(saved == copied, "clipboard image differs from saved PNG");
 
-    tap(328, 74); // Share options
-    tap(316, 119); // Hide BIOS
-    tap(95, 247); // User-supplied A-die
-    tap(180, 456);
-    // Looking up an annotation in another app must not reset the card.
-    xdo(&["windowfocus", outside]);
-    hidden();
-    activate(item, "680", "13").await;
-    assert_eq!(wait("sharing draft", compact), window);
-    xdo(&["windowfocus", window]);
-    let saved_path = wait("copy last PNG path", || {
+    let saved_path = wait("copy matching PNG path", || {
         let output = clipboard("UTF8_STRING");
         if output.status.success()
             && let Ok(text) = String::from_utf8(output.stdout)
@@ -301,20 +318,70 @@ async fn share_specs(window: &str, outside: &str, item: &Proxy<'_>) {
         None
     });
     assert!(tiny_skia::Pixmap::load_png(saved_path).unwrap() == copied);
+
+    tap(328, 74); // Share options
+    tap(316, 119); // Hide BIOS
+    tap(95, 247); // User-supplied A-die
+    tap(180, 456);
+    // Looking up an annotation in another app must not reset the card.
+    xdo(&["windowfocus", outside]);
+    hidden();
+    activate(item, "680", "13").await;
+    assert_eq!(wait("sharing draft", compact), window);
+    xdo(&["windowfocus", window]);
     assert!(!copy_text(window, "A-die (User note)").contains("BIOS"));
     xdo(&["key", "Escape"]);
     sleep(FRAME);
     tap(253, 470);
     sleep(FRAME);
-    let fresh = copy_text(window, "BIOS SIM-1");
-    assert!(!fresh.contains("A-die") && fresh.contains("Simulated NVIDIA GPU"));
+    // Returning to the card must not silently disclose the BIOS or forget
+    // manual notes. Switch layouts to require a fresh clipboard export.
+    tap(71, 74); // System
+    let system = copy_text(window, "Simulated NVIDIA GPU");
+    assert!(system.contains("A-die") && !system.contains("BIOS"));
+    // Switch formats too, so a stale clipboard cannot satisfy the check.
+    sleep(FRAME);
+    tap(196, 74); // Essentials only
+    tap(145, 74); // Memory
+    let essentials = copy_text(window, "5600 MT/s");
+    assert!(!essentials.contains("A-die") && !essentials.contains("BIOS"));
+    assert!(!essentials.contains("Simulated NVIDIA GPU"));
+    sleep(FRAME);
+    tap(196, 74);
+    tap(71, 74);
+    assert_eq!(copy_text(window, "Simulated NVIDIA GPU"), system);
     tap(328, 74);
+    tap(60, 456); // Clear only the notes.
     tap(235, 158); // Select a different GPU for display only.
     tap(180, 456);
-    copy_text(window, "Simulated Intel GPU");
+    let other = copy_text(window, "Simulated Intel GPU");
+    assert!(!other.contains("BIOS") && !other.contains("A-die"));
     xdo(&["key", "Escape"]);
     sleep(FRAME);
     assert_eq!(compact().as_deref(), Some(window));
+}
+
+fn customize_brightness(binary: &Path) {
+    let before = brightness(binary).unwrap();
+    xdo(&["key", "ctrl+k"]);
+    sleep(FRAME);
+    xdo(&["type", "brightness"]);
+    for hidden in [true, false] {
+        xdo(&["key", "ctrl+d"]);
+        wait("saved brightness shortcut", || {
+            let config: toml::Table =
+                toml::from_str(&fs::read_to_string(config_file()).ok()?).ok()?;
+            let item = config.get("shortcuts")?.as_array()?.iter().find(|item| {
+                item.get("key")
+                    .and_then(toml::Value::as_str)
+                    .is_some_and(|key| key.starts_with("display_brightness/"))
+            })?;
+            (item.get("hidden")?.as_bool()? == hidden).then_some(())
+        });
+    }
+    xdo(&["key", "Escape", "Escape"]);
+    sleep(FRAME);
+    assert_eq!(brightness(binary), Some(before));
 }
 
 fn controls(binary: &Path, window: &str, outside: &str) {
@@ -324,10 +391,47 @@ fn controls(binary: &Path, window: &str, outside: &str) {
     sleep(FRAME);
     assert_eq!(compact().as_deref(), Some(window));
     xdo(&["windowfocus", window]);
+    // Changing the work area alone gives the panel no resize or DPI event.
+    // It must shrink and recover in place, without a new tray activation.
+    work_area(407);
+    xdo(&["key", "F5"]);
+    assert_eq!(
+        wait("pinned panel on a smaller desktop", || top_right(360, 387)),
+        window
+    );
+    wait_for_footer(window, 387);
+    work_area(756);
+    assert_eq!(wait("restored pinned panel", compact), window);
+    wait_for_footer(window, 498);
     tap(303, 27);
     // A level gesture in the panel must reach the mock device without
     // opening a second sheet. Undo must issue a fresh, verified change.
     let original = brightness(binary).unwrap();
+    // Keep holding the pointer past Escape and move it again. Neither the
+    // cancelled release nor an early Enter may submit a hardware request.
+    xdo(&[
+        "mousemove",
+        "--window",
+        window,
+        "189",
+        "278",
+        "mousedown",
+        "1",
+    ]);
+    sleep(FRAME);
+    xdo(&["key", "Return", "Escape"]);
+    xdo(&[
+        "mousemove",
+        "--window",
+        window,
+        "219",
+        "278",
+        "mouseup",
+        "1",
+    ]);
+    sleep(FRAME);
+    assert_eq!(compact().as_deref(), Some(window));
+    assert_eq!(brightness(binary), Some(original));
     tap(189, 278);
     wait("inline brightness", || {
         brightness(binary).filter(|v| *v < original)
@@ -362,6 +466,57 @@ fn controls(binary: &Path, window: &str, outside: &str) {
     hidden();
 }
 
+async fn menu_navigation(item: &Proxy<'_>, binary: &Path, window: &str) {
+    use std::collections::HashMap;
+    use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+
+    let path: OwnedObjectPath = item.get_property("Menu").await.unwrap();
+    let menu = Proxy::new(
+        item.connection(),
+        item.destination().as_str().to_owned(),
+        path,
+        "com.canonical.dbusmenu",
+    )
+    .await
+    .unwrap();
+    type Entry = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
+    let original = brightness(binary).unwrap();
+    for route in [
+        &["Last change"][..],
+        &["Panel brightness", "Open controls…"],
+        &["Edit quick controls"],
+    ] {
+        // Menu IDs are assigned by the host and may change between visits.
+        let (_, mut entry): (u32, Entry) = menu
+            .call("GetLayout", &(0_i32, 2_i32, &["label"][..]))
+            .await
+            .unwrap();
+        for &label in route {
+            entry = entry
+                .2
+                .into_iter()
+                .map(|value| Entry::try_from(value).unwrap())
+                .find(|(_, props, _)| {
+                    props.get("label").and_then(|v| <&str>::try_from(v).ok()) == Some(label)
+                })
+                .unwrap_or_else(|| panic!("missing {label} on menu route {route:?}"));
+        }
+        menu.call::<_, _, ()>("Event", &(entry.0, "clicked", Value::from(0_i32), 0_u32))
+            .await
+            .unwrap();
+        assert_eq!(wait(route.last().unwrap(), compact), window);
+        // Escape must lead back to the panel, then hide it. Opening any of
+        // these routes must leave the previously applied settings alone.
+        xdo(&["windowfocus", window, "key", "Escape"]);
+        sleep(FRAME);
+        assert_eq!(compact().as_deref(), Some(window), "{route:?}");
+        assert_eq!(mode(binary).as_deref(), Some("quiet"));
+        assert_eq!(brightness(binary), Some(original));
+        xdo(&["key", "Escape"]);
+        hidden();
+    }
+}
+
 fn directory(window: &str, height: u32, expanded: u32) {
     click(window, 180, height - 25); // All tools
     assert_eq!(top_right(360, height).as_deref(), Some(window));
@@ -375,18 +530,113 @@ fn directory(window: &str, height: u32, expanded: u32) {
     assert_eq!(wait("compact home", || top_right(360, height)), window);
 }
 
+fn config_file() -> PathBuf {
+    let dir = PathBuf::from(env::var_os("XDG_CONFIG_HOME").unwrap()).join("owls");
+    fs::create_dir_all(&dir).unwrap();
+    dir.join("config.toml")
+}
+
+fn standalone(binary: &Path, outside: &str) {
+    // No tray means the panel must be reachable even with start_minimized.
+    let mut app = Running::start(binary, &[]);
+    let window = wait("standalone panel", compact);
+    wait_for_footer(&window, 498);
+    position_hint(&window);
+    xdo(&["windowfocus", &window, "windowfocus", outside]);
+    sleep(FRAME);
+    assert_eq!(compact(), Some(window.clone()));
+    checked(run(binary, &["ui"]));
+    assert_eq!(compact(), Some(window.clone()));
+    xdo(&["windowfocus", &window, "key", "Escape"]);
+    assert!(wait("standalone exit", || app.0.try_wait().unwrap()).success());
+}
+
+async fn set_host(bus: &Connection, present: bool) {
+    let watcher = bus
+        .object_server()
+        .interface::<_, Watcher>("/StatusNotifierWatcher")
+        .await
+        .unwrap();
+    watcher.get_mut().await.has_host = present;
+    let signal = if present {
+        "StatusNotifierHostRegistered"
+    } else {
+        "StatusNotifierHostUnregistered"
+    };
+    bus.emit_signal(
+        None::<&str>,
+        "/StatusNotifierWatcher",
+        "org.kde.StatusNotifierWatcher",
+        signal,
+        &(),
+    )
+    .await
+    .unwrap();
+}
+
+async fn hotplug(
+    binary: &Path,
+    outside: &str,
+    bus: &Connection,
+    registrations: &mut mpsc::UnboundedReceiver<String>,
+) {
+    let mut app = Running::start(binary, &[]);
+    let window = wait("panel before tray host", compact);
+    wait_for_footer(&window, 498);
+    assert!(registrations.try_recv().is_err());
+    xdo(&["windowfocus", &window]);
+    click(&window, 180, 473); // All tools
+    click(&window, 272, 25); // Expand
+    let expanded = || top_right(520, 594);
+    assert_eq!(wait("standalone directory", expanded), window);
+    click(&window, 109, 77);
+    xdo(&["type", "battery"]);
+
+    // A late login host must not reapply start_minimized or reset the search.
+    set_host(bus, true).await;
+    let _item = registered(bus, registrations).await;
+    assert_eq!(expanded().as_deref(), Some(window.as_str()));
+    xdo(&["key", "Escape"]); // Clears only the query.
+    sleep(FRAME);
+    assert_eq!(expanded().as_deref(), Some(window.as_str()));
+    xdo(&["key", "Escape"]);
+    assert_eq!(wait("attached tray overview", compact), window);
+    xdo(&["windowfocus", outside]);
+    hidden();
+
+    // A hidden flyout has to become reachable when its host disappears.
+    set_host(bus, false).await;
+    assert_eq!(wait("standalone fallback", compact), window);
+    xdo(&["windowfocus", &window, "windowfocus", outside]);
+    sleep(FRAME);
+    assert_eq!(compact().as_deref(), Some(window.as_str()));
+
+    // A shell restart may change the watcher owner without either host signal.
+    let watcher = "org.kde.StatusNotifierWatcher";
+    assert!(bus.release_name(watcher).await.unwrap());
+    set_host(bus, true).await;
+    bus.request_name(watcher).await.unwrap();
+    let _replacement = registered(bus, registrations).await;
+    xdo(&["windowfocus", &window, "windowfocus", outside]);
+    hidden();
+    assert!(bus.release_name(watcher).await.unwrap());
+    assert_eq!(wait("watcher exit", compact), window);
+    xdo(&["windowfocus", &window, "key", "Escape"]);
+    assert!(wait("fallback exit", || app.0.try_wait().unwrap()).success());
+    assert!(registrations.try_recv().is_err());
+    bus.request_name(watcher).await.unwrap();
+}
+
 async fn minimized(
     binary: &Path,
     bus: &Connection,
     registrations: &mut mpsc::UnboundedReceiver<String>,
 ) {
-    let config = PathBuf::from(env::var_os("XDG_CONFIG_HOME").unwrap()).join("owls");
-    fs::create_dir_all(&config).unwrap();
     work_area(407);
     // Stop at CONNECT, before the updater can establish TLS or reach GitHub.
     let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = proxy.local_addr().unwrap();
-    fs::write(config.join("config.toml"), format!(
+    fs::write(config_file(), format!(
         "[ui]\nstart_minimized = true\n[privacy]\ncheck_updates = true\n[network]\nhttp_proxy = \"http://{address}\"\n"
     )).unwrap();
     let _app = Running::start(binary, &[]);
@@ -409,6 +659,7 @@ async fn minimized(
     assert!(visible("^Owls$").is_none());
     activate(&item, "680", "13").await;
     let small = wait("minimized activation", || top_right(360, 387));
+    wait_for_footer(&small, 387);
     position_hint(&small);
     directory(&small, 387, 387);
 }
@@ -433,26 +684,27 @@ async fn native_tray() {
     let _daemon = Running::start(binary, &["daemon", "--mock", "rog"]);
     wait("mock daemon", || mode(binary));
 
-    // Without a tray, losing focus must leave the panel accessible.
-    let mut standalone = Running::start(binary, &["ui"]);
-    let window = wait("standalone panel", compact);
-    position_hint(&window);
-    xdo(&["windowfocus", &window, "windowfocus", &outside]);
-    sleep(FRAME);
-    assert_eq!(compact(), Some(window.clone()));
-    xdo(&["windowfocus", &window, "key", "Escape"]);
-    assert!(wait("standalone exit", || standalone.0.try_wait().unwrap()).success());
+    fs::write(config_file(), "[ui]\nstart_minimized = true\n").unwrap();
+    standalone(binary, &outside);
 
     let (sender, mut registrations) = mpsc::unbounded_channel();
+    let watcher = Watcher {
+        registrations: sender,
+        has_host: false,
+    };
     let bus = zbus::connection::Builder::session()
         .unwrap()
         .name("org.kde.StatusNotifierWatcher")
         .unwrap()
-        .serve_at("/StatusNotifierWatcher", Watcher(sender))
+        .serve_at("/StatusNotifierWatcher", watcher)
         .unwrap()
         .build()
         .await
         .unwrap();
+    standalone(binary, &outside);
+    assert!(registrations.try_recv().is_err());
+    hotplug(binary, &outside, &bus, &mut registrations).await;
+    set_host(&bus, true).await;
     // Exercise the actual startup acknowledgement used by portable updates.
     let ready = tempfile::NamedTempFile::new().unwrap();
     let app = Running(
@@ -473,10 +725,13 @@ async fn native_tray() {
             .then_some(())
     });
     let first = wait("tray panel", compact);
+    wait_for_footer(&first, 498);
     position_hint(&first);
     xdo(&["windowfocus", &first]);
     share_specs(&first, &outside, &item).await;
+    customize_brightness(binary);
     controls(binary, &first, &outside);
+    menu_navigation(&item, binary, &first).await;
 
     // Reopening the executable must reveal this very same hidden panel.
     checked(run(binary, &["ui"]));
