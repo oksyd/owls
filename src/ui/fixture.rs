@@ -3,11 +3,11 @@ use super::history::History;
 use crate::core::{Capability, Sensor, Snapshot, Status};
 use serde_json::json;
 
-// Page, language and theme. The panel itself supplies the size.
-pub const PREVIEWS: [(&str, &str, &str); 3] = [
-    ("overview", "zh", "light"),
-    ("monitoring", "zh", "light"),
-    ("settings", "zh", "dark"),
+// Page and theme. The panel itself supplies the size.
+pub const PREVIEWS: [(&str, &str); 3] = [
+    ("overview", "light"),
+    ("monitoring", "light"),
+    ("settings", "dark"),
 ];
 
 /// Simulate both adapters for the graphics panel without initializing a GPU.
@@ -67,9 +67,51 @@ pub fn local_rog(state: &mut Snapshot) {
     cap.status = Status::ReadOnly;
 }
 
+/// Exercise one-way Windows controls with no assumed current values.
+pub fn flow_power(state: &mut Snapshot) {
+    state.simulated = false;
+    state.service = "local".into();
+    state.desktop_controls = true;
+    state.device.model = "ROG Flow X13 GV302XV".into();
+    state.device.kind = "laptop".into();
+    state.device.os = "Windows".into();
+    state.motherboard.model = "GV302XV".into();
+    let command = Capability {
+        id: "asus.thermal_profile".into(),
+        device: "system".into(),
+        kind: "thermal_profile".into(),
+        source: "ATKACPI".into(),
+        controller: "asus-sci".into(),
+        status: Status::Available,
+        verified: true,
+        writable: true,
+        persistence: "command".into(),
+        choices: ["silent", "balanced", "turbo"].map(str::to_owned).into(),
+        ..Default::default()
+    };
+    state.capabilities.push(command.clone());
+    for (rail, min, max) in [
+        ("ppt_pl1_spl", 15, 55),
+        ("ppt_pl2_sppt", 25, 60),
+        ("ppt_pl3_fppt", 35, 65),
+    ] {
+        state.capabilities.push(Capability {
+            kind: "cpu_power_limit".into(),
+            id: format!("asus.{rail}"),
+            device: rail.into(),
+            min: Some(min),
+            max: Some(max),
+            step: Some(1),
+            unit: "W".into(),
+            choices: Vec::new(),
+            ..command.clone()
+        });
+    }
+}
+
 /// Apply the tray reference layout to the synthetic laptop snapshot.
 pub fn quick_panel(s: &mut Snapshot, history: &mut History, hot: bool) {
-    s.device.model = "ROG 幻 16".into();
+    s.device.model = "Zephyrus M16".into();
     s.device.kind = "laptop".into();
     let (cpu, gpu) = if hot { (95., 85.) } else { (48., 42.) };
     *history = telemetry(s, cpu, gpu, true);

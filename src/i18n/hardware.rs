@@ -4,6 +4,28 @@ use std::borrow::Cow;
 
 pub(super) fn translate(source: &str) -> Option<Cow<'_, str>> {
     Some(Cow::Borrowed(match source {
+        "Check the ROG identity, power source, driver limits and pending reboot." => {
+            "请检查 ROG 机型、供电状态、驱动限制及待重启的更改。"
+        }
+        "Driver power profile setting. Actual hardware limits are not measured." => {
+            "显示驱动中的功耗设置，未测量硬件实际限制。"
+        }
+        "Apply all stored ASUS fan curves. Restoring automatic cooling preserves the curves." => {
+            "启用全部已保存的华硕风扇曲线。恢复自动散热会保留这些曲线。"
+        }
+        "Keyboard color follows the LED driver's RGB channel order." => {
+            "键盘颜色遵循 LED 驱动的 RGB 通道顺序。"
+        }
+        "ASUS device access denied" => "无权访问华硕设备",
+        "ASUS device rejected the command" => "华硕设备拒绝了该命令",
+        "Laptop identity changed" => "笔记本设备信息已更改",
+        "Laptop control access denied" => "无权调节笔记本硬件",
+        "Request accepted. Hardware readback unavailable." => "设备已接收请求，无法回读硬件状态。",
+        "Review this hardware control individually" => "请单独预览并确认此项硬件调节",
+        "Fan mode is not verified for this device" => "此设备的风扇模式尚未验证",
+        "Start temporary full charge in the Owls tray so thresholds can be restored" => {
+            "请在 Owls 托盘中启动临时满充，以便恢复原充电阈值"
+        }
         "A process is using the discrete GPU. Close GPU applications and try again" => {
             "有进程正在使用独显，请关闭占用独显的应用后重试"
         }
@@ -14,11 +36,16 @@ pub(super) fn translate(source: &str) -> Option<Cow<'_, str>> {
         "ASUS System Control Interface access denied" => {
             "没有权限访问 ASUS System Control Interface"
         }
-        "Check the ASUS System Control Interface driver" => {
-            "请在设备管理器中检查 ASUS System Control Interface 驱动是否已安装并正常运行。"
+        "ASUS firmware interface access denied" => "没有权限访问华硕固件接口。",
+        "No ASUS GPU interface found. Check ATKACPI and ASUS WMI availability." => {
+            "未找到华硕显卡控制接口，请检查 ATKACPI 和华硕 WMI 是否可用。"
         }
-        "ASUS System Control Interface unavailable" => {
-            "无法打开 ASUS System Control Interface，请检查华硕驱动。"
+        "Could not open the ASUS firmware interface. Close other hardware tools and retry." => {
+            "无法打开华硕固件接口，请关闭其他硬件控制工具后重试。"
+        }
+        "ASUS firmware interface changed. Preview again" => "华硕固件接口已变化，请重新预览。",
+        "ROG notebook or firmware identity could not be verified." => {
+            "无法确认 ROG 笔记本型号或固件信息。"
         }
         "ASUS firmware reports no GPU switching modes" => "华硕固件没有提供可切换的显卡模式。",
         "Run Owls as administrator on the active Windows desktop" => {
@@ -39,8 +66,8 @@ pub(super) fn translate(source: &str) -> Option<Cow<'_, str>> {
         "ASUS graphics state is unverified or pending reboot" => {
             "华硕显卡状态尚未验证或正在等待重启"
         }
-        "ASUS hardware or SCI driver changed since the last probe" => {
-            "华硕硬件或 SCI 驱动在上次检测后发生了变化"
+        "ASUS hardware or firmware changed since the last probe" => {
+            "华硕硬件或固件在上次检测后发生了变化"
         }
         "ASUS setting changed or expired. Preview again" => "华硕设置已变化或过期，请重新预览",
         "ASUS setting could not be verified. Check the hardware before retrying" => {
@@ -311,8 +338,8 @@ pub(super) fn translate(source: &str) -> Option<Cow<'_, str>> {
             "将所有华硕风扇交还固件控制，并保留已保存的曲线。回读值显示驱动模式。"
         }
         "Restore the recorded Smart Fan IV curve" => "恢复已保存的 Smart Fan IV 曲线",
-        "Restoring automatic cooling requires manual mode, an active watchdog and a non-emergency level." => {
-            "恢复自动散热需要处于手动模式，看门狗已启用，且风扇未处于紧急档位。"
+        "Restoring automatic cooling requires a verified non-emergency manual level." => {
+            "恢复自动散热需要确认风扇处于非紧急的手动档位。"
         }
         "Resume the notebook when the lid opens." => "打开上盖时唤醒笔记本。",
         "Run Owls in the active local console" => "请在当前本机控制台运行 Owls",

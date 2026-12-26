@@ -694,8 +694,8 @@ msgstr "固件已锁定防窥屏"
 msgid "The display and firmware must agree"
 msgstr "显示驱动与固件须报告相同状态"
 
-msgid "Requires manual mode, an active watchdog and a safe fan level"
-msgstr "仅在手动模式、看门狗启用且风扇处于安全档位时可恢复"
+msgid "Requires a verified non-emergency manual level"
+msgstr "需确认风扇处于非紧急的手动档位"
 
 msgid "A zero timeout disables the watchdog"
 msgstr "超时为零时看门狗关闭"
@@ -1123,8 +1123,8 @@ msgstr "尚未发布稳定版。"
 msgid "Version {} available"
 msgstr "发现新版本 {}"
 
-msgid "Update Owls with your installer or package manager."
-msgstr "请使用安装程序或系统包管理器更新 Owls。"
+msgid "Update via GitHub Releases or your package manager."
+msgstr "请通过 GitHub Releases 或系统包管理器更新 Owls。"
 
 msgid "Update and restart"
 msgstr "更新并重启 Owls"
@@ -1293,3 +1293,48 @@ msgstr "复制图片"
 
 msgid "Switch graphics card"
 msgstr "切换展示的显卡"
+
+msgid "Thermal profile"
+msgstr "散热模式"
+
+msgid "No readback"
+msgstr "无法回读"
+
+msgid "The device cannot report the result. Check the hardware after applying."
+msgstr "设备无法回读结果，应用后请检查硬件。"
+
+msgid "Changing this preset may replace custom fan curves."
+msgstr "切换散热模式可能会覆盖自定义风扇曲线。"
+
+msgid "Apply all stored ASUS fan curves. Restoring automatic cooling preserves the curves."
+msgstr "启用全部已保存的华硕风扇曲线。恢复自动散热会保留这些曲线。"
+
+msgid "Step"
+msgstr "步长"
+
+msgid "Sustained power (PL1/SPL)"
+msgstr "持续功耗（PL1/SPL）"
+
+msgid "Slow boost (PL2/SPPT)"
+msgstr "短时功耗（PL2/SPPT）"
+
+msgid "Fast boost (PL3/FPPT)"
+msgstr "瞬时功耗（PL3/FPPT）"
+
+msgid "APU boost (SPPT)"
+msgstr "APU 短时功耗（SPPT）"
+
+msgid "Platform boost (SPPT)"
+msgstr "整机短时功耗（SPPT）"
+
+msgid "NVIDIA Dynamic Boost"
+msgstr "NVIDIA 动态加速"
+
+msgid "Additional GPU power"
+msgstr "显卡附加功耗"
+
+msgid "Keep Owls running as administrator to restore thresholds after a full charge or four hours."
+msgstr "请保持 Owls 以管理员身份运行，以便在充满或四小时后恢复阈值。"
+
+msgid "BIOS setting. Restart required."
+msgstr "BIOS 设置，重启后生效。"

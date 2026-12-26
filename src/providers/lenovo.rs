@@ -375,7 +375,8 @@ fn platform(
             );
         }
         let writable = enabled && fan.can_restore;
-        let condition = "Restoring automatic cooling requires manual mode, an active watchdog and a non-emergency level.";
+        let condition =
+            "Restoring automatic cooling requires a verified non-emergency manual level.";
         register(
             Capability {
                 status: status(writable),

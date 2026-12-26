@@ -25,6 +25,33 @@ mod windows;
 pub(crate) use windows::graphical_session;
 slint::include_modules!();
 
+// A Windows service snapshot can arrive without desktop data when a local
+// query times out. Preserve only the row, never a level or a write target.
+#[cfg(any(windows, test))]
+fn keep_panel_row(previous: &Snapshot, state: &mut Snapshot) {
+    if state.simulated
+        || previous.simulated
+        || state.device.kind != "laptop"
+        || previous.device.vendor != state.device.vendor
+        || previous.device.model != state.device.model
+        || previous.motherboard != state.motherboard
+        || state
+            .capabilities
+            .iter()
+            .any(|c| c.kind == "display_brightness")
+    {
+        return;
+    }
+    let panel = crate::providers::generic::unavailable_panel();
+    if previous
+        .capabilities
+        .iter()
+        .any(|c| c.id == panel.id && c.source == panel.source)
+    {
+        state.capabilities.push(panel);
+    }
+}
+
 struct App {
     ui: slint::Weak<Flyout>,
     tray: Option<slint::Weak<Tray>>,
@@ -211,7 +238,7 @@ impl App {
                 return;
             }
             let prompt = match &action {
-                Action::ProfileImport { .. } => Some(("import", String::new())),
+                Action::ProfileImport { .. } => Some(("import", String::new(), None)),
                 Action::Set { change } if change.value.is_null() => {
                     self.snapshot.borrow().as_ref().and_then(|s| {
                         s.capabilities
@@ -219,14 +246,34 @@ impl App {
                             .find(|c| {
                                 c.kind == change.kind && Some(&c.device) == change.device.as_ref()
                             })
-                            .map(|c| (change.kind.as_str(), view::raw(&c.current)))
+                            .map(|c| {
+                                (
+                                    change.kind.as_str(),
+                                    if c.current.is_null() {
+                                        String::new()
+                                    } else {
+                                        view::raw(&c.current)
+                                    },
+                                    Some(c.clone()),
+                                )
+                            })
                     })
                 }
                 _ => None,
             };
-            if let Some((key, value)) = prompt
+            if let Some((key, value, cap)) = prompt
                 && let Some(ui) = self.ui.upgrade()
             {
+                let range = cap.as_ref().and_then(|cap| {
+                    view::power_range(&ui, cap).map(|range| {
+                        format!(
+                            "{}   ·   {range}",
+                            ui.global::<Words>()
+                                .invoke_title(cap.device.as_str().into())
+                        )
+                    })
+                });
+                ui.set_editor_prompt(range.unwrap_or_default().into());
                 ui.set_editor(key.into());
                 ui.set_initial_value(value.into());
                 ui.set_validation_error("".into());
@@ -315,8 +362,14 @@ impl App {
         use crate::client::call;
         #[cfg(windows)]
         use crate::client::tray_call as call;
+        let outgoing = request.clone();
+        #[cfg(target_os = "linux")]
+        let outgoing = Request {
+            interactive: true,
+            ..outgoing
+        };
         let job = self.runtime.spawn(call(
-            request.clone(),
+            outgoing,
             Duration::from_secs(if refresh_change(&request.action) {
                 47
             } else {
@@ -374,7 +427,7 @@ impl App {
         );
     }
 
-    fn receive(&self, request: Request, response: Response) {
+    fn receive(&self, request: Request, mut response: Response) {
         let Some(ui) = self.ui.upgrade() else { return };
         let poll = matches!(request.action, Action::Status);
         let tray = self.tray.as_ref().and_then(|t| t.upgrade());
@@ -382,11 +435,16 @@ impl App {
         if !response.success {
             ui.set_message("".into());
         }
-        if let Some(s) = response.snapshot.as_ref() {
+        if let Some(s) = response.snapshot.as_mut() {
+            #[cfg(any(windows, test))]
+            if let Some(previous) = self.snapshot.borrow().as_ref() {
+                keep_panel_row(previous, s);
+            }
             #[cfg(windows)]
-            ui.set_can_elevate_graphics(
+            ui.set_can_elevate_controls(
                 !s.simulated
-                    && s.capabilities.iter().any(safety::rog_graphics)
+                    && crate::providers::generic::supported_laptop(s)
+                    && crate::client::laptop::can_attach(s)
                     && !crate::ipc::session()
                     && crate::hal::win32::graphics::local_console()
                     && matches!(crate::hal::win32::elevated(), Ok(false)),
@@ -467,6 +525,7 @@ impl App {
                     && response.data.as_array().is_some_and(|changes| {
                         changes.iter().any(|c| {
                             c["pwm_points"].is_array()
+                                || c["manual_only"] == true
                                 || matches!(
                                     c["kind"].as_str(),
                                     Some("gpu_switch" | "firmware" | "display_refresh_rate")
@@ -518,6 +577,10 @@ fn refresh_change(action: &Action) -> bool {
 }
 
 fn session_change(state: &Snapshot, action: &Action) -> bool {
+    #[cfg(any(windows, test))]
+    if state.desktop_controls && !state.simulated && crate::client::laptop::request(action) {
+        return true;
+    }
     refresh_change(action)
         || matches!(action, Action::Set { change } if change.kind == "gpu_switch" && safety::desktop_rog(state))
         || matches!(action,Action::Set{change} if change.kind=="trackpoint_scroll" ||
@@ -594,13 +657,23 @@ fn details(response: &Response, ui: &Flyout) -> String {
                     let kind = name(&c["kind"]);
                     let target = if c["device"] == "system" {
                         kind.to_string()
+                    } else if c["manual_only"] == true
+                        && matches!(c["unit"].as_str(), Some("W" | "°C"))
+                    {
+                        name(&c["device"]).to_string()
                     } else if c["pwm_points"].is_array() {
                         format!("{}  ·  {kind}", name(&c["device"]))
                     } else {
                         format!("{}  ·  {kind}", view::raw(&c["device"]))
                     };
                     let value = |v: &serde_json::Value| {
-                        if c["kind"] == "fan_curve" && v.as_str().is_some_and(view::custom_curve) {
+                        if v.is_number()
+                            && let Some(unit) = c["unit"].as_str().filter(|u| !u.is_empty())
+                        {
+                            format!("{v} {unit}").into()
+                        } else if c["kind"] == "fan_curve"
+                            && v.as_str().is_some_and(view::custom_curve)
+                        {
                             view::raw(v).into()
                         } else {
                             name(v)
@@ -620,6 +693,15 @@ fn details(response: &Response, ui: &Flyout) -> String {
                 }
                 if let Some(limit) = c["thresholds"].as_u64() {
                     item.push_str(&format!("\n{}    {limit}%", label("battery_charge_limit")));
+                }
+                if c["command"] == true {
+                    item.push_str(&format!("\n{}", label("command_tip")));
+                    if c["kind"] == "thermal_profile" {
+                        item.push_str(&format!("\n{}", label("thermal_tip")));
+                    }
+                }
+                if c["kind"] == "fan_mode" && c["desired"] == "custom" {
+                    item.push_str(&format!("\n{}", label("fan_custom_tip")));
                 }
                 if c["driver_cached"] == true {
                     item.push_str(&format!("\n{}", label("cache_tip")));
@@ -843,12 +925,12 @@ fn bind(ui: &Flyout, tray: Option<&Tray>, app: &Rc<App>) -> Result<(), slint::Pl
     #[cfg(windows)]
     {
         let weak = ui.as_weak();
-        ui.on_authorize_graphics(move || {
+        ui.on_authorize_controls(move || {
             let Some(panel) = weak.upgrade() else { return };
-            if panel.get_busy() || !panel.get_data().graphics.authorize {
+            if panel.get_busy() || !panel.get_can_elevate_controls() {
                 return;
             }
-            match windows::relaunch_for_graphics() {
+            match windows::relaunch_for_controls() {
                 Ok(()) => {
                     let _ = slint::quit_event_loop();
                 }

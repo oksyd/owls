@@ -305,7 +305,11 @@ impl Provider for Generic {
         if !self.allow_writes {
             return Err(Failure::new(4, "Hardware writes disabled"));
         }
-        if !cap.readable || cap.status != Status::Available || !cap.verified || !cap.writable {
+        if (!cap.readable && !crate::core::safety::asus_command(cap))
+            || cap.status != Status::Available
+            || !cap.verified
+            || !cap.writable
+        {
             return Err(Failure::new(4, "Control is not writable"));
         }
         if cap.kind == "display_brightness" {

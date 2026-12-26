@@ -158,13 +158,13 @@ fn current(engine: &mut Engine, kind: &str) -> Value {
 }
 
 #[test]
-fn desktop_graphics_checks_the_shared_mux_record_before_writing() {
+fn desktop_controls_checks_the_shared_mux_record_before_writing() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     let record = path.with_added_extension("gpu-pending.json");
     let device = Fixture::new();
     device.0.lock().unwrap().sci = true;
-    let desktop = || Engine::desktop_graphics(Box::new(device.clone()), &path);
+    let desktop = || Engine::desktop_controls(Box::new(device.clone()), &path);
     let mut tray = desktop();
     let mut cli = desktop();
     let mut req = request("eco");

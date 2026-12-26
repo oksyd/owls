@@ -106,10 +106,11 @@ fn remove_record(path: &Path) -> std::io::Result<()> {
 }
 fn supported(c: &Capability) -> bool {
     matches!(
-        (c.kind.as_str(), c.controller.as_str()),
-        (THRESHOLDS, "thinkpad_acpi") | (LIMIT, "asus-wmi")
-    ) && c.source == "power_supply"
-        && c.readable
+        (c.kind.as_str(), c.controller.as_str(), c.source.as_str()),
+        (THRESHOLDS, "thinkpad_acpi", "power_supply")
+            | (LIMIT, "asus-wmi", "power_supply")
+            | (THRESHOLDS, "Lenovo PM Device", "IBMPMDRV")
+    ) && c.readable
         && c.verified
         && c.writable
         && c.status == Status::Available
@@ -221,6 +222,22 @@ impl Engine {
     pub(super) fn reconcile_charging(&mut self, s: &mut Snapshot) {
         if s.simulated {
             return;
+        }
+        #[cfg(windows)]
+        if s.capabilities
+            .iter()
+            .any(|c| c.controller == "Lenovo PM Device" && supported(c))
+        {
+            // Another desktop process may have restored a temporary limit.
+            for (slot, disk) in self
+                .charging
+                .iter_mut()
+                .zip(Slot::open(self.path.as_deref()))
+            {
+                if slot.task != disk.task || slot.review != disk.review || disk.damaged {
+                    *slot = disk;
+                }
+            }
         }
         for slot in &mut self.charging {
             let channel = s

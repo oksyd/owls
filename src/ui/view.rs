@@ -110,11 +110,33 @@ fn choice(label: &str, action: Action, selected: bool) -> Choice {
     }
 }
 
+pub(super) fn power_range(ui: &Flyout, cap: &Capability) -> Option<String> {
+    if !matches!(
+        cap.kind.as_str(),
+        "cpu_power_limit" | "gpu_power_limit" | "gpu_temperature_target"
+    ) {
+        return None;
+    }
+    let (min, max, step) = (cap.min?, cap.max?, cap.step?);
+    let title = |key: &str| ui.global::<Words>().invoke_title(key.into());
+    let mut range = format!("{min}–{max} {}   ·   {} {step}", cap.unit, title("step"));
+    if safety::asus_command(cap) {
+        range.push_str(&format!("   ·   {}", title("command")));
+    }
+    Some(range)
+}
+
 fn controls(s: &Snapshot, cap: &Capability) -> Vec<Choice> {
     if !cap.writable || !cap.verified || cap.status != Status::Available {
         return Vec::new();
     }
     let mut values: Vec<Value> = match cap.kind.as_str() {
+        "cpu_power_limit" | "gpu_power_limit" | "gpu_temperature_target" => {
+            let mut limits = vec![json!(cap.min), cap.default.clone(), cap.current.clone()];
+            limits.retain(Value::is_number);
+            limits.sort_by_key(Value::as_i64);
+            limits
+        }
         "battery_charge_limit" => vec![json!(60), json!(80), json!(100)],
         "battery_charge_threshold" => vec![json!([40, 60]), json!([40, 80]), json!([60, 80])],
         "trackpoint_sensitivity" | "trackpoint_speed" => {
@@ -200,6 +222,9 @@ fn controls(s: &Snapshot, cap: &Capability) -> Vec<Choice> {
                 _ if change.value == false => "disable".into(),
                 "battery_charge_limit" | "display_brightness" => format!("{}%", change.value),
                 "battery_charge_threshold" => format!("{} – {}%", change.value[0], change.value[1]),
+                "cpu_power_limit" | "gpu_power_limit" | "gpu_temperature_target" => {
+                    format!("{} {}", change.value, cap.unit)
+                }
                 "display_refresh_rate" => format!("{} Hz", change.value),
                 _ => raw(&change.value),
             };
@@ -214,7 +239,9 @@ fn capability_page(kind: &str) -> &str {
     match kind {
         "system_driver" | "boot_sound" | "lid_resume" | "mcu_powersave" => "board",
         "charge_mode" => "battery",
-        "performance_profile" | "cpu_boost" | "cpu_power_limit" => "performance",
+        "thermal_profile" | "performance_profile" | "cpu_boost" | "cpu_power_limit" => {
+            "performance"
+        }
         _ if kind.starts_with("gpu_") => "gpu",
         _ if kind.starts_with("fan_") || kind.starts_with("pump_") => "cooling",
         _ if kind.starts_with("keyboard_") || kind.starts_with("rgb_") => "light",
@@ -264,7 +291,7 @@ fn graphics(s: &Snapshot, previous: ModelRc<Choice>, can_elevate: bool) -> Graph
         (policy, _) => policy,
     };
     let rog = !s.simulated && safety::rog_graphics(cap);
-    let local = s.service == "local" && !rog;
+    let local = s.service == "local" && !rog && !s.desktop_controls;
     let policy_reason = find("gpu_policy")
         .map(|c| c.condition.as_str())
         .unwrap_or_default();
@@ -308,7 +335,7 @@ fn graphics(s: &Snapshot, previous: ModelRc<Choice>, can_elevate: bool) -> Graph
         ""
     };
     GraphicsState {
-        authorize: rog
+        authorize: (rog || thinkpad)
             && can_elevate
             && !reboot
             && (pending.is_some()
@@ -540,7 +567,7 @@ fn instruments(ui: &Flyout, s: &Snapshot, page: &str) -> Vec<Metric> {
 fn rows(ui: &Flyout, s: &Snapshot, page: &str) -> Vec<Row> {
     let title = |key: &str| ui.global::<Words>().invoke_title(key.into()).to_string();
     let mut result = Vec::new();
-    let local = s.service == "local";
+    let local = s.service == "local" && !s.desktop_controls;
     let board = &s.motherboard;
     let automation = &s.automation;
     let board_row = || {
@@ -717,6 +744,10 @@ fn rows(ui: &Flyout, s: &Snapshot, page: &str) -> Vec<Row> {
         let header = page == "cooling" && safety::strix_header(cap);
         let detail = if header {
             title(&cap.condition)
+        } else if page != "diagnostics"
+            && let Some(range) = power_range(ui, cap)
+        {
+            range
         } else if page == "light" && safety::aura(cap) {
             let key = if !cap.writable {
                 cap.condition.as_str()
@@ -744,6 +775,11 @@ fn rows(ui: &Flyout, s: &Snapshot, page: &str) -> Vec<Row> {
         } else {
             let hint = match cap.kind.as_str() {
                 "battery_full"
+                    if cap.controller == "Lenovo PM Device" && cap.status == Status::Available =>
+                {
+                    "windows_full_tip"
+                }
+                "battery_full"
                     if cap.controller == "thinkpad_acpi" && cap.status == Status::Available =>
                 {
                     "charge_ttl"
@@ -759,6 +795,7 @@ fn rows(ui: &Flyout, s: &Snapshot, page: &str) -> Vec<Row> {
                 "battery_pause" if cap.status == Status::Available => "pause_tip",
                 "trackpoint_scroll" if cap.status == Status::Available => "kwin_persistence",
                 "firmware" if cap.writable => "",
+                _ if safety::asus_command(cap) && cap.writable => "command",
                 _ => &cap.condition,
             };
             let context = title(hint);
@@ -817,7 +854,12 @@ fn rows(ui: &Flyout, s: &Snapshot, page: &str) -> Vec<Row> {
         let mut entry = row(
             if page == "diagnostics" && !cap.id.is_empty() {
                 &cap.id
-            } else if header || cap.kind == "firmware" && !cap.device.is_empty() {
+            } else if header
+                || matches!(
+                    cap.kind.as_str(),
+                    "cpu_power_limit" | "gpu_power_limit" | "gpu_temperature_target" | "firmware"
+                ) && !cap.device.is_empty()
+            {
                 &cap.device
             } else {
                 &cap.kind
@@ -829,6 +871,22 @@ fn rows(ui: &Flyout, s: &Snapshot, page: &str) -> Vec<Row> {
         entry.literal_value = cap.kind == "fan_curve" && cap.verified && custom_curve(&v);
         if (!local || session_control(cap)) && page != "diagnostics" {
             let mut buttons = controls(s, cap);
+            // ThinkPad input aliases reflect BIOS policy, including its exact
+            // enum spellings, confirmation and restart requirement.
+            if page == "input"
+                && cap.controller == "Lenovo BIOS WMI"
+                && matches!(cap.device.as_str(), "TrackPoint" | "TouchPad")
+                && let Some(bios) = s.capabilities.iter().find(|entry| {
+                    entry.kind == "firmware"
+                        && entry.device == cap.device
+                        && entry.controller == cap.controller
+                        && entry.writable
+                })
+            {
+                buttons = controls(s, bios);
+                entry.status = control_status(bios, local);
+                entry.detail = title("input_bios_tip").into();
+            }
             // Each Windows custom scheme has a full GUID. Separate rows
             // keep the identifiers visible without a wide button strip.
             if cap.kind == "performance_profile"
@@ -878,13 +936,16 @@ fn rows(ui: &Flyout, s: &Snapshot, page: &str) -> Vec<Row> {
                 && cap.verified
                 && cap.status == Status::Available
                 && (extra_rates
+                    || (cap.kind == "battery_charge_limit" && !safety::asus_command(cap))
                     || matches!(
                         cap.kind.as_str(),
                         "keyboard_backlight"
                             | "display_brightness"
+                            | "cpu_power_limit"
+                            | "gpu_power_limit"
+                            | "gpu_temperature_target"
                             | "trackpoint_speed"
                             | "trackpoint_sensitivity"
-                            | "battery_charge_limit"
                             | "battery_charge_threshold"
                             | "rgb_color"
                     ))
@@ -1222,7 +1283,7 @@ fn quick_row(s: &Snapshot, cap: &Capability, previous: Row) -> Row {
     let mut entry = row(&cap.kind, &cap.device, &current);
     entry.literal_value = cap.kind == "fan_curve" && cap.verified && custom_curve(&current);
     entry.selector = capability_page(&cap.kind).into();
-    entry.status = control_status(cap, s.service == "local");
+    entry.status = control_status(cap, s.service == "local" && !s.desktop_controls);
     if safety::strix_header(cap) {
         let kind = if cap.kind == "pump_mode" {
             "pump"
@@ -1289,6 +1350,7 @@ fn quick_shortcuts(s: &Snapshot, previous: ModelRc<Row>) -> ModelRc<Row> {
     let has = |kind: &str| caps().any(|cap| cap.kind == kind);
     let mut rows = Vec::new();
     for kind in [
+        "thermal_profile",
         "display_refresh_rate",
         "display_brightness",
         "battery_charge_limit",
@@ -1306,7 +1368,7 @@ fn quick_shortcuts(s: &Snapshot, previous: ModelRc<Row>) -> ModelRc<Row> {
             // A ThinkPad can expose both threshold interfaces per pack.
             // Prefer the pair when writable, but never hide another pack.
             let cap = match kind {
-                "battery_charge_limit" if s.service != "local" => caps()
+                "battery_charge_limit" if s.service != "local" || s.desktop_controls => caps()
                     .find(|pair| {
                         pair.kind == "battery_charge_threshold"
                             && pair.device == cap.device
@@ -1322,7 +1384,11 @@ fn quick_shortcuts(s: &Snapshot, previous: ModelRc<Row>) -> ModelRc<Row> {
                     continue;
                 }
                 "rgb_effect" if has("keyboard_backlight") => continue,
-                "rgb_color" if !safety::aura(cap) || !cap.writable => continue,
+                "rgb_color"
+                    if !cap.writable || !(safety::aura(cap) || cap.device == "keyboard") =>
+                {
+                    continue;
+                }
                 "fan_curve" | "pump_mode" if !safety::strix_header(cap) => continue,
                 _ => cap,
             };
@@ -1348,7 +1414,7 @@ pub fn render_flyout(ui: &Flyout, s: &Snapshot) {
         .find_map(|b| b.percent.filter(|n| (0.0..=100.0).contains(n)))
         .map(|n| format!("{n:.0}%").into())
         .unwrap_or_default();
-    let graphics = graphics(s, previous.graphics.choices, ui.get_can_elevate_graphics());
+    let graphics = graphics(s, previous.graphics.choices, ui.get_can_elevate_controls());
     let shortcuts = quick_shortcuts(s, previous.shortcuts);
     let usage = if mode.name.is_empty() && graphics.status.is_empty() && shortcuts.row_count() == 0
     {
@@ -1368,10 +1434,12 @@ pub fn render_flyout(ui: &Flyout, s: &Snapshot) {
         alerts: i32::try_from(s.alerts.len()).unwrap_or(i32::MAX),
     });
     ui.set_online(true);
-    ui.set_local(local);
+    ui.set_local(local && !s.desktop_controls);
     ui.set_simulated(s.simulated);
     ui.set_degraded(s.service == "degraded");
-    ui.set_can_inspect(!s.gpu.is_empty() && (!local || safety::desktop_rog(s)));
+    ui.set_can_inspect(
+        !s.gpu.is_empty() && (!local || s.desktop_controls || safety::desktop_rog(s)),
+    );
 }
 
 pub fn render_tray(tray: &Tray, s: &Snapshot) {
@@ -1388,8 +1456,8 @@ pub fn render_tray(tray: &Tray, s: &Snapshot) {
     {
         summary.push_str(&format!("   ·   {}", value(f.value, " RPM")));
     }
-    tray.set_local(s.service == "local");
-    if s.service == "local" {
+    tray.set_local(s.service == "local" && !s.desktop_controls);
+    if s.service == "local" && !s.desktop_controls {
         tray.set_summary(summary.into());
         tray.set_shortcuts(Default::default());
         return;

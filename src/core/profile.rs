@@ -234,6 +234,9 @@ impl Profile {
             .iter()
             .map(|change| {
                 let op = prepare(state, change)?;
+                if crate::core::safety::manual_only(&op) {
+                    return Err(invalid("Review this hardware control individually"));
+                }
                 if crate::core::safety::strix_header(&op.capability)
                     || crate::core::safety::aura(&op.capability)
                 {

@@ -45,8 +45,13 @@ fn driver(sys: &Path) -> Option<Driver> {
                 .is_some_and(|word| word.eq_ignore_ascii_case(family))
         });
     let path = sys.join("devices/platform").join(binding).join("driver");
-    (matches_family && path.canonicalize().ok()? == sys.join("bus/platform/drivers").join(binding))
-        .then_some(driver)
+    let matched_code = driver == Driver::Asus
+        && read(dmi.join("product_name"))
+            .zip(read(dmi.join("board_name")))
+            .is_some_and(|(product, board)| crate::hal::rog_product_code(&product, &board));
+    ((matches_family || matched_code)
+        && path.canonicalize().ok()? == sys.join("bus/platform/drivers").join(binding))
+    .then_some(driver)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]

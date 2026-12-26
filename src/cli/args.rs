@@ -153,6 +153,7 @@ pub enum Cpu {
     Info,
     Power,
     Limits,
+    Limit(Option<u16>),
     Boost { action: Toggle },
     Reset,
 }
@@ -168,6 +169,8 @@ pub enum Gpu {
     List,
     Status,
     Processes,
+    Limit(Option<u16>),
+    Temperature(Option<u16>),
     Eco,
     Hybrid,
     Discrete,
@@ -179,6 +182,7 @@ pub enum Fan {
     List,
     Status,
     Auto,
+    Custom,
     Curve(Curve),
 }
 
@@ -221,6 +225,7 @@ pub enum Light {
 
 pub enum System {
     List,
+    Thermal(String),
     BootSound { action: Toggle },
     McuPowersave { action: Toggle },
     LidResume { action: Toggle },

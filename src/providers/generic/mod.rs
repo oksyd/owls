@@ -11,25 +11,36 @@ pub use linux::Generic;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(crate) use windows::{DesktopGraphics, Generic};
+pub(crate) use windows::{Generic, matches_laptop, supported_laptop};
+
+#[cfg(any(windows, all(test, feature = "desktop")))]
+pub(crate) fn unavailable_panel() -> Capability {
+    Capability {
+        id: "windows.internal.brightness".into(),
+        kind: "display_brightness".into(),
+        device: "internal".into(),
+        controller: "Windows".into(),
+        source: "WmiMonitorBrightness".into(),
+        unit: "%".into(),
+        status: Status::Unavailable,
+        ..Default::default()
+    }
+}
 
 /// Only identifies candidates for SCI probing. Validate the board, driver
 /// and actual firmware endpoints separately before offering any controls.
-#[cfg(any(windows, test))]
 pub(crate) fn is_rog_notebook(state: &Snapshot) -> bool {
     let device = &state.device;
     let board = state.motherboard.model.to_ascii_uppercase();
     let model = device.model.to_ascii_uppercase();
-    // Some Zephyrus M16 firmware exposes only the product and board codes.
-    let m16 = (board.starts_with("GU603") || board.starts_with("GU604"))
-        && model.split('_').next() == Some(board.as_str());
-    device.vendor.to_ascii_lowercase().starts_with("asus")
-        && (device.kind == "laptop" || (device.kind == "generic" && m16))
+    let known = crate::hal::rog_product_code(&model, &board);
+    matches!(device.vendor.to_ascii_uppercase().as_str(), "ASUS" | "ASUSTEK COMPUTER INC." | "ASUSTEK COMPUTER INC")
+        && (device.kind == "laptop" || (device.kind == "generic" && known))
         // Ally handhelds can report a laptop chassis but use a separate MCU.
         && !model.contains("ALLY")
         && !board.starts_with("RC71L")
         && !board.starts_with("RC72L")
-        && (m16 || model.split(|c: char| !c.is_ascii_alphanumeric()).any(|s| s == "ROG"))
+        && (known || model.split(|c: char| !c.is_ascii_alphanumeric()).any(|s| s == "ROG"))
 }
 
 #[cfg(target_os = "linux")]
@@ -56,7 +67,9 @@ fn device_type(identity: &Identity) -> &'static str {
         .as_deref()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if model.contains("thinkstation") || model.contains("workstation") {
+    if model.contains("thinkstation")
+        || (model.contains("workstation") && !model.starts_with("thinkpad "))
+    {
         return "workstation";
     }
     if model.contains("mini pc") || model.starts_with("nuc") || model.contains(" tiny") {
@@ -66,7 +79,16 @@ fn device_type(identity: &Identity) -> &'static str {
         Some(8..=10 | 14 | 30..=32) => "laptop",
         Some(3..=7 | 13 | 15 | 16 | 24) => "desktop",
         Some(35 | 36) => "mini_pc",
-        _ if model.starts_with("thinkpad") || model.contains("zephyrus") => "laptop",
+        _ if model.starts_with("thinkpad")
+            || model.contains("zephyrus")
+            || model.replace('_', " ").starts_with("rog flow ")
+            || crate::hal::rog_product_code(
+                &model,
+                identity.board_model.as_deref().unwrap_or_default(),
+            ) =>
+        {
+            "laptop"
+        }
         _ if model.starts_with("thinkcentre") => "desktop",
         _ => "generic",
     }
@@ -236,11 +258,13 @@ mod tests {
     }
 
     #[test]
-    fn rog_candidates_include_m16_product_codes_but_exclude_desktops_and_handhelds() {
+    fn rog_candidates_include_flow_and_zephyrus_but_exclude_desktops_and_handhelds() {
         let mut s = Snapshot::default();
         s.device.kind = "laptop".into();
         s.device.vendor = "ASUSTeK COMPUTER INC.".into();
-        for code in ["GU603HM", "GU604VI"] {
+        for code in [
+            "GV301QH", "GV302XV", "GV601", "GZ301", "GA402", "GU603HM", "GU604VI",
+        ] {
             s.motherboard.model = code.into();
             for name in [
                 format!("ROG_Zephyrus_M16_{code}"),
@@ -251,6 +275,10 @@ mod tests {
                 assert!(is_rog_notebook(&s));
             }
         }
+        s.device.model = "ROG Flow X13 GV302XV_GV302XV".into();
+        assert!(is_rog_notebook(&s));
+        s.device.model = "GV302XV".into();
+        assert!(!is_rog_notebook(&s));
         for name in ["GU603HM", "FROG_GU604VI", "TUF Gaming", "ROG Ally X"] {
             s.device.model = name.into();
             assert!(!is_rog_notebook(&s));
@@ -268,6 +296,7 @@ mod tests {
             (35, "Unknown", "mini_pc"),
             (7, "ThinkStation P5", "workstation"),
             (1, "ThinkPad X1", "laptop"),
+            (10, "ThinkPad P16 Mobile Workstation", "laptop"),
             (1, "Unknown", "generic"),
         ] {
             let id = Identity {

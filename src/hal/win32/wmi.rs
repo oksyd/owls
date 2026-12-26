@@ -140,7 +140,12 @@ impl Session {
         )
     }
 
-    fn instance_method(&self, class: &str, name: &str, path: String) -> Result<Method<'_>> {
+    pub(super) fn instance_method(
+        &self,
+        class: &str,
+        name: &str,
+        path: String,
+    ) -> Result<Method<'_>> {
         if !path
             .split_once('.')
             .is_some_and(|(prefix, _)| prefix.eq_ignore_ascii_case(class))
@@ -231,6 +236,17 @@ impl Row {
                 levels.push(v);
             }
             Ok(levels)
+        }
+    }
+
+    /// WMI encodes CIM_UINT32 in VT_I4. Firmware status words can have
+    /// the high bit set, unlike ordinary non-negative numeric properties.
+    pub(super) fn status_word(&self, key: PCWSTR) -> Result<u32> {
+        let value = self.get(key)?;
+        match value.vt() {
+            VT_I4 => i32::try_from(&value).map(i32::cast_unsigned),
+            VT_UI4 => u32::try_from(&value),
+            _ => Err(invalid()),
         }
     }
 

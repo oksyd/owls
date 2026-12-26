@@ -2,10 +2,12 @@
 //! See drivers/platform/x86/{asus-armoury.c,asus-armoury.h,asus-wmi.c}.
 pub(crate) mod fan;
 pub(crate) mod gpu;
+pub(crate) mod rgb;
 
 use super::{Linux, link, read};
 use rustix::fs::{Access, OFlags, access};
 use std::{
+    cell::OnceCell,
     fs::{self, OpenOptions},
     io::{self, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
@@ -58,28 +60,66 @@ pub(crate) struct Attribute {
     pub unreliable_readback: bool,
     path: PathBuf,
     identity: (u64, u64),
+    power: Option<bool>,
+    nvidia: Option<String>,
 }
 
 impl Attribute {
+    // The legacy WMI nodes do not advertise per-model, per-supply limits.
+    // nv_base_tgp is telemetry and is never a target.
+    pub fn tunable(&self) -> bool {
+        self.source == "asus-armoury"
+            && matches!(
+                self.name,
+                "ppt_pl1_spl"
+                    | "ppt_pl2_sppt"
+                    | "ppt_pl3_fppt"
+                    | "ppt_apu_sppt"
+                    | "ppt_platform_sppt"
+                    | "nv_dynamic_boost"
+                    | "nv_temp_target"
+                    | "nv_tgp"
+            )
+    }
+
+    pub fn accepts(&self, value: u32) -> bool {
+        if !self.tunable() {
+            return self.choices.contains(&value);
+        }
+        self.limits.is_some_and(|(min, max, step)| {
+            // The driver's power_limits table uses u8 values. Reject missing
+            // or fixed ranges and malformed thermal limits before any write.
+            let valid = match self.name {
+                "nv_temp_target" => min >= 50 && max <= 87,
+                "nv_dynamic_boost" => max <= 25,
+                "nv_tgp" => max <= u32::from(u8::MAX),
+                _ => min > 0 && max <= u32::from(u8::MAX),
+            };
+            valid
+                && min < max
+                && step > 0
+                && (max - min).is_multiple_of(step)
+                && (min..=max).contains(&value)
+                && (value - min).is_multiple_of(step)
+        })
+    }
+
     pub fn supports_write(&self) -> bool {
-        matches!(
-            self.name,
-            "panel_overdrive"
-                | "mini_led_mode"
-                | "screen_auto_brightness"
-                | "lightbar"
-                | "boot_sound"
-                | "mcu_powersave"
-                | "lid_resume"
-        )
+        self.tunable()
+            || matches!(
+                self.name,
+                "panel_overdrive"
+                    | "mini_led_mode"
+                    | "screen_auto_brightness"
+                    | "lightbar"
+                    | "boot_sound"
+                    | "mcu_powersave"
+                    | "lid_resume"
+            )
     }
 
     pub fn apply(&self, kernel: &Linux, target: u32) -> io::Result<()> {
-        if !self.supports_write()
-            || !self.trusted
-            || !self.permitted
-            || !self.choices.contains(&target)
-        {
+        if !self.supports_write() || !self.trusted || !self.permitted || !self.accepts(target) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         self.send(kernel, target, None)?;
@@ -91,7 +131,7 @@ impl Attribute {
             }
             // Recheck the channel and the whole binding, including LED
             // triggers, after a firmware change or a driver rebind.
-            let Some(mut updated) = Interfaces::new(kernel).attribute(self.name, false) else {
+            let Some(mut updated) = self.resample(kernel) else {
                 return Err(io::ErrorKind::InvalidData.into());
             };
             if updated.current == Some(target) {
@@ -105,29 +145,46 @@ impl Attribute {
         Err(io::ErrorKind::InvalidData.into())
     }
 
+    fn resample(&self, kernel: &Linux) -> Option<Self> {
+        let interfaces = Interfaces::new(kernel);
+        let gpu = self.nvidia.is_some() && self.nvidia == interfaces.active_nvidia();
+        interfaces.attribute(self.name, gpu)
+    }
+
     fn send(&self, kernel: &Linux, target: u32, deadline: Option<Instant>) -> io::Result<()> {
-        let current = Interfaces::new(kernel).attribute(self.name, false);
+        let current = self.resample(kernel);
         if current.as_ref() != Some(self) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        let mut file = OpenOptions::new()
-            .write(true)
-            .custom_flags(OFlags::NOFOLLOW.bits() as i32)
-            .open(&self.path)?;
-        let stat = file.metadata()?;
-        if (stat.dev(), stat.ino()) != self.identity {
+        if self.tunable() && self.power != kernel.power().0 {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        let command = format!("{target}\n");
-        // A second write to sysfs would be a second command.
-        if deadline.is_some_and(|limit| Instant::now() >= limit) {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        if file.write(command.as_bytes())? != command.len() {
-            return Err(io::ErrorKind::WriteZero.into());
-        }
-        Ok(())
+        issue(&self.path, self.identity, &format!("{target}\n"), deadline)
     }
+}
+
+fn issue(
+    path: &Path,
+    identity: (u64, u64),
+    command: &str,
+    deadline: Option<Instant>,
+) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+        .open(path)?;
+    let stat = file.metadata()?;
+    if (stat.dev(), stat.ino()) != identity {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    // A second write to sysfs would be a second command.
+    if deadline.is_some_and(|limit| Instant::now() >= limit) {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    if file.write(command.as_bytes())? != command.len() {
+        return Err(io::ErrorKind::WriteZero.into());
+    }
+    Ok(())
 }
 
 fn number(path: impl AsRef<Path>) -> Option<u32> {
@@ -175,6 +232,8 @@ pub(crate) struct Interfaces<'a> {
     kernel: &'a Linux,
     armoury: Option<PathBuf>,
     wmi: Option<PathBuf>,
+    power: OnceCell<Option<bool>>,
+    nvidia: OnceCell<Option<String>>,
 }
 
 impl<'a> Interfaces<'a> {
@@ -196,7 +255,42 @@ impl<'a> Interfaces<'a> {
             kernel,
             armoury,
             wmi,
+            power: OnceCell::new(),
+            nvidia: OnceCell::new(),
         }
+    }
+
+    fn active_nvidia(&self) -> Option<String> {
+        self.nvidia
+            .get_or_init(|| {
+                // An attached XG Mobile or disabled dGPU makes the owner of
+                // an NVIDIA firmware setting ambiguous. Do not switch either.
+                for name in ["egpu_connected", "egpu_enable", "dgpu_disable"] {
+                    if let Some((source, path)) = self.resolve(name) {
+                        if source == "asus-nb-wmi" && !path.try_exists().ok()? && !path.is_symlink()
+                        {
+                            continue;
+                        }
+                        if path.canonicalize().ok()? != path || number(path)? != 0 {
+                            return None;
+                        }
+                    }
+                }
+                let mut adapters = self
+                    .kernel
+                    .graphics()
+                    .into_iter()
+                    .filter(|gpu| gpu.vendor.as_deref() == Some("0x10de"));
+                let gpu = adapters.next()?;
+                if adapters.next().is_some()
+                    || gpu.runtime.as_deref() != Some("active")
+                    || gpu.driver.as_deref() != Some("nvidia")
+                {
+                    return None;
+                }
+                Some(format!("{}:{}", gpu.id, gpu.model?))
+            })
+            .clone()
     }
 
     pub fn attributes(&self, gpu_active: bool) -> impl Iterator<Item = Attribute> + '_ {
@@ -272,6 +366,8 @@ impl<'a> Interfaces<'a> {
                 && !read(self.kernel.root.join("proc/sys/kernel/osrelease"))
                     .is_some_and(|release| mini_led_readback_fixed(&release)),
             identity: (meta.dev(), meta.ino()),
+            power: None,
+            nvidia: None,
             path: path.clone(),
         };
         if sleeping {
@@ -306,7 +402,33 @@ impl<'a> Interfaces<'a> {
                 _ => Vec::new(),
             };
         }
-        if attr.supports_write() {
+        if attr.tunable() {
+            attr.power = *self.power.get_or_init(|| self.kernel.power().0);
+            let nvidia = name.starts_with("nv_");
+            if nvidia {
+                attr.nvidia = self.active_nvidia();
+            }
+            attr.trusted = attr.power.is_some()
+                && (!nvidia || attr.nvidia.is_some())
+                && self.stable()
+                && path.canonicalize().is_ok_and(|p| p == path)
+                && [
+                    "type",
+                    "min_value",
+                    "max_value",
+                    "default_value",
+                    "scalar_increment",
+                ]
+                .iter()
+                .all(|key| {
+                    parent
+                        .join(key)
+                        .symlink_metadata()
+                        .is_ok_and(|m| m.is_file())
+                })
+                && current.is_some_and(|v| attr.accepts(v))
+                && attr.default.is_some_and(|v| attr.accepts(v));
+        } else if attr.supports_write() {
             let known =
                 attr.choices == [0, 1] || (name == "mini_led_mode" && attr.choices == [0, 1, 2]);
             let trigger = parent.join("trigger");

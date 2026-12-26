@@ -39,7 +39,7 @@ Usage: snapshot [OPTIONS]
       --thinkpad           Simulate ThinkPad firmware and charging controls
       --strix              Simulate a ROG STRIX desktop with Smart Fan IV and Aura
       --page <PAGE>        Render a single page, e.g. tray, share, settings or review
-      --language <en|zh>   Override the preset language
+      --language <en|zh>   Set the preview language (default en)
       --theme <light|dark> Override the preset theme
       --expanded           Show the expanded 520px panel
       --scale <FACTOR>     Set the display scale (default 1)
@@ -139,25 +139,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ])
             .collect(),
     };
+    let language = options.language.as_deref().unwrap_or("en");
     for name in pages {
-        let (_, lang, theme) = fixture::PREVIEWS
+        let (_, theme) = fixture::PREVIEWS
             .into_iter()
             .find(|preview| preview.0 == name)
             .unwrap_or((
                 name,
-                "zh",
                 if name == "share-memory" {
                     "light"
                 } else {
                     "dark"
                 },
             ));
-        let language = options.language.as_deref().unwrap_or(lang);
         let theme = options.theme.as_deref().unwrap_or(theme);
         let page = match name {
-            "tray" | "tray-local" | "tray-offline" | "tray-hot" | "review" => "overview",
+            "tray" | "tray-local" | "tray-authorize" | "tray-offline" | "tray-hot" | "review" => {
+                "overview"
+            }
             "tray-gpu" | "tray-gpu-enable" => "gpu",
             "tray-display" => "display",
+            "tray-power" => "performance",
             "tray-update" => "overview",
             "share-memory" | "share-options" => "share",
             "updates" | "updates-managed" | "updates-manual" | "updates-error"
@@ -179,12 +181,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if page == "share" && !options.thinkpad && !options.strix {
             snapshot.simulated = true;
-            snapshot.device.os = if language == "zh" {
-                "Windows 11 专业版"
-            } else {
-                "Windows 11 Pro"
-            }
-            .into();
+            snapshot.device.os = "Windows 11 Pro".into();
             snapshot.cpu.model = "AMD Ryzen 7 7800X3D".into();
             snapshot.cpu.cores = Some(8);
             snapshot.cpu.threads = Some(16);
@@ -203,9 +200,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             snapshot.storage = hardware::storage();
         }
         let ui = view::new_flyout()?;
-        if name == "tray-gpu-enable" && !options.thinkpad && !options.strix {
+        if name == "tray-power" && !options.thinkpad && !options.strix {
+            fixture::flow_power(&mut snapshot);
+        }
+        if matches!(name, "tray-gpu-enable" | "tray-authorize")
+            && !options.thinkpad
+            && !options.strix
+        {
             fixture::local_rog(&mut snapshot);
-            ui.set_can_elevate_graphics(true);
+            ui.set_can_elevate_controls(true);
         }
         slint::select_bundled_translation(language)?;
         ui.set_tray(true);
@@ -214,10 +217,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_theme(theme.into());
         ui.set_app_version(env!("CARGO_PKG_VERSION").into());
         if matches!(name, "updates" | "updates-managed" | "tray-update") {
-            let notes = match language {
-                "zh" => "改善托盘定位，优化显卡模式切换和电池状态显示。",
-                _ => "Improved tray placement, GPU mode switching and battery readings.",
-            };
+            let notes = "Improved tray placement, GPU mode switching and battery readings.";
             if name == "updates-managed" {
                 ui.set_update_state("managed".into());
             } else {
@@ -572,7 +572,7 @@ fn home_controls_respect_device_and_state(
     assert!(find("quick-mode-quiet").is_err() && find("quick-gpu-eco").is_err());
 
     fixture::local_rog(&mut rog);
-    ui.set_can_elevate_graphics(true);
+    ui.set_can_elevate_controls(true);
     show(&rog)?;
     click("quick-details-gpu")?;
     assert_eq!(pages.take(), ["gpu"]);
@@ -580,10 +580,10 @@ fn home_controls_respect_device_and_state(
     runtime.render(window)?;
     let requested = Rc::new(std::cell::Cell::new(false));
     let flag = requested.clone();
-    ui.on_authorize_graphics(move || flag.set(true));
+    ui.on_authorize_controls(move || flag.set(true));
     click("authorize-graphics")?;
     assert!(requested.get() && changes.borrow().is_empty());
-    ui.set_can_elevate_graphics(false);
+    ui.set_can_elevate_controls(false);
 
     let (mut thinkpad, _) = fixture::sample()?;
     fixture::thinkpad(&mut thinkpad);

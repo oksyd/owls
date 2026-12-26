@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::install;
 use graviola::{
     hashing::{Hash, HashContext, Sha256},
     signing::eddsa::Ed25519VerifyingKey,
@@ -18,7 +19,6 @@ use reqx::{
 };
 use semver::Version;
 use serde::Deserialize;
-use tempfile::NamedTempFile;
 use tokio::sync::{mpsc, oneshot};
 use url::Url;
 
@@ -299,20 +299,24 @@ pub(super) async fn download(
     proxy: String,
     binary: Binary,
     progress: impl Fn(i32),
-) -> Result<NamedTempFile> {
+) -> Result<install::Download> {
+    let download = install::begin().map_err(|_| "install")?;
     transfer(
+        &download.file,
         binary,
         move |url| get(&client(&proxy)?, url, Duration::from_secs(600)),
         progress,
     )
-    .await
+    .await?;
+    Ok(download)
 }
 
 async fn transfer(
+    file: &std::fs::File,
     binary: Binary,
     fetch: impl FnOnce(&str) -> Result<ResponseStream> + Send + 'static,
     progress: impl Fn(i32),
-) -> Result<NamedTempFile> {
+) -> Result<()> {
     enum Event {
         Progress(i32),
         Finished(Result<()>),
@@ -320,8 +324,7 @@ async fn transfer(
 
     // The task owns the path so cancellation removes the partial file even
     // if the worker is still waiting for the socket.
-    let file = NamedTempFile::new().map_err(|_| "install")?;
-    let output = file.reopen().map_err(|_| "install")?;
+    let output = file.try_clone().map_err(|_| "install")?;
     let (tx, mut rx) = mpsc::channel(1);
     thread::Builder::new()
         .spawn(move || {
@@ -346,7 +349,7 @@ async fn transfer(
                     last = percent;
                 }
             }
-            Ok(Some(Event::Finished(result))) => return result.map(|()| file),
+            Ok(Some(Event::Finished(result))) => return result,
             _ => return Err("network"),
         }
     }

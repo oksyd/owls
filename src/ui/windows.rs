@@ -25,8 +25,8 @@ pub(crate) fn graphical_session() -> bool {
 }
 
 /// Open a fresh panel after explicit UAC consent. The user must still select
-/// and review a graphics mode in the new process.
-pub(super) fn relaunch_for_graphics() -> std::io::Result<()> {
+/// and review a hardware setting in the new process.
+pub(super) fn relaunch_for_controls() -> std::io::Result<()> {
     use crate::hal::win32;
     use windows::{
         Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},

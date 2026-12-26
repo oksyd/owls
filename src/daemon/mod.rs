@@ -152,10 +152,13 @@ async fn signal() -> Result<(), Error> {
     Ok(())
 }
 
-/// Run only ROG graphics operations in the physical Windows desktop. Session 0
-/// cannot inspect the active panel. Never expose this worker through IPC.
+/// The foreground worker is private to the elevated desktop process.
 #[cfg(windows)]
-pub(crate) fn desktop_graphics(request: Request) -> crate::core::Response {
+pub(crate) fn desktop_controls(
+    request: Request,
+    device: &crate::core::Device,
+    board: &crate::core::Board,
+) -> crate::core::Response {
     use crate::core::Response;
     use crate::hal::win32;
     use std::sync::Mutex;
@@ -163,12 +166,10 @@ pub(crate) fn desktop_graphics(request: Request) -> crate::core::Response {
     if crate::ipc::session()
         || !win32::graphics::local_console()
         || !win32::elevated().unwrap_or(false)
-        || !(matches!(
-            request.action,
-            Action::Status | Action::Probe | Action::GpuProcesses
-        ) || matches!(&request.action, Action::Set { change } if change.kind == "gpu_switch"))
+        || !crate::client::laptop::request(&request.action)
+        || !crate::providers::generic::matches_laptop(device, board)
     {
-        return Response::new(4, "ASUS System Control Interface access denied");
+        return Response::new(4, "Laptop control access denied");
     }
     static ENGINE: Mutex<Option<engine::Engine>> = Mutex::new(None);
     let Some(_guard) = win32::graphics::DisplayGuard::acquire() else {
@@ -178,11 +179,11 @@ pub(crate) fn desktop_graphics(request: Request) -> crate::core::Response {
         return Response::new(8, "Local reader unavailable");
     };
     if slot.is_none() {
-        let provider = crate::providers::generic::DesktopGraphics::default();
+        let provider = crate::providers::generic::Generic::new(true);
         let Ok(worker) = worker::Worker::start(Box::new(provider)) else {
             return Response::new(8, "Could not start local reader");
         };
-        *slot = Some(engine::Engine::desktop_graphics(
+        *slot = Some(engine::Engine::desktop_controls(
             Box::new(worker),
             &config::system_path(),
         ));

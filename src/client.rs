@@ -4,9 +4,9 @@ use crate::{daemon, ipc};
 use std::time::{Duration, Instant};
 
 mod aura;
-pub(crate) mod refresh;
 #[cfg(any(windows, test))]
-mod rog;
+pub(crate) mod laptop;
+pub(crate) mod refresh;
 #[cfg(target_os = "linux")]
 mod scroll;
 
@@ -35,16 +35,16 @@ pub async fn service_call(request: Request, timeout: Duration) -> Response {
 
 pub async fn call(request: Request, timeout: Duration) -> Response {
     #[cfg(windows)]
-    if !ipc::session() && rog::request(&request.action) {
-        return rog::dispatch(request, timeout, false).await;
+    if !ipc::session() && laptop::request(&request.action) {
+        return laptop::dispatch(request, timeout, false).await;
     }
     regular(request, timeout).await
 }
 
 #[cfg(all(windows, feature = "desktop"))]
 pub(crate) async fn tray_call(request: Request, timeout: Duration) -> Response {
-    if !ipc::session() && rog::request(&request.action) {
-        return rog::dispatch(request, timeout, true).await;
+    if !ipc::session() && laptop::request(&request.action) {
+        return laptop::dispatch(request, timeout, true).await;
     }
     regular(request, timeout).await
 }
@@ -63,21 +63,25 @@ async fn regular(request: Request, timeout: Duration) -> Response {
         return Response::new(3, "KWin Wayland is required");
     }
     if matches!(request.action, Action::Status | Action::Probe) && !ipc::session() {
-        let started = Instant::now();
-        let mut reply = machine(&request, timeout).await;
-        if reply.success
-            && let Some(snapshot) = &mut reply.snapshot
-        {
-            #[cfg(target_os = "linux")]
-            if scroll::eligible() {
-                scroll::append(snapshot, timeout.saturating_sub(started.elapsed())).await;
-            }
-            refresh::append(snapshot, timeout.saturating_sub(started.elapsed())).await;
-            aura::append(snapshot, timeout.saturating_sub(started.elapsed())).await;
-        }
-        return reply;
+        return status(&request, timeout).await;
     }
     machine(&request, timeout).await
+}
+
+async fn status(request: &Request, timeout: Duration) -> Response {
+    let started = Instant::now();
+    let mut reply = machine(request, timeout).await;
+    if reply.success
+        && let Some(snapshot) = &mut reply.snapshot
+    {
+        #[cfg(target_os = "linux")]
+        if scroll::eligible() {
+            scroll::append(snapshot, timeout.saturating_sub(started.elapsed())).await;
+        }
+        refresh::append(snapshot, timeout.saturating_sub(started.elapsed())).await;
+        aura::append(snapshot, timeout.saturating_sub(started.elapsed())).await;
+    }
+    reply
 }
 
 async fn machine(request: &Request, timeout: Duration) -> Response {

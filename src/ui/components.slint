@@ -261,6 +261,22 @@ export global Words {
         if (key == "gpu_egpu_connected") { return @tr("External GPU connected"); }
         if (key == "gpu_temperature_target") { return @tr("GPU temperature target"); }
         if (key == "gpu_power_limit") { return @tr("GPU power limit"); }
+        if (key == "thermal_profile") { return @tr("Thermal profile"); }
+        if (key == "command") { return @tr("No readback"); }
+        if (key == "windows_full_tip") { return @tr("Keep Owls running as administrator to restore thresholds after a full charge or four hours."); }
+        if (key == "input_bios_tip") { return @tr("BIOS setting. Restart required."); }
+        if (key == "command_tip") { return @tr("The device cannot report the result. Check the hardware after applying."); }
+        if (key == "thermal_tip") { return @tr("Changing this preset may replace custom fan curves."); }
+        if (key == "fan_custom_tip") { return @tr("Apply all stored ASUS fan curves. Restoring automatic cooling preserves the curves."); }
+        if (key == "step") { return @tr("Step"); }
+        if (key == "ppt_pl1_spl") { return @tr("Sustained power (PL1/SPL)"); }
+        if (key == "ppt_pl2_sppt") { return @tr("Slow boost (PL2/SPPT)"); }
+        if (key == "ppt_pl3_fppt") { return @tr("Fast boost (PL3/FPPT)"); }
+        if (key == "ppt_apu_sppt") { return @tr("APU boost (SPPT)"); }
+        if (key == "ppt_platform_sppt") { return @tr("Platform boost (SPPT)"); }
+        if (key == "nv_dynamic_boost") { return @tr("NVIDIA Dynamic Boost"); }
+        if (key == "nv_tgp") { return @tr("Additional GPU power"); }
+        if (key == "nv_temp_target") { return @tr("GPU temperature target"); }
         if (key == "cpu_power_limit") { return @tr("CPU power limit"); }
         if (key == "fan_boost_mode") { return @tr("Fan boost mode"); }
         if (key == "fan_curve_points") { return @tr("Curve points (°C/PWM)"); }
@@ -308,7 +324,7 @@ export global Words {
         if (key == "Connect AC power before changing charge behavior") { return @tr("Connect AC power before changing charge behavior"); }
         if (key == "Firmware has locked PrivacyGuard.") { return @tr("PrivacyGuard is locked by firmware"); }
         if (key == "Requires matching DRM and ThinkPad LCD shadow states.") { return @tr("The display and firmware must agree"); }
-        if (key == "Restoring automatic cooling requires manual mode, an active watchdog and a non-emergency level.") { return @tr("Requires manual mode, an active watchdog and a safe fan level"); }
+        if (key == "Restoring automatic cooling requires a verified non-emergency manual level.") { return @tr("Requires a verified non-emergency manual level"); }
         if (key == "Configured timeout. Zero disables the watchdog.") { return @tr("A zero timeout disables the watchdog"); }
         if (key == "Driver setting. Cached while firmware manages the fan.") { return @tr("Cached while firmware controls the fan"); }
         if (key == "Waiting for the original battery. No thresholds were changed") { return @tr("Waiting for the original battery. No thresholds were changed"); }

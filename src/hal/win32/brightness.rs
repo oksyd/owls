@@ -23,6 +23,17 @@ fn choices(mut levels: Vec<u8>, current: u8) -> Option<Vec<u8>> {
 }
 
 impl Backlight {
+    #[cfg(test)]
+    pub(crate) fn fixture(current: u8) -> Self {
+        Self {
+            instance: "DISPLAY\\TEST".into(),
+            owner: LUID::default(),
+            current,
+            levels: vec![25, 50, 75, 100],
+            controllable: true,
+        }
+    }
+
     pub fn read() -> Option<Self> {
         if !graphics::local_console() {
             return None;

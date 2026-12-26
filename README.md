@@ -8,11 +8,11 @@ Owls brings GPU switching, battery charge limits, and fan control to the system 
 
 ## Supported hardware
 
-| Device | Windows and Linux | Additional Linux controls |
+| Device | Windows | Linux |
 | --- | --- | --- |
-| ASUS ROG laptops, including Zephyrus | Eco, Hybrid, and Discrete GPU modes, keyboard backlight, panel overdrive, Mini LED | Battery charge limits and a one-time charge to 100% |
-| Lenovo ThinkPad laptops | Hybrid and discrete graphics, selected BIOS settings | Battery charge thresholds, PrivacyGuard, TrackPoint scrolling on KDE Wayland |
-| ASUS ROG STRIX motherboards | Temperature and fan monitoring, RGB lighting via OpenRGB | Fan and AIO pump control on select NCT6798 boards |
+| ASUS ROG laptops, including Flow X13 and Zephyrus M16 | GPU modes, charge limits, thermal presets, power limits, keyboard lighting and display controls | GPU modes, charge limits, temporary full charge, power limits, stored fan curves, keyboard lighting and display controls |
+| Lenovo ThinkPad laptops | Single-battery charge thresholds and temporary full charge, keyboard backlight, BIOS graphics and input settings | Charge thresholds, charging pause, temporary full charge, keyboard lighting, PrivacyGuard, TrackPoint, BIOS graphics and input settings |
+| ASUS ROG STRIX motherboards | Sensor readings via LibreHardwareMonitor and RGB via OpenRGB | Sensors, OpenRGB lighting and selected NCT6798 fan and pump controls |
 
 Available controls depend on the model, firmware, and drivers. On Windows, STRIX sensor readings come from LibreHardwareMonitor. Owls can also read system sensors on other PCs.
 
@@ -26,9 +26,11 @@ Available controls depend on the model, firmware, and drivers. On Windows, STRIX
 
 Download the x86-64 build for your system, launch Owls, and click the owl icon in the system tray.
 
-Owls follows your system language by default. Choose **English** or **简体中文** under **Settings → Language**. For the command line, set `OWLS_LANG` to `en` or `zh`. Commands, flags, and `--json` output stay the same in both languages.
+Owls follows your system language by default. You can switch between English and Simplified Chinese under **Settings → Language**. For the command line, set `OWLS_LANG` to `en` or `zh`. Commands, flags, and `--json` output stay the same in both languages.
 
-On a supported ROG laptop running Windows, open **Graphics mode → Reopen Owls as administrator** in the tray. Choose an available mode, review the change, and confirm. This works with the portable build too. Keep Owls running for Optimized mode. Switching to or from Ultimate requires AC power and a restart.
+On Windows, choose **Reopen Owls as administrator** in the tray on a supported ThinkPad or ROG laptop. Select a control and review the change before applying it. Keep the elevated tray running for temporary full charge or Optimized graphics. On Linux, enable the packaged service for hardware controls.
+
+Use `owls capabilities` to see what your machine exposes. On some ROG models the firmware accepts commands without reporting the result. Owls labels those controls **No readback**. XG Mobile detection does not include connecting or disconnecting the external GPU.
 
 For system-level controls and automation, see the service setup guide for [Windows](.github/packaging/windows/README.md) or [Linux](.github/packaging/linux/README.md).
 

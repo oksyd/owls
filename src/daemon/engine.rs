@@ -19,6 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+const COMMAND_ACCEPTED: &str = "Request accepted. Hardware readback unavailable.";
+
 type Result<T> = std::result::Result<T, Failure>;
 
 pub struct Engine {
@@ -50,12 +52,10 @@ fn note(log: &mut VecDeque<String>, message: &str) {
 
 impl Engine {
     #[cfg(any(windows, test))]
-    pub(super) fn desktop_graphics(provider: Box<dyn Provider>, path: &std::path::Path) -> Self {
-        // Share the MUX restart record, but never load or run machine policies
-        // or unrelated pending firmware and battery operations in the tray.
-        let mut engine = Self::new(provider, None, Ok(Config::default()));
-        engine.graphics = graphics::Graphics::new(Some(path));
-        engine
+    pub(super) fn desktop_controls(provider: Box<dyn Provider>, path: &std::path::Path) -> Self {
+        // Share hardware journals across the CLI, tray and service. The
+        // desktop must never load or run the machine's automation policy.
+        Self::new(provider, Some(path.to_path_buf()), Ok(Config::default()))
     }
 
     pub fn new(provider: Box<dyn Provider>, path: Option<PathBuf>, loaded: Result<Config>) -> Self {
@@ -107,7 +107,9 @@ impl Engine {
             s.capabilities
                 .iter()
                 .filter(|c| {
-                    c.writable || (c.source == "nct6775" && c.kind.ends_with("_curve_points"))
+                    c.writable
+                        || (c.source == "nct6775" && c.kind.ends_with("_curve_points"))
+                        || (c.controller == "asus_custom_fan_curve" && c.kind == "fan_curve_points")
                 })
                 .map(|c| {
                     let mut cap = c.clone();
@@ -346,7 +348,9 @@ impl Engine {
                     return self.switch_graphics(&op, preview, gpu_confirmed);
                 }
                 let confirmed = request.confirmed
-                    && (!(change.kind == "firmware" || safety::strix_header(&op.capability))
+                    && (!(change.kind == "firmware"
+                        || safety::strix_header(&op.capability)
+                        || safety::manual_only(&op))
                         || request.expected_revision.is_some());
                 if preview
                     && !self.state.simulated
@@ -504,6 +508,9 @@ impl Engine {
         let readback = self.refresh(true);
         result?;
         readback.map_err(|_| Failure::new(12, "Readback unavailable"))?;
+        if safety::asus_command(cap) {
+            return Err(Failure::new(12, COMMAND_ACCEPTED));
+        }
         let actual = self.current(op);
         if cap.kind == "firmware" && cap.controller == "think-lmi" {
             let pending = self.state.capabilities.iter().any(|c| {
@@ -572,7 +579,11 @@ impl Engine {
                 "Confirm a STRIX header independently from profiles or rules",
             );
         }
+        if ops.iter().any(safety::manual_only) && (automatic || name.is_some() || ops.len() != 1) {
+            return Response::new(6, "Review this hardware control individually");
+        }
         let risky = header
+            || ops.iter().any(safety::manual_only)
             || ops
                 .iter()
                 .any(|op| op.capability.reboot || op.capability.kind == "firmware");
@@ -584,6 +595,11 @@ impl Engine {
                 ),
                 ("asus-wmi", "battery_charge_limit" | "battery_full")
                     | ("asus_custom_fan_curve", "fan_mode")
+                    | (
+                        "asus-armoury",
+                        "cpu_power_limit" | "gpu_power_limit" | "gpu_temperature_target"
+                    )
+                    | ("asus::kbd_backlight", "rgb_color")
                     | (
                         "psmouse",
                         "trackpoint_sensitivity"
@@ -602,6 +618,12 @@ impl Engine {
                     "reboot":cap.reboot, "driver_cached":cached(op),
                     "status":if preview || (risky && !confirmed) {"preview"} else {"skipped"}
                 });
+                if safety::manual_only(op) {
+                    row["manual_only"] = json!(true);
+                    row["command"] = json!(safety::asus_command(cap));
+                    row["unit"] = json!(cap.unit);
+                    row["confirmation"] = json!(cap.condition);
+                }
                 if header {
                     row["confirmation"] = json!(cap.condition);
                     if let Some(points) = self
@@ -648,6 +670,8 @@ impl Engine {
                 11,
                 if header {
                     "Review the STRIX header and PWM points before confirming"
+                } else if ops.iter().any(safety::manual_only) {
+                    "Review this hardware control individually"
                 } else {
                     "Explicit confirmation required for graphics or firmware changes"
                 },
@@ -709,7 +733,9 @@ impl Engine {
                                     Value::Null
                                 };
                             }
-                            note(&mut self.alerts, &r.message);
+                            if r.message != COMMAND_ACCEPTED {
+                                note(&mut self.alerts, &r.message);
+                            }
                         }
                         break;
                     }

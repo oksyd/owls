@@ -267,8 +267,21 @@ fn fan_only_returns_manual_non_emergency_level_to_automatic_control() {
     }
     tree.put(WATCHDOG, "0");
     assert_eq!(provider.write(&manual, &json!("auto")).unwrap_err().code, 6);
-    assert!(!cap(&mut provider, id).writable);
+    let snapshot = provider.probe().unwrap();
+    let request = |value| crate::core::Change {
+        kind: "fan_mode".into(),
+        device: Some("system".into()),
+        value,
+    };
+    assert!(crate::core::safety::prepare(&snapshot, &request(json!("custom"))).is_err());
+    let op = crate::core::safety::prepare(&snapshot, &request(json!("auto"))).unwrap();
+    provider.write(&op.capability, &op.desired).unwrap();
+    assert_eq!(cap(&mut provider, id).current, "auto");
+    assert_eq!(tree.get(WATCHDOG), "0");
+    assert_eq!(tree.get(&format!("{FAN}/pwm1")), "145");
     tree.fan(7);
+    assert!(!cap(&mut provider, id).writable);
+    tree.put(&format!("{FAN}/pwm1_enable"), "0");
     assert!(!cap(&mut provider, id).writable);
     tree.fan(4);
     tree.put("sys/module/thinkpad_acpi/parameters/fan_control", "N");

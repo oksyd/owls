@@ -10,6 +10,33 @@ use slint::{Model, Rgb8Pixel};
 
 use super::*;
 
+#[test]
+fn desktop_timeout_keeps_only_the_unavailable_panel_on_the_same_laptop() {
+    let mut previous = Snapshot::default();
+    previous.device.kind = "laptop".into();
+    previous.device.model = "GU604".into();
+    let mut fallback = previous.clone();
+    let panel = crate::providers::generic::unavailable_panel();
+    previous.capabilities.push(crate::core::Capability {
+        current: json!(75),
+        status: crate::core::Status::Available,
+        choices: vec!["50".into(), "75".into()],
+        writable: true,
+        verified: true,
+        readable: true,
+        ..panel.clone()
+    });
+    let mut changed = fallback.clone();
+    changed.device.model = "GV302".into();
+    keep_panel_row(&previous, &mut changed);
+    assert!(changed.capabilities.is_empty());
+    keep_panel_row(&previous, &mut fallback);
+    assert_eq!(fallback.capabilities, [panel]);
+    let mut restored = previous.clone();
+    keep_panel_row(&fallback, &mut restored);
+    assert_eq!(restored.capabilities, previous.capabilities);
+}
+
 struct Headless(Cell<Option<Rc<MinimalSoftwareWindow>>>);
 impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
@@ -152,14 +179,15 @@ fn check_local_rog(ui: &Flyout, app: &App, mut state: Snapshot, history: &Histor
     use crate::core::Status;
 
     fixture::local_rog(&mut state);
-    ui.set_can_elevate_graphics(true);
+    ui.set_can_elevate_controls(true);
     view::render(ui, &state, "gpu", history, 1);
     assert!(ui.get_data().graphics.authorize);
     assert_eq!(ui.get_data().graphics.choices.row_count(), 0);
+    state.capabilities[0].source = "AsusAtkWmi_WMNB".into();
     state.capabilities[0].status = Status::PermissionDenied;
     view::render(ui, &state, "gpu", history, 1);
     assert!(ui.get_data().graphics.authorize);
-    ui.set_can_elevate_graphics(false);
+    ui.set_can_elevate_controls(false);
     state.capabilities[0].status = Status::Available;
     state.capabilities[0].writable = true;
     view::render(ui, &state, "gpu", history, 1);
@@ -211,8 +239,8 @@ fn check_local_rog(ui: &Flyout, app: &App, mut state: Snapshot, history: &Histor
     state.simulated = false;
     state.gpu.clear();
     let cap = &mut state.capabilities[0];
-    cap.status = Status::DriverMissing;
-    cap.condition = "Check the ASUS System Control Interface driver".into();
+    cap.status = Status::Unavailable;
+    cap.condition = "No ASUS GPU interface found. Check ATKACPI and ASUS WMI availability.".into();
     cap.current = json!(null);
     cap.choices.clear();
     cap.readable = false;
@@ -221,7 +249,7 @@ fn check_local_rog(ui: &Flyout, app: &App, mut state: Snapshot, history: &Histor
     view::render(ui, &state, "gpu", history, 1);
     let panel = ui.get_data().graphics;
     assert_eq!(ui.get_page(), "gpu");
-    assert_eq!(panel.status, "driver_missing");
+    assert_eq!(panel.status, "unavailable");
     assert_eq!(panel.condition, state.capabilities[0].condition.as_str());
     assert_eq!(panel.current, "unknown");
     assert_eq!(panel.choices.row_count(), 0);
@@ -237,8 +265,8 @@ fn renders_and_navigates_one_localized_tray_panel() {
     let ui = view::new_flyout().unwrap();
     ui.show().unwrap();
     let (mut snap, history) = fixture::sample().unwrap();
-    let english = ("overview", "en", "dark");
-    for (name, language, theme) in std::iter::once(english).chain(fixture::PREVIEWS) {
+    let localized = fixture::PREVIEWS.map(|(name, theme)| (name, "zh", theme));
+    for (name, language, theme) in std::iter::once(("overview", "en", "dark")).chain(localized) {
         slint::select_bundled_translation(language).unwrap();
         assert_eq!(ui.get_system_language(), language);
         ui.set_theme(theme.into());
@@ -322,6 +350,25 @@ fn renders_and_navigates_one_localized_tray_panel() {
     }
     check_overview_mode(&ui, &app, snap.clone(), &history);
     check_graphics(&ui, &app, snap.clone(), &history);
+    let mut flow = snap.clone();
+    fixture::flow_power(&mut flow);
+    view::render(&ui, &flow, "performance", &history, 1);
+    draw_panel(&ui, &window);
+    let rows = ui.get_rows();
+    let thermal = rows
+        .iter()
+        .find(|row| row.name == "thermal_profile")
+        .unwrap();
+    assert_eq!(thermal.choices.row_count(), 3);
+    assert!(thermal.choices.iter().all(|c| !c.selected));
+    let power = rows.iter().find(|row| row.name == "ppt_pl1_spl").unwrap();
+    assert!(power.detail.contains("15–55 W"));
+    let action: Action = serde_json::from_str(&power.choices.row_data(0).unwrap().token).unwrap();
+    assert!(session_change(&flow, &action));
+    flow.desktop_controls = false;
+    assert!(!session_change(&flow, &action));
+    view::render(&ui, &flow, "performance", &history, 1);
+    assert!(ui.get_rows().iter().all(|row| row.choices.row_count() == 0));
     let mut desktop = snap.clone();
     fixture::strix(&mut desktop);
     desktop.simulated = false;

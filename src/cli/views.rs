@@ -214,6 +214,7 @@ pub fn select(cmd: &Command, mut s: Snapshot, device: Option<&str>) -> Result<Va
                 caps("mcu_powersave"),
                 caps("lid_resume"),
                 caps("charge_mode"),
+                caps("thermal_profile"),
             ]
             .concat(),
         })?,

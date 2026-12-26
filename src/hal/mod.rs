@@ -11,6 +11,37 @@ mod storage;
 #[cfg(windows)]
 pub mod win32;
 
+/// Some Flow and Zephyrus systems only report a product code. Require the
+/// board and product to agree. This never implies support for a given feature.
+pub(crate) fn rog_product_code(model: &str, board: &str) -> bool {
+    let board = board.trim().to_ascii_uppercase();
+    let Some(series) = board.get(..5) else {
+        return false;
+    };
+    matches!(
+        series,
+        "GV301"
+            | "GV302"
+            | "GV601"
+            | "GZ301"
+            | "GZ302"
+            | "GA401"
+            | "GA402"
+            | "GA403"
+            | "GA503"
+            | "GA605"
+            | "GU603"
+            | "GU604"
+            | "GU605"
+    ) && board.len() <= 9
+        && board[5..].bytes().all(|b| b.is_ascii_alphanumeric())
+        && model
+            .trim()
+            .split('_')
+            .next()
+            .is_some_and(|part| part.eq_ignore_ascii_case(&board))
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Identity {
     pub vendor: Option<String>,

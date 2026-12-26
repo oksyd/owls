@@ -20,7 +20,9 @@ pub fn native_graphics(cap: &Capability) -> bool {
 }
 
 pub fn rog_graphics(cap: &Capability) -> bool {
-    native_graphics(cap) && cap.controller == "asus-sci" && cap.source == "ATKACPI"
+    native_graphics(cap)
+        && cap.controller == "asus-sci"
+        && matches!(cap.source.as_str(), "ATKACPI" | "AsusAtkWmi_WMNB")
 }
 
 pub fn desktop_rog(state: &Snapshot) -> bool {
@@ -147,7 +149,13 @@ pub fn valid_gpu_preview(request: &Request, response: &Response) -> bool {
     let Ok(op) = prepare(state, change) else {
         return false;
     };
-    if state.service == "local" && (!rog_graphics(&op.capability) || !desktop_rog(state)) {
+    if state.service == "local"
+        && !(rog_graphics(&op.capability) && desktop_rog(state)
+            || state.desktop_controls
+                && !state.simulated
+                && thinkpad_graphics(&op.capability)
+                && op.capability.controller == "Lenovo BIOS WMI")
+    {
         return false;
     }
     let Ok(target) = graphics_target(state.ac_connected, &change.value) else {
@@ -235,6 +243,53 @@ fn invalid() -> Failure {
     Failure::new(2, "Value outside supported range or choices")
 }
 
+fn power_channel(cap: &Capability) -> bool {
+    cap.id == format!("asus.{}", cap.device)
+        && matches!(
+            (cap.kind.as_str(), cap.device.as_str()),
+            (
+                "cpu_power_limit",
+                "ppt_pl1_spl"
+                    | "ppt_pl2_sppt"
+                    | "ppt_pl3_fppt"
+                    | "ppt_apu_sppt"
+                    | "ppt_platform_sppt"
+            ) | ("gpu_power_limit", "nv_dynamic_boost" | "nv_tgp")
+                | ("gpu_temperature_target", "nv_temp_target")
+        )
+}
+
+/// A few documented ASUS commands have no matching getter. Never use a
+/// failed read of a normally readable control as a write-only fallback.
+pub fn asus_command(cap: &Capability) -> bool {
+    if cap.persistence != "command" || cap.readable || !cap.current.is_null() || cap.restorable {
+        return false;
+    }
+    if cap.controller != "asus-sci" {
+        return cap.controller == "asus-nb-wmi"
+            && cap.source == "sysfs"
+            && cap.id == "asus.rgb_color"
+            && cap.kind == "rgb_color"
+            && cap.device == "keyboard";
+    }
+    if power_channel(cap) {
+        return cap.source == "ATKACPI";
+    }
+    cap.id == format!("asus.{}", cap.kind)
+        && match (cap.source.as_str(), cap.kind.as_str()) {
+            ("ATKACPI", "battery_charge_limit") => !cap.device.is_empty(),
+            ("ATKACPI", "thermal_profile") => cap.device == "system",
+            ("HID", "keyboard_backlight" | "rgb_color") => cap.device == "keyboard",
+            _ => false,
+        }
+}
+
+pub fn manual_only(op: &Operation) -> bool {
+    asus_command(&op.capability)
+        || power_channel(&op.capability)
+        || (op.capability.kind == "fan_mode" && op.desired == "custom")
+}
+
 fn integer(cap: &Capability, value: &Value) -> Result<i64, Failure> {
     let number = value.as_i64().ok_or_else(invalid)?;
     let (Some(min), Some(max), Some(step)) = (cap.min, cap.max, cap.step) else {
@@ -269,6 +324,7 @@ pub(crate) fn validate<'a>(
     if candidates.next().is_some() {
         return Err(Failure::new(2, "Ambiguous target. Specify --device"));
     }
+    let command = asus_command(cap) && !state.simulated;
     match cap.status {
         Status::Blocked | Status::Conflict
             if (cap.kind == "gpu_switch" || strix_header(cap)) && !cap.condition.is_empty() =>
@@ -278,8 +334,8 @@ pub(crate) fn validate<'a>(
         Status::PermissionDenied => return Err(Failure::new(4, "Hardware access denied")),
         Status::Conflict => return Err(Failure::new(6, "Another controller owns this channel")),
         Status::Unverified => return Err(Failure::new(12, "Channel has not been verified")),
-        Status::Available if cap.writable && cap.readable && cap.verified && !cap.id.is_empty() => {
-        }
+        Status::Available
+            if cap.writable && (cap.readable || command) && cap.verified && !cap.id.is_empty() => {}
         _ => {
             return Err(Failure::new(
                 3,
@@ -287,7 +343,7 @@ pub(crate) fn validate<'a>(
             ));
         }
     }
-    if cap.current.is_null() {
+    if (cap.current.is_null() || cap.persistence == "command") && !command {
         return Err(Failure::new(12, "Current setting is unknown"));
     }
     let mut v = change.value.clone();
@@ -301,11 +357,39 @@ pub(crate) fn validate<'a>(
         v = cap.default.clone();
     }
     match cap.kind.as_str() {
+        "cpu_power_limit" | "gpu_power_limit" | "gpu_temperature_target" => {
+            if !power_channel(cap)
+                || state.ac_connected.is_none()
+                || if command {
+                    state.ac_connected != Some(true)
+                } else {
+                    cap.controller != "asus-armoury" || cap.source != "sysfs"
+                }
+            {
+                return Err(invalid());
+            }
+            if v == "default" {
+                v = cap.default.clone();
+            }
+            integer(cap, &v)?;
+        }
+        "thermal_profile" => {
+            if !command
+                || !matches!(v.as_str(), Some("silent" | "balanced" | "turbo"))
+                || !cap.choices.iter().any(|mode| v == *mode)
+                || (v == "turbo" && state.ac_connected != Some(true))
+            {
+                return Err(invalid());
+            }
+        }
         "keyboard_backlight" => {
             if v == "on" {
                 v = json!(cap.max);
             }
-            integer(cap, &v)?;
+            let level = integer(cap, &v)?;
+            if command && !(0..=3).contains(&level) {
+                return Err(invalid());
+            }
         }
         "battery_charge_limit" | "battery_charge_threshold" => {
             let battery = state
@@ -319,6 +403,9 @@ pub(crate) fn validate<'a>(
             } else {
                 (battery.start.map(i64::from), integer(cap, &v)?)
             };
+            if command && (state.batteries.len() != 1 || !matches!(end, 60 | 80 | 100)) {
+                return Err(invalid());
+            }
             if !(1..=100).contains(&end) || start.is_some_and(|s| s < 0 || s >= end) {
                 return Err(invalid());
             }
@@ -392,7 +479,11 @@ pub(crate) fn validate<'a>(
                     && cap.kind == "battery_full"
                     && cap.source == "service"
                     && matches!(cap.device.as_str(), "BAT0" | "BAT1" | "BATC" | "BATT");
-                if !(thinkpad || rog) {
+                let lenovo = cap.controller == "Lenovo PM Device"
+                    && cap.device == "BAT0"
+                    && cap.kind == "battery_full"
+                    && cap.source == "service";
+                if !(thinkpad || rog || lenovo) {
                     return Err(Failure::new(3, "Unsupported battery control"));
                 }
                 if v == true && state.ac_connected != Some(true) {
@@ -435,20 +526,18 @@ pub(crate) fn validate<'a>(
             }
         }
         "fan_mode" => {
-            let manual = cap.controller == "thinkpad_acpi" && cap.current == "manual";
+            let manual =
+                cap.controller == "thinkpad_acpi" && cap.current == "manual" && v == "auto";
             let custom = cap.controller == "asus_custom_fan_curve"
-                && cap.current == "custom"
+                && ((cap.current == "custom" && v == "auto")
+                    || (cap.current == "auto" && v == "custom"))
                 && cap.id == "asus.system.fan_mode";
             if !(manual || custom)
                 || cap.source != "hwmon"
                 || cap.device != "system"
-                || v != "auto"
-                || !cap.choices.iter().any(|c| c == "auto")
+                || !cap.choices.iter().any(|c| v == *c)
             {
-                return Err(Failure::new(
-                    3,
-                    "Only verified firmware fan control can be restored",
-                ));
+                return Err(Failure::new(3, "Fan mode is not verified for this device"));
             }
         }
         "trackpoint_scroll" => {
@@ -488,6 +577,9 @@ pub(crate) fn validate<'a>(
                 .ok_or_else(invalid)?;
             if rgb.len() != 6 || !rgb.bytes().all(|c| c.is_ascii_hexdigit()) {
                 return Err(invalid());
+            }
+            if cap.device == "keyboard" {
+                v = json!(format!("#{}", rgb.to_ascii_uppercase()));
             }
         }
         "gpu_switch" => {
@@ -615,6 +707,65 @@ mod tests {
             assert!(!firmware_value(source, "BootDeviceListF12Option", "Enable"));
         }
     }
+    #[test]
+    fn laptop_commands_are_bound_to_the_driver_and_board_range() {
+        let mut state = Snapshot {
+            ac_connected: Some(true),
+            capabilities: vec![Capability {
+                kind: "cpu_power_limit".into(),
+                id: "asus.ppt_pl1_spl".into(),
+                source: "ATKACPI".into(),
+                controller: "asus-sci".into(),
+                device: "ppt_pl1_spl".into(),
+                persistence: "command".into(),
+                verified: true,
+                writable: true,
+                status: Status::Available,
+                min: Some(15),
+                max: Some(55),
+                step: Some(5),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let prepare_limit = |s: &Snapshot, value| {
+            prepare(
+                s,
+                &Change {
+                    kind: "cpu_power_limit".into(),
+                    device: None,
+                    value,
+                },
+            )
+        };
+        assert!(prepare_limit(&state, json!(35)).is_ok());
+        for value in [
+            json!(14),
+            json!(56),
+            json!(32),
+            json!("default"),
+            json!(40.5),
+        ] {
+            assert!(prepare_limit(&state, value).is_err());
+        }
+        state.ac_connected = Some(false);
+        assert!(prepare_limit(&state, json!(35)).is_err());
+        state.ac_connected = Some(true);
+        state.capabilities[0].source = "HID".into();
+        assert!(prepare_limit(&state, json!(35)).is_err());
+        state.capabilities[0].source = "ATKACPI".into();
+        state.capabilities[0].persistence = "runtime".into();
+        assert!(prepare_limit(&state, json!(35)).is_err());
+        state.capabilities[0].readable = true;
+        state.capabilities[0].controller = "asus-armoury".into();
+        state.capabilities[0].source = "sysfs".into();
+        state.capabilities[0].current = json!(30);
+        state.capabilities[0].default = json!(35);
+        assert_eq!(prepare_limit(&state, json!("default")).unwrap().desired, 35);
+        state.capabilities[0].device = "nv_tgp".into();
+        assert!(prepare_limit(&state, json!(35)).is_err());
+    }
+
     #[test]
     fn untrusted_ranges_and_channels() {
         let mut state = Snapshot::default();

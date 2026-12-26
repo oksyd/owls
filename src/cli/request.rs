@@ -31,6 +31,12 @@ pub fn build(cmd: &Command, opts: &Options) -> Result<Request, Failure> {
             device: opts.device.clone(),
         },
     };
+    let limit = |kind, value: &Option<u16>| {
+        set(
+            kind,
+            value.map(Value::from).unwrap_or_else(|| json!("default")),
+        )
+    };
     let switch = |kind, toggle: &Toggle| match toggle {
         Toggle::Enable => set(kind, json!(true)),
         Toggle::Disable => set(kind, json!(false)),
@@ -41,6 +47,7 @@ pub fn build(cmd: &Command, opts: &Options) -> Result<Request, Failure> {
         Command::System {
             action: Some(system),
         } => match system {
+            System::Thermal(mode) => set("thermal_profile", json!(mode)),
             System::List => Action::Status,
             System::BootSound { action } => switch("boot_sound", action),
             System::McuPowersave { action } => switch("mcu_powersave", action),
@@ -56,9 +63,14 @@ pub fn build(cmd: &Command, opts: &Options) -> Result<Request, Failure> {
             action: Some(Cpu::Boost { action }),
         } => switch("cpu_boost", action),
         Command::Cpu {
+            action: Some(Cpu::Limit(value)),
+        } => limit("cpu_power_limit", value),
+        Command::Cpu {
             action: Some(Cpu::Reset),
         } => set("cpu_boost", json!("default")),
         Command::Gpu { action: Some(gpu) } => match gpu {
+            Gpu::Limit(value) => limit("gpu_power_limit", value),
+            Gpu::Temperature(value) => limit("gpu_temperature_target", value),
             Gpu::Processes => Action::GpuProcesses,
             Gpu::Eco => set("gpu_switch", json!("eco")),
             Gpu::Hybrid => set("gpu_switch", json!("hybrid")),
@@ -72,6 +84,9 @@ pub fn build(cmd: &Command, opts: &Options) -> Result<Request, Failure> {
         Command::Pump {
             view: Some(Pump::Auto),
         } => set("pump_mode", json!("auto")),
+        Command::Fan {
+            action: Some(Fan::Custom),
+        } => set("fan_mode", json!("custom")),
         Command::Fan {
             action: Some(Fan::Auto | Fan::Curve(Curve::Reset)),
         } => set("fan_curve", json!("auto")),
@@ -212,6 +227,11 @@ mod tests {
     fn laptop_commands_preserve_value_types_and_query_semantics() {
         for (args, kind, value) in [
             ("cpu reset", "cpu_boost", json!("default")),
+            ("cpu limit 35", "cpu_power_limit", json!(35)),
+            ("gpu limit default", "gpu_power_limit", json!("default")),
+            ("gpu temperature 80", "gpu_temperature_target", json!(80)),
+            ("fan custom", "fan_mode", json!("custom")),
+            ("system thermal silent", "thermal_profile", json!("silent")),
             (
                 "input trackpoint sensitivity 120",
                 "trackpoint_sensitivity",
@@ -252,6 +272,9 @@ mod tests {
         }
         for cmd in [
             "display mini-led 3",
+            "gpu limit -1",
+            "cpu limit 9.5",
+            "gpu temperature 65536",
             "input trackpoint speed 256",
             "input trackpoint sensitivity -1",
         ] {

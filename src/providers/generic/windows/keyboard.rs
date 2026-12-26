@@ -1,37 +1,23 @@
-use super::{firmware, graphics};
+use super::{graphics, thinkpad::Binding};
 use crate::{
     core::{Capability, Failure, Snapshot, Status},
-    hal::win32::{
-        self, devices,
-        thinkpad_light::{Error, Model},
-    },
+    hal::win32::thinkpad_light::{Error, Model},
 };
 use serde_json::{Value, json};
 
 pub(super) struct Control {
     cap: Capability,
     model: Model,
-    machine: [String; 3],
-    driver: (String, String),
+    binding: Binding,
     previous: u32,
 }
 
 pub(super) fn publish(state: &mut Snapshot, allow: bool) -> Option<Control> {
-    if !firmware::thinkpad(state) {
-        return None;
-    }
-    let model = Model::identify(&state.device.model)?;
-    let mut drivers = state.capabilities.iter().filter(|c| {
-        c.kind == "system_driver" && c.controller.eq_ignore_ascii_case("Lenovo PM Device")
-    });
-    let driver = drivers.next()?;
-    if !driver.verified || !driver.readable || drivers.next().is_some() {
-        return None;
-    }
-    let driver = (driver.device.clone(), driver.current.as_str()?.to_owned());
-    let (previous, writable) = match model.read(allow) {
+    let binding = Binding::detect(state)?;
+    let name = &state.device.model;
+    let ((model, previous), writable) = match Model::read(name, allow) {
         Ok(v) => (v, allow),
-        Err(_) if allow => (model.read(false).ok()?, false),
+        Err(_) if allow => (Model::read(name, false).ok()?, false),
         Err(_) => return None,
     };
     let cap = Capability {
@@ -57,15 +43,10 @@ pub(super) fn publish(state: &mut Snapshot, allow: bool) -> Option<Control> {
         ..Default::default()
     };
     state.capabilities.push(cap.clone());
-    writable.then(|| Control {
+    writable.then_some(Control {
         cap,
         model,
-        machine: [
-            state.device.model.clone(),
-            state.motherboard.model.clone(),
-            state.motherboard.bios.clone(),
-        ],
-        driver,
+        binding,
         previous,
     })
 }
@@ -79,24 +60,7 @@ impl Control {
             .as_u64()
             .filter(|v| *v <= 2)
             .ok_or_else(graphics::unsupported)? as u32;
-        let id = win32::identity();
-        let machine = [id.model, id.board_model, id.bios].map(Option::unwrap_or_default);
-        let devices = devices::management();
-        let mut matches = devices
-            .iter()
-            .filter(|d| d.name.eq_ignore_ascii_case("Lenovo PM Device"));
-        let live = matches.next().ok_or_else(graphics::unsupported)?;
-        if machine != self.machine
-            || matches.next().is_some()
-            || live.state != devices::State::Started
-            || self.driver.0 != format!("driver-{}", live.key)
-            || self.driver.1 != live.version
-        {
-            return Err(Failure::new(
-                6,
-                "ThinkPad or power driver changed. Probe again",
-            ));
-        }
+        self.binding.check()?;
         self.model
             .apply(self.previous, level)
             .map_err(|reason| match reason {

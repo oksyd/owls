@@ -1,5 +1,5 @@
-//! ASUS SCI reports panel and lighting settings independently of GPU mode.
-//! No battery RSOC or thermal policy writes: neither has a reliable getter.
+//! Keep settings with readback separate from one-shot firmware commands.
+mod commands;
 use super::{
     graphics::{Hardware, Sci, unsupported},
     reading,
@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 pub(super) struct Control {
     hardware: Hardware,
     entries: Vec<(Capability, Setting)>,
+    commands: commands::Commands,
 }
 
 // Some ROG machines report a WMI backlight even though the keyboard is
@@ -28,9 +29,12 @@ fn keyboard(model: &str, board: &str) -> bool {
     !["zephyrus", "flow", "strix", "scar", "ally", "proart"]
         .iter()
         .any(|s| model.contains(s))
-        && !["GA403U", "GU603", "GU604", "GU605M", "RC71L"]
-            .iter()
-            .any(|s| board.contains(s))
+        && ![
+            "GA40", "GA50", "GA60", "GU60", "GV30", "GV60", "GZ30", "GX65", "RC71L", "G513",
+            "G614", "G615", "G634", "G635", "G713", "G733", "G814", "G815", "G834", "G835",
+        ]
+        .iter()
+        .any(|s| board.contains(s))
 }
 
 fn panel(feature: Feature) -> bool {
@@ -142,8 +146,27 @@ fn telemetry(state: &mut Snapshot, cpu: Option<f64>, fans: [Option<u32>; 3]) {
 }
 
 pub(super) fn publish(state: &mut Snapshot, sci: Sci) -> Option<Control> {
+    // The alternate WMNB transport is limited to the GPU endpoints.
+    if sci.interface.wmi_instance().is_some() {
+        return None;
+    }
     let api = &sci.interface;
     telemetry(state, api.cpu_temperature(), api.fan_speeds());
+    if let Ok(Some(connected)) = api.xg_connected() {
+        state.capabilities.push(Capability {
+            id: "asus.egpu_connected".into(),
+            kind: "gpu_egpu_connected".into(),
+            device: "system".into(),
+            source: "ATKACPI".into(),
+            controller: "asus-sci".into(),
+            current: json!(connected),
+            readable: true,
+            verified: true,
+            status: Status::ReadOnly,
+            updated_at: state.timestamp,
+            ..Default::default()
+        });
+    }
     if let Some(mode) = api.charge_mode() {
         state.capabilities.push(Capability {
             id: "asus.charge_mode".into(),
@@ -185,9 +208,11 @@ pub(super) fn publish(state: &mut Snapshot, sci: Sci) -> Option<Control> {
         }
         state.capabilities.push(cap);
     }
-    (!entries.is_empty()).then_some(Control {
+    let commands = commands::publish(state, &sci);
+    (!entries.is_empty() || !commands.is_empty()).then_some(Control {
         hardware: sci.hardware,
         entries,
+        commands,
     })
 }
 
@@ -204,6 +229,9 @@ fn target(feature: Feature, value: &Value) -> Option<u32> {
 impl Control {
     pub(super) fn write(self, cap: &Capability, value: &Value) -> Result<(), Failure> {
         let start = Instant::now();
+        if cap.persistence == "command" {
+            return self.commands.write(&self.hardware, cap, value, start);
+        }
         let (_, setting) = self
             .entries
             .into_iter()
@@ -242,6 +270,8 @@ mod tests {
         assert!(!keyboard("ROG Zephyrus", "GA402"));
         assert!(!keyboard("ROG", "GU605M"));
         assert!(!keyboard("GU604VI", "GU604VI"));
+        assert!(!keyboard("GV302XV", "GV302XV"));
+        assert!(!keyboard("G614JIR", "G614JIR"));
     }
     #[test]
     fn system_switches_are_reversible_boolean_capabilities_without_panel_dependency() {

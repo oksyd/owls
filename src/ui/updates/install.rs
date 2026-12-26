@@ -1,18 +1,19 @@
 //! Replace only the current user's portable executable. A package or a
 //! registered service must be upgraded by its installer.
 use std::{
-    env, fs,
-    io::{self, Seek},
+    env, fs, io,
     path::{Path, PathBuf},
     process::Command,
 };
 
-use tempfile::{NamedTempFile, TempDir};
+use tempfile::TempDir;
 
 const RELEASE: &str = "https://github.com/oksyd/owls/releases/latest";
 
 pub(super) fn managed() -> bool {
-    portable_executable().is_err()
+    portable_executable()
+        .and_then(|target| workspace_base(&target))
+        .is_err()
 }
 
 fn portable_executable() -> io::Result<PathBuf> {
@@ -127,31 +128,144 @@ fn directory(path: &Path) -> io::Result<&Path> {
         .ok_or_else(|| io::ErrorKind::InvalidInput.into())
 }
 
+#[cfg(windows)]
+fn same_volume(target: &Path, candidate: &Path) -> io::Result<bool> {
+    use windows::{Win32::Storage::FileSystem::GetVolumePathNameW, core::HSTRING};
+
+    fn volume(path: &Path) -> io::Result<Vec<u16>> {
+        // Mounted folders can live on a different volume from their drive letter.
+        let mut root = vec![0u16; 32768];
+        // SAFETY: HSTRING supplies a terminated path and the output is a writable slice.
+        unsafe { GetVolumePathNameW(&HSTRING::from(path), &mut root)? };
+        root.truncate(
+            root.iter()
+                .position(|c| *c == 0)
+                .ok_or(io::ErrorKind::InvalidData)?,
+        );
+        Ok(root)
+    }
+    Ok(volume(target)? == volume(candidate)?)
+}
+
+#[cfg(target_os = "linux")]
+fn same_volume(target: &Path, candidate: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(target.metadata()?.dev() == candidate.metadata()?.dev())
+}
+
+fn workspace_base(target: &Path) -> io::Result<PathBuf> {
+    let cache = dirs::cache_dir().map(|p| {
+        if cfg!(windows) {
+            p.join("Owls").join("Cache").join("updates")
+        } else {
+            p.join("owls").join("updates")
+        }
+    });
+    choose_base(target, cache, env::temp_dir())
+}
+
+fn suitable_parent(target_dir: &Path, base: &Path) -> io::Result<bool> {
+    if !base.is_dir() || base == target_dir || !same_volume(target_dir, base)? {
+        return Ok(false);
+    }
+    // A redirected Windows cache or TEMP can itself point inside the desktop.
+    #[cfg(windows)]
+    if base
+        .ancestors()
+        .any(|dir| dir.as_os_str().eq_ignore_ascii_case(target_dir))
+    {
+        return Ok(false);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        // A random private directory is insufficient if another user can
+        // replace its directory entry. A sticky system temp directory is OK.
+        let metadata = base.metadata()?;
+        if ![0, rustix::process::geteuid().as_raw()].contains(&metadata.uid())
+            || (metadata.mode() & 0o022 != 0 && metadata.mode() & 0o1000 == 0)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+// A redirected desktop or a portable drive may use a different volume.
+// Only offer in-app installation when both replace and rollback can be atomic.
+fn choose_base(target: &Path, cache: Option<PathBuf>, temp: PathBuf) -> io::Result<PathBuf> {
+    let target_dir = directory(target)?.canonicalize()?;
+    for candidate in cache.into_iter().chain([temp]) {
+        if !candidate.is_absolute() {
+            continue;
+        }
+        // Checking for updates must not create any directories.
+        let Some(parent) = candidate.ancestors().find(|p| p.exists()) else {
+            continue;
+        };
+        let Ok(parent) = parent.canonicalize() else {
+            continue;
+        };
+        if suitable_parent(&target_dir, &parent).unwrap_or(false) {
+            return Ok(candidate);
+        }
+    }
+    Err(io::ErrorKind::CrossesDevices.into())
+}
+
+pub(super) struct Download {
+    pub(super) file: fs::File,
+    prepared: Prepared,
+}
+
 /// Dropping this value cancels the update and removes its staging directory.
 pub(super) struct Prepared {
     target: PathBuf,
     stage: TempDir,
 }
 
-pub(super) fn prepare(file: NamedTempFile) -> io::Result<Prepared> {
-    stage(portable_executable()?, file)
+pub(super) fn begin() -> io::Result<Download> {
+    let target = portable_executable()?;
+    let base = workspace_base(&target)?;
+    stage(target, &base)
 }
 
-fn stage(target: PathBuf, mut file: NamedTempFile) -> io::Result<Prepared> {
+fn stage(target: PathBuf, base: &Path) -> io::Result<Download> {
+    let mut dirs = fs::DirBuilder::new();
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        dirs.mode(0o700);
+    }
+    dirs.recursive(true).create(base)?;
+    let base = base.canonicalize()?;
+    let parent = directory(&target)?.canonicalize()?;
+    if !suitable_parent(&parent, &base)? {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     let mut builder = tempfile::Builder::new();
-    builder.prefix(".owls-update-");
+    builder.prefix("owls-update-");
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(fs::Permissions::from_mode(0o700));
     }
-    let stage = builder.tempdir_in(directory(&target)?)?;
-    let mut output = fs::File::create_new(stage.path().join("next"))?;
-    file.rewind()?;
-    io::copy(&mut file, &mut output)?;
-    output.set_permissions(target.metadata()?.permissions())?;
-    output.sync_all()?;
-    Ok(Prepared { target, stage })
+    let stage = builder.tempdir_in(base)?;
+    let file = fs::File::create_new(stage.path().join("next"))?;
+    Ok(Download {
+        file,
+        prepared: Prepared { target, stage },
+    })
+}
+
+pub(super) fn prepare(download: Download) -> io::Result<Prepared> {
+    // The downloader verified this very file. Do not copy or reopen it.
+    download
+        .file
+        .set_permissions(download.prepared.target.metadata()?.permissions())?;
+    download.file.sync_all()?;
+    Ok(download.prepared)
 }
 
 impl Prepared {
@@ -162,7 +276,16 @@ impl Prepared {
         if portable_executable()? != self.target {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        self.replace(|exe| Command::new(exe).arg("ui").spawn().map(|_| ()))
+        let home = dirs::home_dir()
+            .filter(|p| p.is_absolute())
+            .ok_or(io::ErrorKind::NotFound)?;
+        self.replace(|exe| {
+            Command::new(exe)
+                .current_dir(home)
+                .arg("ui")
+                .spawn()
+                .map(|_| ())
+        })
     }
 
     fn replace(self, start: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
@@ -225,6 +348,26 @@ mod tests {
     use super::*;
     use std::io::Write;
 
+    fn layout() -> io::Result<(TempDir, PathBuf, PathBuf)> {
+        let root = tempfile::tempdir()?;
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
+        }
+        let desktop = root.path().join("Desktop");
+        fs::create_dir(&desktop)?;
+        let exe = desktop.join(format!("owls{}", env::consts::EXE_SUFFIX));
+        let cache = root.path().join("Owls").join("Cache").join("updates");
+        Ok((root, exe, cache))
+    }
+
+    fn staged(exe: &Path, cache: &Path) -> io::Result<Prepared> {
+        let mut download = stage(exe.to_owned(), cache)?;
+        download.file.write_all(b"replacement")?;
+        prepare(download)
+    }
+
     // Exercise the platform's real mapped-file semantics in native CI. Only
     // the parent replaces a disposable copy, never the Cargo test executable.
     #[test]
@@ -234,12 +377,9 @@ mod tests {
             io::stdin().read_line(&mut String::new())?;
             return Ok(());
         }
-        let root = tempfile::tempdir()?;
-        let exe = root.path().join(format!("owls{}", env::consts::EXE_SUFFIX));
+        let (_root, exe, cache) = layout()?;
         fs::copy(env::current_exe()?, &exe)?;
-        let mut next = NamedTempFile::new_in(root.path())?;
-        next.write_all(b"replacement")?;
-        let prepared = stage(exe.clone(), next)?;
+        let prepared = staged(&exe, &cache)?;
         let mut child = Command::new(&exe)
             .arg("--exact")
             .arg("ui::updates::install::tests::replace_while_copy_is_running")
@@ -255,15 +395,17 @@ mod tests {
             Ok(())
         });
         assert!(child.wait()?.success());
-        result
+        result?;
+        assert_eq!(fs::read_dir(directory(&exe)?)?.count(), 1);
+        Ok(())
     }
 
     #[test]
     fn installation_swaps_only_the_binary_and_rolls_back_on_start_failure() {
         for fail in [false, true] {
-            let root = tempfile::tempdir().unwrap();
-            let exe = root.path().join("owls");
-            let config = root.path().join("config.toml");
+            let (_root, exe, cache) = layout().unwrap();
+            let desktop = directory(&exe).unwrap();
+            let config = desktop.join("config.toml");
             fs::write(&exe, b"old").unwrap();
             #[cfg(target_os = "linux")]
             {
@@ -272,13 +414,13 @@ mod tests {
             }
             let permissions = exe.metadata().unwrap().permissions();
             fs::write(&config, b"untouched").unwrap();
-            let mut downloaded = NamedTempFile::new_in(root.path()).unwrap();
-            downloaded.write_all(b"new").unwrap();
-            let prepared = stage(exe.clone(), downloaded).unwrap();
+            let prepared = staged(&exe, &cache).unwrap();
             assert_eq!(fs::read(&exe).unwrap(), b"old");
+            assert_eq!(fs::read_dir(desktop).unwrap().count(), 2);
             let result = prepared.replace(|path| {
                 assert_eq!(path, exe);
-                assert_eq!(fs::read(path).unwrap(), b"new");
+                assert_eq!(fs::read(path).unwrap(), b"replacement");
+                assert_eq!(fs::read_dir(desktop).unwrap().count(), 2);
                 assert_eq!(path.metadata().unwrap().permissions(), permissions);
                 if fail {
                     Err(io::ErrorKind::PermissionDenied.into())
@@ -287,20 +429,19 @@ mod tests {
                 }
             });
             assert_eq!(result.is_err(), fail);
-            assert_eq!(fs::read(exe).unwrap(), if fail { b"old" } else { b"new" });
+            let expected: &[u8] = if fail { b"old" } else { b"replacement" };
+            assert_eq!(fs::read(&exe).unwrap(), expected);
             assert_eq!(fs::read(config).unwrap(), b"untouched");
-            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+            assert_eq!(fs::read_dir(desktop).unwrap().count(), 2);
+            assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
         }
     }
 
     #[test]
     fn failed_rollback_keeps_the_previous_executable_for_recovery() {
-        let root = tempfile::tempdir().unwrap();
-        let exe = root.path().join("owls");
+        let (_root, exe, cache) = layout().unwrap();
         fs::write(&exe, b"old").unwrap();
-        let mut downloaded = NamedTempFile::new_in(root.path()).unwrap();
-        downloaded.write_all(b"new").unwrap();
-        let prepared = stage(exe, downloaded).unwrap();
+        let prepared = staged(&exe, &cache).unwrap();
         let previous = prepared.stage.path().join("previous");
         let result = prepared.replace(|path| {
             fs::remove_file(path)?;
@@ -308,21 +449,66 @@ mod tests {
             Err(io::ErrorKind::PermissionDenied.into())
         });
         assert!(result.is_err());
+        assert!(previous.starts_with(cache.canonicalize().unwrap()));
         assert_eq!(fs::read(previous).unwrap(), b"old");
+        assert_eq!(fs::read_dir(directory(&exe).unwrap()).unwrap().count(), 1);
     }
 
     #[test]
-    fn cancelling_a_staged_update_leaves_only_the_original() {
-        let root = tempfile::tempdir().unwrap();
-        let exe = root.path().join("owls");
-        fs::write(&exe, b"old").unwrap();
-        let mut downloaded = NamedTempFile::new_in(root.path()).unwrap();
-        downloaded.write_all(b"new").unwrap();
-        let prepared = stage(exe.clone(), downloaded).unwrap();
-        assert_eq!(prepared.stage.path().parent(), Some(root.path()));
+    fn cancellation_and_retry_never_create_desktop_files() -> io::Result<()> {
+        let (_root, exe, cache) = layout()?;
+        let desktop = directory(&exe)?;
+        fs::write(&exe, b"old")?;
+        let mut partial = stage(exe.clone(), &cache)?;
+        partial.file.write_all(b"partial")?;
+        assert_eq!(fs::read_dir(desktop)?.count(), 1);
+        drop(partial);
+        assert_eq!(fs::read_dir(&cache)?.count(), 0);
+        let prepared = staged(&exe, &cache)?;
+        assert_eq!(
+            prepared.stage.path().parent(),
+            Some(cache.canonicalize()?.as_path())
+        );
+        assert_eq!(fs::read_dir(desktop)?.count(), 1);
         drop(prepared);
-        assert_eq!(fs::read(exe).unwrap(), b"old");
-        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        assert_eq!(fs::read(&exe)?, b"old");
+        assert_eq!(fs::read_dir(desktop)?.count(), 1);
+        assert_eq!(fs::read_dir(&cache)?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn cache_selection_is_read_only_and_never_falls_back_to_the_exe_directory() -> io::Result<()> {
+        let (root, exe, cache) = layout()?;
+        let desktop = directory(&exe)?.to_owned();
+        let temp = root.path().to_owned();
+        assert_eq!(choose_base(&exe, Some(cache.clone()), temp.clone())?, cache);
+        assert!(!cache.exists());
+        assert_eq!(
+            choose_base(&exe, Some(desktop.clone()), temp.clone())?,
+            temp
+        );
+        assert!(choose_base(&exe, Some(desktop.join("Cache")), desktop).is_err());
+        assert!(choose_base(&exe, Some(".".into()), "relative".into()).is_err());
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn avoid_shared_or_cross_volume_update_directories() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, exe, cache) = layout()?;
+        let temp = root.path().to_owned();
+        fs::create_dir_all(&cache)?;
+        fs::set_permissions(&cache, fs::Permissions::from_mode(0o777))?;
+        assert_eq!(choose_base(&exe, Some(cache.clone()), temp.clone())?, temp);
+        assert!(stage(exe.clone(), &cache).is_err());
+        let shared = Path::new("/dev/shm");
+        if shared.is_dir() && !same_volume(&temp, shared)? {
+            assert_eq!(choose_base(&exe, Some(shared.into()), temp.clone())?, temp);
+            assert!(choose_base(&exe, None, shared.into()).is_err());
+        }
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]

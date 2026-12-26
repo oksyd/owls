@@ -17,6 +17,19 @@ mod keyboard;
 mod power;
 mod rog;
 mod strix;
+mod thinkpad;
+
+pub(crate) fn supported_laptop(state: &Snapshot) -> bool {
+    is_rog_notebook(state) || firmware::thinkpad(state)
+}
+
+pub(crate) fn matches_laptop(device: &crate::core::Device, board: &crate::core::Board) -> bool {
+    let live = base(win32::identity(), None);
+    supported_laptop(&live)
+        && live.device.vendor == device.vendor
+        && live.device.model == device.model
+        && &live.motherboard == board
+}
 
 pub struct Generic {
     allow_writes: bool,
@@ -33,6 +46,7 @@ pub struct Generic {
     firmware: Option<firmware::Control>,
     power: power::Control,
     light: Option<keyboard::Control>,
+    charge: Option<thinkpad::Control>,
 }
 
 impl Generic {
@@ -52,6 +66,7 @@ impl Generic {
             firmware: None,
             power: power::Control::default(),
             light: None,
+            charge: None,
         }
     }
 }
@@ -137,6 +152,7 @@ impl Provider for Generic {
             }
         }
         self.light = keyboard::publish(&mut state, self.allow_writes);
+        self.charge = thinkpad::publish(&mut state, self.allow_writes);
         self.firmware = None;
         if is_lenovo {
             let thinkpad = firmware::thinkpad(&state);
@@ -172,6 +188,24 @@ impl Provider for Generic {
         }
         monitor(&mut state, "win32");
         Ok(state)
+    }
+
+    fn battery_identity(&mut self, cap: &Capability) -> Result<String, Failure> {
+        self.charge
+            .as_ref()
+            .ok_or_else(graphics::unsupported)?
+            .battery_identity(cap)
+    }
+
+    fn begin_full(&mut self, cap: &Capability, value: &Value) -> Result<(), Failure> {
+        if cap.controller != "Lenovo PM Device"
+            || cap.kind != "battery_charge_threshold"
+            || value != &json!([99, 100])
+            || win32::power().ac != Some(true)
+        {
+            return Err(graphics::unsupported());
+        }
+        self.write(cap, value)
     }
 
     fn check_gpu(&mut self, cap: &Capability, value: &Value) -> Result<(), Failure> {
@@ -210,6 +244,18 @@ impl Provider for Generic {
         if !self.allow_writes {
             return Err(graphics::unsupported());
         }
+        if cap.controller == "Lenovo PM Device"
+            && matches!(
+                cap.kind.as_str(),
+                "battery_charge_threshold" | "battery_charge_limit"
+            )
+        {
+            return self
+                .charge
+                .take()
+                .ok_or_else(graphics::unsupported)?
+                .write(cap, value);
+        }
         if cap.kind == "display_brightness" {
             return self.panel.write(cap, value);
         }
@@ -246,54 +292,6 @@ impl Provider for Generic {
         // The set of present adapters changes when Eco is toggled.
         self.devices.invalidate();
         result
-    }
-}
-
-/// The interactive desktop owns DXCore and the internal panel. This provider
-/// exposes only the ROG graphics controller, never other elevated operations.
-#[derive(Default)]
-pub(crate) struct DesktopGraphics(Option<graphics::Control>);
-
-impl Provider for DesktopGraphics {
-    fn probe(&mut self) -> Result<Snapshot, Failure> {
-        self.0 = None;
-        let mut state = base(win32::identity(), None);
-        if !is_rog_notebook(&state) {
-            return Err(graphics::unsupported());
-        }
-        state.ac_connected = win32::power().ac;
-        for device in devices::management() {
-            driver(&mut state, device, false);
-        }
-        if let Some(sci) = graphics::Sci::open(&mut state, true) {
-            self.0 = graphics::probe(&mut state, &sci);
-        }
-        Ok(state)
-    }
-
-    fn check_gpu(&mut self, cap: &Capability, value: &Value) -> Result<(), Failure> {
-        self.0
-            .as_ref()
-            .ok_or_else(graphics::unsupported)?
-            .check(cap, value)
-    }
-
-    fn verify_gpu_route(&mut self, cap: &Capability) -> Result<(), Failure> {
-        self.0
-            .as_ref()
-            .ok_or_else(graphics::unsupported)?
-            .verify_route(cap)
-    }
-
-    fn gpu_processes(&mut self) -> Result<Value, Failure> {
-        graphics::processes()
-    }
-
-    fn write(&mut self, cap: &Capability, value: &Value) -> Result<(), Failure> {
-        self.0
-            .take()
-            .ok_or_else(graphics::unsupported)?
-            .write(cap, value)
     }
 }
 
@@ -377,6 +375,20 @@ impl<T: Send + 'static> Inventory<T> {
         self.started = None;
     }
     fn refresh(&mut self, seconds: u64, scan: impl FnOnce() -> T + Send + 'static) -> Option<&T> {
+        self.refresh_with_grace(seconds, Duration::ZERO, scan)
+            .map(|(_, value)| value)
+    }
+
+    fn refresh_with_grace(
+        &mut self,
+        seconds: u64,
+        grace: Duration,
+        scan: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<(Instant, &T)> {
+        // A completed scan can already be due for renewal when the tray
+        // polls. Collect it before deciding whether to start another one.
+        self.collect_sample(Duration::ZERO);
+        let lifetime = Duration::from_secs(seconds + 2);
         let mut wait = Duration::ZERO;
         if self.pending.is_none()
             && self
@@ -386,6 +398,14 @@ impl<T: Send + 'static> Inventory<T> {
             let (tx, rx) = mpsc::sync_channel(1);
             if self.started.is_none() {
                 wait = Duration::from_millis(if seconds <= 5 { 80 } else { 350 });
+            } else if self
+                .data
+                .as_ref()
+                .is_none_or(|(t, _)| t.elapsed() > lifetime)
+            {
+                // After sleep or a long tray interval, give the new scan a
+                // bounded chance to finish without extending the old sample.
+                wait = grace;
             }
             self.started = Some(Instant::now());
             if std::thread::Builder::new()
@@ -398,6 +418,12 @@ impl<T: Send + 'static> Inventory<T> {
                 self.pending = Some(rx);
             }
         }
+        self.collect_sample(wait);
+        let (sampled, data) = self.data.as_ref()?;
+        (sampled.elapsed() <= lifetime).then_some((*sampled, data))
+    }
+
+    fn collect_sample(&mut self, wait: Duration) {
         if let Some(rx) = &self.pending {
             match rx.recv_timeout(wait) {
                 Ok(result) => {
@@ -410,8 +436,6 @@ impl<T: Send + 'static> Inventory<T> {
                 Err(RecvTimeoutError::Timeout) => {}
             }
         }
-        let (sampled, data) = self.data.as_ref()?;
-        (sampled.elapsed() <= Duration::from_secs(seconds + 2)).then_some(data)
     }
 }
 

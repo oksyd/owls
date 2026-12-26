@@ -214,7 +214,6 @@ pub fn adapters(clients: Clients) -> Option<Vec<Adapter>> {
         let index = pci.iter().position(|d| d.pci == pair)?;
         let device = pci.swap_remove(index);
         if device.state != State::Started
-            || device.version.is_empty()
             || pci.iter().any(|d| d.pci == pair)
             || luid == LUID::default()
             || result.iter().any(|a: &Adapter| a.luid == luid)

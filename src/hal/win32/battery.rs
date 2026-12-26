@@ -1,6 +1,7 @@
 //! Per-pack Windows Battery API. Never issue a set-information request.
 //! https://learn.microsoft.com/windows/win32/power/enumerating-battery-devices
-use super::{fingerprint, text};
+use super::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash, fingerprint, text};
+use std::fmt::Write;
 use windows::{
     Win32::{
         Devices::DeviceAndDriverInstallation::{
@@ -106,7 +107,10 @@ fn label(device: HANDLE, tag: u32, level: BATTERY_QUERY_INFORMATION_LEVEL) -> Op
     text(&buf[..n / 2])
 }
 
-fn read(path: &[u16], batteries: &mut Batteries) -> Option<Pack> {
+fn read(path: &[u16], batteries: &mut Batteries, recovery: Option<&mut String>) -> Option<Pack> {
+    if path.last() != Some(&0) {
+        return None;
+    }
     let interface = text(path)?;
     // SAFETY: paths are split including the terminating NUL. No overlapped
     // I/O and no write access. The returned handle is exclusively owned.
@@ -174,12 +178,71 @@ fn read(path: &[u16], batteries: &mut Batteries) -> Option<Pack> {
     if n != size_of_val(&status) {
         return None;
     }
-    let key = fingerprint(&format!("{interface}\0{unique}"))?;
+    let material = format!("{interface}\0{unique}");
+    let key = if let Some(recovery) = recovery {
+        if !identified(&unique) {
+            return None;
+        }
+        // Retain the entire digest for recovery across restarts. Never
+        // persist the interface path or the serial-bearing BatteryUniqueID.
+        let mut digest = [0u8; 32];
+        // SAFETY: the Windows 10 SHA-256 pseudo-handle takes a 32-byte digest.
+        unsafe {
+            BCryptHash(
+                BCRYPT_SHA256_ALG_HANDLE,
+                None,
+                material.as_bytes(),
+                &mut digest,
+            )
+        }
+        .ok()
+        .ok()?;
+        for b in digest {
+            write!(recovery, "{b:02x}").ok()?;
+        }
+        recovery[..16].to_owned()
+    } else {
+        fingerprint(&material)?
+    };
     let mut pack = decode(data, status);
     pack.id = format!("battery-{key}");
     pack.model = format!("{manufacturer} {model}").trim().to_owned();
     pack.temperature_celsius = temperature;
     Some(pack)
+}
+
+fn identified(unique: &str) -> bool {
+    unique
+        .chars()
+        .any(|c| c.is_ascii_alphanumeric() && c != '0')
+        && !matches!(
+            unique.trim().to_ascii_lowercase().as_str(),
+            "unknown"
+                | "none"
+                | "n/a"
+                | "not available"
+                | "default string"
+                | "to be filled by o.e.m."
+        )
+}
+
+fn single_path(list: &[u16]) -> Option<&[u16]> {
+    let end = list.iter().position(|&c| c == 0)?;
+    let remaining = &list[end + 1..];
+    (end > 0 && !remaining.is_empty() && remaining.iter().all(|&c| c == 0)).then_some(&list[..=end])
+}
+
+// Battery enumeration order does not define firmware slot order. Do not
+// assume a primary slot if another interface (including a UPS) is present.
+pub(crate) fn primary() -> Option<(Pack, String)> {
+    let list = paths()?;
+    let mut identity = String::with_capacity(64);
+    let pack = read(
+        single_path(&list)?,
+        &mut Batteries::default(),
+        Some(&mut identity),
+    )?;
+    Some((pack, identity))
 }
 
 fn system_pack(caps: u32) -> bool {
@@ -230,7 +293,7 @@ pub fn enumerate() -> Batteries {
             if path.len() <= 1 {
                 break;
             }
-            if let Some(pack) = read(path, &mut result) {
+            if let Some(pack) = read(path, &mut result, None) {
                 result.packs.push(pack);
             }
         }
@@ -242,6 +305,18 @@ pub fn enumerate() -> Batteries {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn primary_requires_exactly_one_interface_and_a_non_placeholder_identity() {
+        assert_eq!(single_path(&[65, 0, 0]), Some(&[65, 0][..]));
+        for list in [&[0][..], &[65, 0], &[65, 0, 66, 0, 0], &[65], &[]] {
+            assert_eq!(single_path(list), None);
+        }
+        for dummy in ["", "0", "0000", "Unknown", "N/A", "Default String"] {
+            assert!(!identified(dummy));
+        }
+        assert!(identified("1234-SAMPLE"));
+    }
 
     #[test]
     fn ignores_ups_and_never_labels_relative_units_as_wh() {

@@ -1,17 +1,19 @@
 //! asus-wmi.c: fan_curve_enable_store(2) reapplies the current thermal
 //! policy. throttle_thermal_policy_write disables ALL custom curves but
-//! preserves the points. Never use 3 (erase), 1 (apply) or raw PWM writes.
+//! preserves the points. Mode 1 applies a complete buffered curve. Never
+//! erase points, edit a live curve or write raw PWM values.
 use super::super::{basename, files};
-use super::{Interfaces, Linux, number, read};
+use super::{Interfaces, Linux, issue, number, read};
 use rustix::fs::{Access, OFlags, access};
 use std::{
     fs::OpenOptions,
     io::{self, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Curve {
     pub index: usize,
     pub enable: Option<u32>,
@@ -19,7 +21,7 @@ pub(crate) struct Curve {
     identity: Option<(u64, u64)>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Fans {
     pub curves: Vec<Curve>,
     pub verified: bool,
@@ -190,6 +192,60 @@ impl Fans {
         } else {
             Some("auto")
         }
+    }
+
+    pub fn can_activate(&self) -> bool {
+        self.verified
+            && self.mode() == Some("auto")
+            && self.curves.iter().all(|curve| {
+                // Use only complete, rising curves with a nonzero cooling
+                // floor and full duty at the hot end. Never invent points.
+                curve.points.as_ref().is_some_and(|points| {
+                    points.len() == 8
+                        && points[0].1 >= 77
+                        && points[7].0 <= 90
+                        && points[7].1 == 255
+                        && points
+                            .windows(2)
+                            .all(|w| w[0].0 < w[1].0 && w[0].1 <= w[1].1)
+                })
+            })
+    }
+
+    pub fn activate(&self, kernel: &Linux) -> io::Result<()> {
+        if !self.can_activate() || !self.permitted {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let fresh = || Self::probe(&Interfaces::new(kernel));
+        if fresh().as_ref() != Some(self) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let mut expected = self.clone();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        for (i, curve) in self.curves.iter().enumerate() {
+            let path = self.chip.join(format!("pwm{}_enable", curve.index));
+            let identity = curve.identity.ok_or(io::ErrorKind::InvalidData)?;
+            let result = issue(&path, identity, "1\n", Some(deadline));
+            expected.curves[i].enable = Some(1);
+            let Some(observed) = fresh() else {
+                return Err(io::ErrorKind::InvalidData.into());
+            };
+            if result.is_ok() && observed == expected {
+                continue;
+            }
+            // The driver sets its enabled flag before calling the firmware.
+            // A failed store may have partially activated the bank. Restore
+            // auto only while the driver, profile and curve data still match.
+            let mut binding = observed.clone();
+            for c in &mut binding.curves {
+                c.enable = Some(2);
+            }
+            if binding == *self {
+                observed.restore(kernel)?;
+            }
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(())
     }
 
     pub fn restore(&self, kernel: &Linux) -> io::Result<()> {

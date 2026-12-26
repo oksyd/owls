@@ -215,6 +215,7 @@ impl Engine {
                 && actual.id == cap.id
                 && actual.device == cap.device
                 && actual.controller == cap.controller
+                && actual.source == cap.source
                 && actual.readable
                 && actual.verified
                 && actual.current == *target

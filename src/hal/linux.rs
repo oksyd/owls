@@ -587,11 +587,12 @@ impl Linux {
                 control.maximum = read(dir.join("max_brightness"))
                     .and_then(|n| n.parse().ok())
                     .filter(|&n| n > 0);
-                matches!(
-                    (channel, link(&dir.join("device/driver")).as_deref()),
+                match (channel, link(&dir.join("device/driver")).as_deref()) {
+                    (Channel::AsusKeyboard, Some("asus")) => asus::rgb::hid_keyboard(dir),
                     (Channel::AsusKeyboard, Some("asus-nb-wmi" | "asus-wmi"))
-                        | (Channel::ThinkPadKeyboard, Some("thinkpad_acpi"))
-                )
+                    | (Channel::ThinkPadKeyboard, Some("thinkpad_acpi")) => true,
+                    _ => false,
+                }
             }
         };
         control.verified = known && control.current.as_ref().is_some_and(|v| control.accepts(v));

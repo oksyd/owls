@@ -13,7 +13,11 @@ use windows::{
     core::{Owned, w},
 };
 
+mod commands;
+pub mod hid;
 mod settings;
+mod wmi;
+pub use commands::{Command, Limit};
 pub use settings::{Feature, Setting};
 
 const ATK_METHOD: u32 = 0x0022_240c;
@@ -55,6 +59,7 @@ pub struct Flags {
 pub enum Error {
     Denied,
     Unavailable,
+    Missing,
     InvalidReply,
     Rejected,
     Changed,
@@ -69,9 +74,21 @@ fn decode(status: u32) -> Result<Option<bool>, Error> {
     }
 }
 
+enum Transport {
+    Atk(Owned<HANDLE>),
+    Wmi(wmi::Gpu),
+}
+
 pub struct Interface {
-    handle: Owned<HANDLE>,
+    transport: Transport,
     writable: bool,
+}
+
+fn missing_device(code: windows::core::HRESULT) -> bool {
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+    [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND]
+        .iter()
+        .any(|error| code == error.to_hresult())
 }
 
 impl Interface {
@@ -83,8 +100,8 @@ impl Interface {
         };
         // SAFETY: the driver path is fixed and NUL-terminated. A successful
         // open transfers a unique reference to this synchronous handle.
-        let handle = unsafe {
-            let file = CreateFileW(
+        let file = unsafe {
+            CreateFileW(
                 w!(r"\\.\ATKACPI"),
                 access.0,
                 FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -93,26 +110,49 @@ impl Interface {
                 FILE_ATTRIBUTE_NORMAL,
                 None,
             )
-            .map_err(|e| {
-                if e.code() == windows::Win32::Foundation::E_ACCESSDENIED {
-                    Error::Denied
-                } else {
-                    Error::Unavailable
-                }
-            })?;
-            Owned::new(file)
         };
-        Ok(Self { handle, writable })
+        // Select a firmware transport before issuing any requests. Never
+        // fail over after access denial, an I/O error or a partial write.
+        let transport = match file {
+            // SAFETY: CreateFileW transferred a unique handle on success.
+            Ok(handle) => Transport::Atk(unsafe { Owned::new(handle) }),
+            Err(err) if missing_device(err.code()) => Transport::Wmi(wmi::Gpu::open(writable)?),
+            Err(err) if err.code() == windows::Win32::Foundation::E_ACCESSDENIED => {
+                return Err(Error::Denied);
+            }
+            Err(_) => return Err(Error::Unavailable),
+        };
+        Ok(Self {
+            transport,
+            writable,
+        })
+    }
+
+    pub fn wmi_instance(&self) -> Option<&str> {
+        match &self.transport {
+            Transport::Atk(_) => None,
+            Transport::Wmi(gpu) => Some(gpu.instance()),
+        }
+    }
+
+    pub fn source(&self) -> &'static str {
+        match &self.transport {
+            Transport::Atk(_) => "ATKACPI",
+            Transport::Wmi(_) => wmi::CLASS,
+        }
     }
 
     fn issue(&self, input: [u32; 4]) -> Result<u32, Error> {
+        let Transport::Atk(handle) = &self.transport else {
+            return Err(Error::Unavailable);
+        };
         let mut output = [0u32; 4];
         let mut count = 0;
         // SAFETY: fixed 16-byte buffers containing only integer fields.
         // The synchronous driver call borrows both until it returns.
         unsafe {
             DeviceIoControl(
-                *self.handle,
+                **handle,
                 ATK_METHOD,
                 Some(input.as_ptr().cast()),
                 size_of_val(&input) as u32,
@@ -136,7 +176,11 @@ impl Interface {
     }
 
     fn read(&self, endpoint: Endpoint) -> Result<Option<bool>, Error> {
-        decode(self.issue([READ, 8, endpoint as u32, 0])?)
+        let status = match &self.transport {
+            Transport::Atk(_) => self.issue([READ, 8, endpoint as u32, 0])?,
+            Transport::Wmi(gpu) => gpu.status(endpoint)?,
+        };
+        decode(status)
     }
 
     pub fn flags(&self) -> Result<Flags, Error> {
@@ -147,15 +191,25 @@ impl Interface {
     }
 
     pub fn external_gpu(&self) -> Result<bool, Error> {
-        Ok(self.read(Endpoint::XgConnected)? == Some(true)
-            || self.read(Endpoint::XgEnabled)? == Some(true))
+        Ok(self.xg_connected()? == Some(true) || self.read(Endpoint::XgEnabled)? == Some(true))
     }
 
-    pub fn apply(&self, change: Change) -> Result<(), Error> {
+    pub fn xg_connected(&self) -> Result<Option<bool>, Error> {
+        self.read(Endpoint::XgConnected)
+    }
+
+    pub fn apply(&self, change: Change, deadline: std::time::Instant) -> Result<(), Error> {
         if !self.writable {
             return Err(Error::Denied);
         }
-        if self.issue(change.request())? != 1 {
+        if std::time::Instant::now() >= deadline {
+            return Err(Error::Changed);
+        }
+        let result = match &self.transport {
+            Transport::Atk(_) => self.issue(change.request())?,
+            Transport::Wmi(gpu) => gpu.apply(change, deadline)?,
+        };
+        if result != 1 {
             return Err(Error::Rejected);
         }
         Ok(())
@@ -165,6 +219,17 @@ impl Interface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_absent_device_allows_the_wmi_fallback() {
+        use windows::Win32::Foundation::{
+            E_ACCESSDENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION,
+        };
+        assert!(missing_device(ERROR_FILE_NOT_FOUND.to_hresult()));
+        assert!(missing_device(ERROR_PATH_NOT_FOUND.to_hresult()));
+        assert!(!missing_device(ERROR_SHARING_VIOLATION.to_hresult()));
+        assert!(!missing_device(E_ACCESSDENIED));
+    }
 
     #[test]
     fn only_unambiguous_firmware_status_is_trusted() {

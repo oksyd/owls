@@ -8,7 +8,10 @@ use tempfile::NamedTempFile;
 
 #[cfg(windows)]
 pub fn system_path() -> PathBuf {
-    PathBuf::from(std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into()))
+    std::env::var_os("ProgramData")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
         .join("Owls/config.toml")
 }
 #[cfg(not(windows))]

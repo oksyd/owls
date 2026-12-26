@@ -8,7 +8,7 @@ StartLimitBurst=3
 [Service]
 Type=dbus
 BusName=org.owls.Daemon1
-ExecStart=/usr/bin/owls daemon
+ExecStart=/usr/bin/owls daemon --allow-writes
 User=root
 Group=root
 Restart=on-failure
@@ -21,6 +21,10 @@ ConfigurationDirectoryMode=0750
 UMask=0077
 ProtectSystem=strict
 ReadWritePaths=/etc/owls
+# sysfs class links resolve into these device trees.
+ReadWritePaths=-/sys/devices/platform -/sys/devices/virtual/firmware-attributes
+ReadWritePaths=-/sys/devices/system/cpu -/sys/devices/pci0000:00 -/sys/devices/LNXSYSTM:00
+ReadWritePaths=-/sys/firmware/acpi/platform_profile -/proc/acpi/ibm/lcdshadow
 ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
@@ -28,7 +32,8 @@ ProtectControlGroups=yes
 PrivateTmp=yes
 PrivateDevices=yes
 NoNewPrivileges=yes
-CapabilityBoundingSet=
+# The GPU preflight must be able to inspect /proc/<pid>/fd across users.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE
 RestrictAddressFamilies=AF_UNIX
 RestrictRealtime=yes
 RestrictSUIDSGID=yes

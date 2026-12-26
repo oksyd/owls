@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use crate::core::{Action, Failure, Request, Response};
 use crate::i18n::{self, text};
 pub(crate) use args::{Cli, Command};
-use args::{Firmware, Options, Sensors, Service};
+use args::{Options, Sensors, Service};
 use output::envelope;
 use serde_json::{Value, json};
 
@@ -40,6 +40,15 @@ fn confirm(response: &Response) -> bool {
     } else if !response.data.is_null() {
         eprintln!("{:#}", response.data);
     }
+    if response.data[0]["command"] == true {
+        eprintln!(
+            "{}",
+            text(
+                "The device cannot report the result. Check the hardware after applying.",
+                "设备无法回读结果，应用后请检查硬件。"
+            )
+        );
+    }
     if response.data[0]["save_all_bios"] == true {
         eprintln!(
             "{}",
@@ -60,22 +69,94 @@ fn confirm(response: &Response) -> bool {
     io::stdin().read_line(&mut input).is_ok() && input.trim() == "yes"
 }
 
+// Desktop lighting and laptop keyboards use different transports. Resolve
+// only an unambiguous keyboard before choosing the OpenRGB client.
+fn resolve_keyboard(action: &mut Action, state: &crate::core::Snapshot) {
+    if let Action::Set { change } = action
+        && change.kind == "rgb_color"
+        && change.device.is_none()
+        && !state.simulated
+        && state.device.kind == "laptop"
+    {
+        let mut colors = state.capabilities.iter().filter(|c| c.kind == "rgb_color");
+        if let Some(cap) = colors.next()
+            && cap.device == "keyboard"
+            && colors.next().is_none()
+        {
+            change.device = Some(cap.device.clone());
+        }
+    }
+}
+
+/// On Windows these switches are firmware policies. Preserve their BIOS key,
+/// advertised spelling and mandatory interactive review in the CLI.
+#[cfg(any(windows, test))]
+fn resolve_pointer(action: &mut Action, state: &crate::core::Snapshot) {
+    let Action::Set { change } = action else {
+        return;
+    };
+    let key = match change.kind.as_str() {
+        "trackpoint" => "TrackPoint",
+        "touchpad" => "TouchPad",
+        _ => return,
+    };
+    if state.simulated || change.device.as_deref().is_some_and(|d| d != key) {
+        return;
+    }
+    let Some(bios) = state.capabilities.iter().find(|c| {
+        c.kind == "firmware"
+            && c.controller == "Lenovo BIOS WMI"
+            && c.device == key
+            && c.source == "Lenovo_BiosSetting"
+    }) else {
+        return;
+    };
+    let value = match change.value.as_bool() {
+        Some(false) => "Disable",
+        Some(true) if bios.choices.iter().any(|v| v == "Automatic") => "Automatic",
+        Some(true) => "Enable",
+        None => return,
+    };
+    change.kind = "firmware".into();
+    change.device = Some(key.into());
+    change.value = json!(value);
+}
+
 async fn exchange(mut request: Request, cmd: &Command, opts: &Options) -> Response {
     let timeout = Duration::from_secs(opts.timeout);
     let start = Instant::now();
-    let firmware = matches!(
-        cmd,
-        Command::Firmware {
-            action: Some(Firmware::Set { .. })
-        }
-    ) && !opts.dry_run;
+    if !crate::ipc::session()
+        && matches!(&request.action, Action::Set { change } if (change.kind == "rgb_color" && change.device.is_none())
+            || (cfg!(windows) && matches!(change.kind.as_str(), "trackpoint" | "touchpad")))
+        && let Some(state) = crate::client::call(Request::new(Action::Status), timeout)
+            .await
+            .snapshot
+    {
+        resolve_keyboard(&mut request.action, &state);
+        #[cfg(windows)]
+        resolve_pointer(&mut request.action, &state);
+    }
+    let firmware = matches!(&request.action, Action::Set {change} if change.kind == "firmware")
+        && !opts.dry_run;
     let graphics = matches!(&request.action, Action::Set { change } if change.kind == "gpu_switch")
         && !opts.dry_run;
     let refresh = matches!(&request.action, Action::Set{change} if change.kind=="display_refresh_rate")
         && !opts.dry_run
         && !crate::ipc::session();
+    #[cfg(target_os = "linux")]
+    {
+        request.interactive = io::stdin().is_terminal() && io::stderr().is_terminal() && !opts.json;
+    }
+    // Ask the provider which controls need review before requesting Polkit
+    // authorization. The same keyboard command can also have a readable ABI.
+    let laptop = !opts.dry_run
+        && !crate::ipc::session()
+        && matches!(&request.action,
+        Action::Set { change } if matches!(change.kind.as_str(), "cpu_power_limit" | "gpu_power_limit" | "gpu_temperature_target" | "thermal_profile" | "fan_mode")
+            || (change.kind == "rgb_color" && change.device.as_deref() == Some("keyboard"))
+            || (cfg!(windows) && matches!(change.kind.as_str(), "keyboard_backlight" | "battery_charge_limit")));
     let mut first = request.clone();
-    if firmware || graphics || refresh {
+    if firmware || graphics || refresh || laptop {
         first.dry_run = true;
         first.confirmed = false;
     }
@@ -100,7 +181,16 @@ async fn exchange(mut request: Request, cmd: &Command, opts: &Options) -> Respon
         && response.code == 11
         && response.data[0]["pwm_points"].is_array()
         && !opts.dry_run;
-    let needs_confirmation = if strix {
+    // Write-only commands and manual power or fan settings always require a
+    // fresh revision and an interactive review, even when --yes was passed.
+    let manual = (response.code == 11 || (laptop && response.success))
+        && response.data[0]["manual_only"] == true
+        && !opts.dry_run;
+    if laptop && response.success && !manual {
+        request.expected_revision = response.snapshot.as_ref().map(|s| s.revision);
+        return crate::client::call(request, timeout).await;
+    }
+    let needs_confirmation = if strix || manual {
         true
     } else if firmware || graphics || refresh {
         response.success
@@ -140,7 +230,10 @@ async fn exchange(mut request: Request, cmd: &Command, opts: &Options) -> Respon
         request.confirmed = true;
         response = if refresh {
             crate::client::call(request, timeout + Duration::from_secs(35)).await
-        } else if graphics && !bios_gpu {
+        } else if matches!(
+            request.action,
+            Action::Set { .. } | Action::FirmwareGraphics { .. }
+        ) {
             crate::client::call(request, timeout).await
         } else {
             crate::client::service_call(request, timeout).await
@@ -327,4 +420,71 @@ pub(crate) fn parse() -> Result<Cli, ExitCode> {
         let _ = write!(io::stderr().lock(), "{message}");
     }
     Err(ExitCode::from(code))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{Capability, Change, Snapshot};
+
+    #[test]
+    fn pointer_aliases_preserve_the_firmware_permission_and_choices() {
+        let mut state = Snapshot::default();
+        let mut action = Action::Set {
+            change: Change {
+                kind: "trackpoint".into(),
+                device: None,
+                value: json!(true),
+            },
+        };
+        let initial = action.clone();
+        resolve_pointer(&mut action, &state);
+        assert_eq!(action, initial);
+        state.capabilities.push(Capability {
+            kind: "firmware".into(),
+            controller: "Lenovo BIOS WMI".into(),
+            device: "TrackPoint".into(),
+            source: "Lenovo_BiosSetting".into(),
+            choices: vec!["Automatic".into(), "Disable".into()],
+            ..Default::default()
+        });
+        resolve_pointer(&mut action, &state);
+        assert!(
+            matches!(action, Action::Set {change} if change.kind == "firmware"
+            && change.device.as_deref() == Some("TrackPoint") && change.value == "Automatic")
+        );
+    }
+
+    #[test]
+    fn only_resolve_an_unambiguous_laptop_keyboard() {
+        let mut state = Snapshot::default();
+        state.device.kind = "laptop".into();
+        let color = |device: &str| Capability {
+            kind: "rgb_color".into(),
+            device: device.into(),
+            ..Default::default()
+        };
+        state.capabilities.push(color("keyboard"));
+        let resolve = |s: &Snapshot, device: Option<&str>| {
+            let mut action = Action::Set {
+                change: Change {
+                    kind: "rgb_color".into(),
+                    device: device.map(str::to_owned),
+                    value: json!("#112233"),
+                },
+            };
+            resolve_keyboard(&mut action, s);
+            let Action::Set { change } = action else {
+                unreachable!()
+            };
+            change.device
+        };
+        assert_eq!(resolve(&state, None).as_deref(), Some("keyboard"));
+        assert_eq!(
+            resolve(&state, Some("motherboard")).as_deref(),
+            Some("motherboard")
+        );
+        state.capabilities.push(color("motherboard"));
+        assert_eq!(resolve(&state, None), None);
+    }
 }

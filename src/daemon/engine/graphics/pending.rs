@@ -109,7 +109,10 @@ impl Pending {
         // this journal. A different process may have staged or cleared it.
         #[cfg(any(windows, test))]
         if let Some(file) = &self.file
-            && state.capabilities.iter().any(safety::rog_graphics)
+            && state.capabilities.iter().any(|cap| {
+                safety::rog_graphics(cap)
+                    || (safety::thinkpad_graphics(cap) && cap.controller == "Lenovo BIOS WMI")
+            })
         {
             let current = Self::read(file.clone());
             if self.record != current.record || self.fault != current.fault {

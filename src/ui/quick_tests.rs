@@ -28,7 +28,7 @@ pub(super) fn check(ui: &Flyout, app: &Rc<App>) {
     let original = ui.get_data();
     assert!(ui.get_simulated() && ui.get_can_inspect() && ui.get_online());
     assert!(original.ac && original.battery == "72%");
-    assert_eq!(original.device, "ROG 幻 16");
+    assert_eq!(original.device, "Zephyrus M16");
     for (index, (title, value, unit)) in [
         ("CPU", "48", "°C"),
         ("GPU", "42", "°C"),
@@ -352,6 +352,28 @@ fn brightness_levels(ui: &Flyout, laptop: &Snapshot) {
     view::render_flyout(ui, &state);
     let disabled = ui.get_data().shortcuts.row_data(1).unwrap();
     assert_eq!(disabled.choices.row_count(), 0);
+
+    let count = ui.get_data().shortcuts.row_count();
+    let current = state.capabilities[index].clone();
+    let panel = &mut state.capabilities[index];
+    panel.status = Status::Unavailable;
+    panel.current = json!(null);
+    panel.choices.clear();
+    panel.writable = false;
+    panel.readable = false;
+    view::render_flyout(ui, &state);
+    let shortcuts = ui.get_data().shortcuts;
+    assert_eq!(shortcuts.row_count(), count);
+    let missing = shortcuts.row_data(1).unwrap();
+    assert_eq!(missing.name, "display_brightness");
+    assert_eq!(missing.status, "unavailable");
+    assert_eq!(missing.choices.row_count(), 0);
+    state.capabilities[index] = current;
+    state.capabilities[index].verified = true;
+    view::render_flyout(ui, &state);
+    let recovered = ui.get_data().shortcuts.row_data(1).unwrap();
+    assert_eq!(recovered.value, "88%");
+    assert_eq!(recovered.choices.row_count(), 3);
 }
 
 fn alternatives(ui: &Flyout) {

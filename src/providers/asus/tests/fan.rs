@@ -174,3 +174,56 @@ fn unknown_channel_and_broken_raw_mode_block_the_whole_bank() {
     tree.link(&format!("{RAW}/pwm2_enable"), "removed");
     assert!(!cap(&provider.probe().unwrap(), "fan_mode").writable);
 }
+
+#[test]
+fn activating_stored_curves_requires_a_complete_bank_and_preserves_the_points() {
+    let tree = laptop();
+    tree.put(&format!("{CURVES}/pwm2_enable"), "2");
+    for index in 1..=3 {
+        tree.put(&format!("{CURVES}/pwm{index}_auto_point8_pwm"), "255");
+    }
+    let mut provider = tree.provider(true);
+    let state = provider.probe().unwrap();
+    let mode = cap(&state, "fan_mode");
+    assert!(mode.writable);
+    assert_eq!(mode.choices, ["custom"]);
+    assert_eq!(
+        prepare(&state, "fan_mode", json!("custom")).unwrap(),
+        "custom"
+    );
+    assert!(prepare(&state, "fan_mode", json!("manual")).is_err());
+    let point = format!("{CURVES}/pwm2_auto_point3_temp");
+    tree.put(&point, "35");
+    assert_eq!(provider.write(mode, &json!("custom")).unwrap_err().code, 6);
+    assert!(!cap(&provider.probe().unwrap(), "fan_mode").writable);
+    tree.put(&point, "40");
+    let before = provider.probe().unwrap();
+    provider
+        .write(cap(&before, "fan_mode"), &json!("custom"))
+        .unwrap();
+    let after = provider.probe().unwrap();
+    assert_eq!(cap(&after, "fan_mode").choices, ["auto"]);
+    assert_eq!(prepare(&after, "fan_mode", json!("auto")).unwrap(), "auto");
+    for index in 1..=3 {
+        assert_eq!(
+            fs::read_to_string(tree.root().join(format!("{CURVES}/pwm{index}_enable"))).unwrap(),
+            "1\n"
+        );
+        assert_eq!(
+            fs::read_to_string(tree.root().join(format!("{RAW}/pwm{index}_enable"))).unwrap(),
+            "2"
+        );
+    }
+    for c in before
+        .capabilities
+        .iter()
+        .filter(|c| c.kind == "fan_curve_points")
+    {
+        assert!(
+            after
+                .capabilities
+                .iter()
+                .any(|a| a.id == c.id && a.current == c.current)
+        );
+    }
+}

@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Intent {
     boot: String,
@@ -49,6 +49,10 @@ impl Pending {
             return Self::default();
         };
         let path = config.with_added_extension("bios-pending.json");
+        Self::read(path)
+    }
+
+    fn read(path: PathBuf) -> Self {
         let mut result = Self {
             path: Some(path.clone()),
             ..Default::default()
@@ -111,6 +115,19 @@ impl Pending {
     ) {
         if state.simulated {
             return;
+        }
+        // The elevated Windows CLI and tray can stage a change independently.
+        #[cfg(any(windows, test))]
+        if let Some(path) = &self.path
+            && state
+                .capabilities
+                .iter()
+                .any(|c| c.controller == "Lenovo BIOS WMI")
+        {
+            let disk = Self::read(path.clone());
+            if disk.intent != self.intent || disk.damaged {
+                *self = disk;
+            }
         }
         let mux = state.capabilities.iter().any(|c| c.kind == "gpu_pending");
         if let Some(saved) = &self.intent {

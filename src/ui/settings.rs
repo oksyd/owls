@@ -1,5 +1,4 @@
 //! Keep per-user preferences separate from daemon state.
-use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -68,14 +67,7 @@ impl Default for Intervals {
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn path() -> Result<PathBuf> {
-    #[cfg(target_os = "linux")]
-    let dir = env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")));
-    #[cfg(windows)]
-    let dir = env::var_os("APPDATA").map(PathBuf::from);
-    let dir = dir
+    let dir = dirs::config_dir()
         .filter(|p| p.is_absolute())
         .ok_or("Missing settings directory")?;
     Ok(dir

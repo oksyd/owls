@@ -113,6 +113,9 @@ pub(super) async fn change(request: &Request, timeout: Duration) -> Response {
     if !requested(request) || !desktop::eligible() {
         return Response::new(3, UNSUPPORTED);
     }
+    #[cfg(windows)]
+    let mut initial = super::laptop::dispatch(Request::new(Action::Status), timeout, true).await;
+    #[cfg(not(windows))]
     let mut initial = machine(&Request::new(Action::Status), timeout).await;
     if !initial.success {
         return initial;
@@ -134,6 +137,10 @@ async fn execute(
     panel: &Panel,
     apply: impl AsyncFnOnce(&Panel, u32, bool) -> Result<Panel, Failure>,
 ) -> Response {
+    #[cfg(windows)]
+    state
+        .capabilities
+        .retain(|cap| !safety::desktop_refresh(cap));
     panel.attach(&mut state);
     let Action::Set { change } = &request.action else {
         return Response::new(2, UNSUPPORTED);

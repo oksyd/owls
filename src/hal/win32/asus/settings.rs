@@ -93,7 +93,7 @@ fn charger(value: u32) -> Option<u32> {
 }
 
 impl Interface {
-    fn payload(&self, key: u32) -> Result<Option<u32>, Error> {
+    pub(super) fn payload(&self, key: u32) -> Result<Option<u32>, Error> {
         supported(self.issue([READ, 8, key, 0])?)
     }
 

@@ -4,7 +4,7 @@ use crate::{
     core::{Capability, Failure, Snapshot, Status},
     hal::linux::{
         Linux,
-        asus::{Attribute, Interfaces, fan::Fans, gpu},
+        asus::{Attribute, Interfaces, fan::Fans, gpu, rgb::Keyboard},
     },
 };
 use serde_json::{Value, json};
@@ -20,6 +20,7 @@ enum Channel {
     Setting(Attribute),
     Graphics(Box<gpu::Switch>),
     Fans(Fans),
+    Keyboard(Keyboard),
 }
 
 impl Control {
@@ -62,14 +63,21 @@ impl Control {
         }
         self.check_identity(kernel)?;
         let attribute = match &self.channel {
+            Channel::Keyboard(keyboard) if write => {
+                let rgb = value
+                    .as_str()
+                    .and_then(Keyboard::parse)
+                    .ok_or_else(|| Failure::new(2, "Invalid ASUS setting value"))?;
+                return keyboard.apply(kernel, rgb).map_err(control_error);
+            }
             Channel::Fans(bank) if write => {
-                if value != "auto" {
-                    return Err(Failure::new(
-                        2,
-                        "Only automatic firmware cooling is supported",
-                    ));
-                }
-                return bank.restore(kernel).map_err(control_error);
+                return match value.as_str() {
+                    Some("auto") => bank.restore(kernel).map_err(control_error),
+                    Some("custom") if bank.can_activate() => {
+                        bank.activate(kernel).map_err(control_error)
+                    }
+                    _ => Err(Failure::new(2, "Invalid ASUS setting value")),
+                };
             }
             Channel::Graphics(switch) => {
                 let desired = value
@@ -96,12 +104,12 @@ impl Control {
             Channel::Setting(attr) if write => attr,
             _ => return Err(Failure::new(3, "Not a graphics control")),
         };
-        let target = if attribute.name == "mini_led_mode" {
+        let target = if attribute.name == "mini_led_mode" || attribute.tunable() {
             value.as_u64().and_then(|n| u32::try_from(n).ok())
         } else {
             value.as_bool().map(u32::from)
         }
-        .filter(|n| attribute.choices.contains(n))
+        .filter(|&n| attribute.accepts(n))
         .ok_or_else(|| Failure::new(2, "Invalid ASUS setting value"))?;
         attribute.apply(kernel, target).map_err(control_error)
     }
@@ -117,15 +125,7 @@ fn control_error(err: std::io::Error) -> Failure {
 }
 
 fn rog_notebook(state: &Snapshot) -> bool {
-    let mut words = state
-        .device
-        .model
-        .split(|c: char| !c.is_ascii_alphanumeric());
-    state.device.kind == "laptop"
-        && words.clone().any(|w| w.eq_ignore_ascii_case("rog"))
-        // The Ally HID driver manages MCU power based on MCU firmware
-        // version. Its power and cooling semantics differ from notebooks.
-        && !words.any(|w| w.eq_ignore_ascii_case("ally"))
+    crate::providers::generic::is_rog_notebook(state)
         && !state.motherboard.model.is_empty()
         && !state.motherboard.bios.is_empty()
 }
@@ -230,11 +230,14 @@ fn capability(attr: &Attribute, enabled: bool, timestamp: u64) -> Capability {
         "gpu_temperature_target" => "°C",
         _ => "",
     };
-    // asus-armoury.h's tunable getters return the driver's AC/DC cache.
-    // Matching a write against that cache cannot verify a power limit.
-    let cached = !unit.is_empty() && name != "nv_base_tgp";
+    // AC/DC tunables acknowledge a driver profile setting, never measured power.
+    let cached = !unit.is_empty() && name != "nv_base_tgp" && !attr.tunable();
     let condition = if attr.unreliable_readback {
         "Mini LED readback is unreliable on older asus-armoury drivers. Requires stable Linux 7.0.11 or newer."
+    } else if attr.tunable() && !attr.trusted {
+        "Check the ROG identity, power source, driver limits and pending reboot."
+    } else if attr.tunable() {
+        "Driver power profile setting. Actual hardware limits are not measured."
     } else if cached {
         "Driver-reported setting only. Hardware readback unavailable."
     } else if matches!(name, "gpu_mux_mode" | "dgpu_disable" | "egpu_enable") {
@@ -359,9 +362,10 @@ fn fans(
         }
     }
     let verified = bank.verified && rog_notebook(state);
+    let activate = bank.can_activate();
     let status = if !verified {
         Status::Unverified
-    } else if !enabled || bank.mode() != Some("custom") {
+    } else if !enabled || (!activate && bank.mode() != Some("custom")) {
         Status::ReadOnly
     } else if !bank.permitted {
         Status::PermissionDenied
@@ -379,9 +383,11 @@ fn fans(
         status,
         verified,
         writable: status == Status::Available,
-        choices: vec!["auto".into()],
+        choices: if activate { vec!["custom".into()] } else { vec!["auto".into()] },
         updated_at: state.timestamp,
-        condition: if verified {
+        condition: if activate {
+            "Apply all stored ASUS fan curves. Restoring automatic cooling preserves the curves."
+        } else if verified {
             "Restore firmware control of all ASUS fans. Preserve stored curves. Readback reports driver mode."
         } else {
             "Check the ROG thermal profile, curve channels and independent fan overrides."
@@ -437,7 +443,7 @@ pub(crate) fn probe(kernel: &Linux, state: &mut Snapshot, enabled: bool) -> Vec<
         register(state, cap);
     }
     for mut attr in attrs {
-        if matches!(attr.name, "boot_sound" | "mcu_powersave" | "lid_resume")
+        if (attr.tunable() || matches!(attr.name, "boot_sound" | "mcu_powersave" | "lid_resume"))
             && !rog_notebook(state)
         {
             attr.trusted = false;
@@ -470,7 +476,55 @@ pub(crate) fn probe(kernel: &Linux, state: &mut Snapshot, enabled: bool) -> Vec<
             },
         );
     }
-    if interfaces.keyboard_rgb() {
+    if let Some(keyboard) = Keyboard::probe(&interfaces) {
+        let color = keyboard.color();
+        let readable = color.is_some();
+        let verified = keyboard.idle && rog_notebook(state);
+        let status = if !verified {
+            Status::Unverified
+        } else if !enabled {
+            Status::ReadOnly
+        } else if !keyboard.permitted {
+            Status::PermissionDenied
+        } else {
+            Status::Available
+        };
+        let cap = Capability {
+            id: "asus.rgb_color".into(),
+            device: "keyboard".into(),
+            kind: "rgb_color".into(),
+            source: "sysfs".into(),
+            controller: if readable {
+                "asus::kbd_backlight"
+            } else {
+                "asus-nb-wmi"
+            }
+            .into(),
+            current: json!(color),
+            readable,
+            verified,
+            writable: status == Status::Available,
+            restorable: readable && status == Status::Available,
+            status,
+            persistence: if readable { "runtime" } else { "command" }.into(),
+            updated_at: state.timestamp,
+            condition: if readable {
+                "Keyboard color follows the LED driver's RGB channel order."
+            } else {
+                "Keyboard RGB is write-only. Cannot verify or restore its state."
+            }
+            .into(),
+            ..Default::default()
+        };
+        if cap.writable {
+            controls.push(Control {
+                capability: cap.clone(),
+                channel: Channel::Keyboard(keyboard),
+                machine: machine.clone(),
+            });
+        }
+        register(state, cap);
+    } else if interfaces.keyboard_rgb() {
         // kbd_rgb_mode/state are write-only, with no way to restore their values.
         register(
             state,
@@ -564,6 +618,15 @@ mod tests {
 
     fn cap<'a>(s: &'a Snapshot, kind: &str) -> &'a Capability {
         s.capabilities.iter().find(|c| c.kind == kind).unwrap()
+    }
+
+    fn prepare(state: &Snapshot, kind: &str, value: Value) -> Result<Value, Failure> {
+        let requested = crate::core::Change {
+            kind: kind.into(),
+            device: Some(cap(state, kind).device.clone()),
+            value,
+        };
+        crate::core::safety::prepare(state, &requested).map(|op| op.desired)
     }
 
     #[test]

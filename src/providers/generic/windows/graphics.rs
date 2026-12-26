@@ -6,7 +6,6 @@ use crate::{
     hal::win32::{
         self,
         asus::{Change, Error, Flags, Interface},
-        devices::{self, asus_sci as sci},
         display,
         graphics::{self, Adapter, Clients},
     },
@@ -15,11 +14,14 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::LUID;
 
+const TOO_SLOW: &str = "GPU checks were too slow. Retry after checking the driver";
 const CONSOLE: &str = "GPU switching requires the active local desktop session";
 const DISPLAY: &str =
     "Cannot verify one internal display. Disconnect external displays and check the active console";
-const DRIVER: &str = "Check the ASUS System Control Interface driver";
-const DENIED: &str = "ASUS System Control Interface access denied";
+const MISSING: &str = "No ASUS GPU interface found. Check ATKACPI and ASUS WMI availability.";
+const UNAVAILABLE: &str =
+    "Could not open the ASUS firmware interface. Close other hardware tools and retry.";
+const DENIED: &str = "ASUS firmware interface access denied";
 const FIRMWARE: &str = "Cannot verify the ASUS firmware response. Check GPU status";
 
 pub(super) struct Control {
@@ -137,31 +139,35 @@ fn capability(timestamp: u64, status: Status, reason: &str) -> Capability {
 
 #[derive(Clone)]
 pub(super) struct Hardware {
-    machine: [String; 4],
-    driver: (String, String),
+    machine: [String; 5],
+    wmi_instance: Option<String>,
 }
 
 impl Hardware {
     pub(super) fn validate(&self, switching: bool) -> Result<Interface, Failure> {
         let id = win32::identity();
-        let machine = [id.vendor, id.model, id.board_model, id.bios].map(Option::unwrap_or_default);
-        let drivers = devices::management();
-        let mut sci_drivers = drivers.iter().filter(|d| sci(&d.name));
-        let driver = sci_drivers.next().ok_or_else(unsupported)?;
-        if machine != self.machine
-            || sci_drivers.next().is_some()
-            || driver.state != devices::State::Started
-            || self.driver.0 != format!("driver-{}", driver.key)
-            || self.driver.1 != driver.version
-        {
+        let machine = [
+            id.vendor,
+            id.model,
+            id.board_vendor,
+            id.board_model,
+            id.bios,
+        ]
+        .map(Option::unwrap_or_default);
+        if machine != self.machine {
             return Err(blocked(
-                "ASUS hardware or SCI driver changed since the last probe",
+                "ASUS hardware or firmware changed since the last probe",
             ));
         }
-        Interface::open(switching).map_err(|err| match err {
+        let interface = Interface::open(switching).map_err(|err| match err {
             Error::Denied => Failure::new(4, DENIED),
-            _ => unsupported(),
-        })
+            Error::Missing => Failure::new(3, MISSING),
+            _ => Failure::new(3, UNAVAILABLE),
+        })?;
+        if self.wmi_instance.as_deref() != interface.wmi_instance() {
+            return Err(blocked("ASUS firmware interface changed. Preview again"));
+        }
+        Ok(interface)
     }
 }
 
@@ -187,38 +193,9 @@ impl Sci {
     }
 
     fn connect(state: &Snapshot, allow_writes: bool) -> Result<Self, (Status, &'static str)> {
-        let board = &state.motherboard;
-        if !board.vendor.to_ascii_lowercase().starts_with("asus")
-            || board.model.is_empty()
-            || board.bios.is_empty()
-        {
-            return Err((
-                Status::Unverified,
-                "ROG notebook, graphics driver or firmware identity could not be verified.",
-            ));
-        }
-        let mut drivers = state
-            .capabilities
-            .iter()
-            .filter(|c| c.kind == "system_driver" && sci(&c.controller));
-        // The initial inventory may still be pending. Only SetupAPI can
-        // positively identify a missing driver.
-        let driver = drivers.next().ok_or((Status::Unavailable, DRIVER))?;
-        if drivers.next().is_some() {
-            return Err((Status::Unverified, DRIVER));
-        }
-        if !driver.verified || driver.status != Status::ReadOnly {
-            let status = match driver.status {
-                Status::DriverMissing | Status::Unavailable => driver.status,
-                _ => Status::Unverified,
-            };
-            return Err((status, DRIVER));
-        }
-        let version = driver
-            .current
-            .as_str()
-            .filter(|v| !v.is_empty())
-            .ok_or((Status::Unverified, DRIVER))?;
+        // Localized Device Manager names and a cached inventory are useful
+        // for diagnostics only. The live interface determines support.
+        let machine = machine(state)?;
         let console = graphics::local_console();
         let writable = allow_writes && console;
         let (interface, status) = match Interface::open(writable) {
@@ -230,33 +207,45 @@ impl Sci {
                     (true, true) => Status::Available,
                 },
             ),
-            Err(Error::Denied) if writable => {
-                let read =
-                    Interface::open(false).map_err(|_| (Status::PermissionDenied, DENIED))?;
-                (read, Status::PermissionDenied)
-            }
+            Err(Error::Denied) if writable => (
+                Interface::open(false).map_err(|_| (Status::PermissionDenied, DENIED))?,
+                Status::PermissionDenied,
+            ),
             Err(Error::Denied) => return Err((Status::PermissionDenied, DENIED)),
-            Err(_) => {
-                return Err((
-                    Status::Unavailable,
-                    "ASUS System Control Interface unavailable",
-                ));
-            }
+            Err(Error::Missing) => return Err((Status::Unavailable, MISSING)),
+            Err(_) => return Err((Status::Unavailable, UNAVAILABLE)),
+        };
+        let hardware = Hardware {
+            machine,
+            wmi_instance: interface.wmi_instance().map(str::to_owned),
         };
         Ok(Self {
             interface,
             status,
-            hardware: Hardware {
-                machine: [
-                    state.device.vendor.clone(),
-                    state.device.model.clone(),
-                    state.motherboard.model.clone(),
-                    state.motherboard.bios.clone(),
-                ],
-                driver: (driver.device.clone(), version.to_owned()),
-            },
+            hardware,
         })
     }
+}
+
+fn machine(state: &Snapshot) -> Result<[String; 5], (Status, &'static str)> {
+    let board = &state.motherboard;
+    if !is_rog_notebook(state)
+        || !board.vendor.to_ascii_lowercase().starts_with("asus")
+        || board.model.is_empty()
+        || board.bios.is_empty()
+    {
+        return Err((
+            Status::Unverified,
+            "ROG notebook or firmware identity could not be verified.",
+        ));
+    }
+    Ok([
+        state.device.vendor.clone(),
+        state.device.model.clone(),
+        board.vendor.clone(),
+        board.model.clone(),
+        board.bios.clone(),
+    ])
 }
 
 fn gpu_mode(timestamp: u64, status: Status, result: Result<Flags, Error>) -> Capability {
@@ -297,7 +286,8 @@ fn gpu_mode(timestamp: u64, status: Status, result: Result<Flags, Error>) -> Cap
 
 pub(super) fn probe(state: &mut Snapshot, sci: &Sci) -> Option<Control> {
     let flags = sci.interface.flags();
-    let capability = gpu_mode(state.timestamp, sci.status, flags);
+    let mut capability = gpu_mode(state.timestamp, sci.status, flags);
+    capability.source = sci.interface.source().into();
     if !capability.verified {
         state.capabilities.push(capability);
         return None;
@@ -311,12 +301,12 @@ pub(super) fn probe(state: &mut Snapshot, sci: &Sci) -> Option<Control> {
     })
 }
 
-pub(super) fn route(current: &str, switching: bool) -> Result<(), Failure> {
+pub(super) fn route(current: &str, check_clients: bool) -> Result<(), Failure> {
     if !graphics::local_console() {
         return Err(blocked(CONSOLE));
     }
     let owner = display::panel_owner().ok_or_else(|| blocked(DISPLAY))?;
-    let request = if switching {
+    let request = if check_clients {
         Clients::Discrete
     } else {
         Clients::Skip
@@ -325,7 +315,7 @@ pub(super) fn route(current: &str, switching: bool) -> Result<(), Failure> {
         blocked("Cannot verify the graphics adapters, driver state and GPU clients through DXCore")
     })?;
     topology(current, owner, &adapters)?;
-    if switching {
+    if check_clients {
         clients(current, &adapters)?;
     }
     if display::panel_owner() != Some(owner) || !graphics::local_console() {
@@ -335,7 +325,8 @@ pub(super) fn route(current: &str, switching: bool) -> Result<(), Failure> {
 }
 
 impl Control {
-    fn live(&self, cap: &Capability, switching: bool) -> Result<Interface, Failure> {
+    fn live(&self, cap: &Capability, change: Option<Change>) -> Result<Interface, Failure> {
+        let switching = change.is_some();
         if &self.capability != cap
             || !cap.readable
             || !cap.verified
@@ -348,7 +339,9 @@ impl Control {
             return Err(blocked(CONSOLE));
         }
         let api = self.hardware.validate(switching)?;
-        route(current, switching)?;
+        // Only entering Eco removes a running adapter. A MUX request
+        // selects the next boot route and leaves the current GPU in use.
+        route(current, change == Some(Change::Eco(true)))?;
         if api.external_gpu() != Ok(false) {
             return Err(blocked(
                 "Disconnect XG Mobile and verify external GPU status",
@@ -366,20 +359,22 @@ impl Control {
         {
             return Err(unsupported());
         }
-        self.live(cap, false).map(|_| ())
+        self.live(cap, None).map(|_| ())
     }
 
-    fn preflight(&self, cap: &Capability, value: &Value) -> Result<(Interface, Change), Failure> {
-        let started = Instant::now();
+    fn preflight(
+        &self,
+        cap: &Capability,
+        value: &Value,
+    ) -> Result<(Interface, Change, Instant), Failure> {
+        let deadline = Instant::now() + Duration::from_secs(1);
         let change = transition(self.flags, value, self.power)?;
-        let api = self.live(cap, true)?;
+        let api = self.live(cap, Some(change))?;
         // A stalled query must never lead to a late write after the worker timeout.
-        if started.elapsed() >= Duration::from_secs(1) {
-            return Err(blocked(
-                "GPU checks were too slow. Retry after checking the driver",
-            ));
+        if Instant::now() >= deadline {
+            return Err(blocked(TOO_SLOW));
         }
-        Ok((api, change))
+        Ok((api, change, deadline))
     }
 
     pub(super) fn check(&self, cap: &Capability, value: &Value) -> Result<(), Failure> {
@@ -387,8 +382,9 @@ impl Control {
     }
 
     pub(super) fn write(&self, cap: &Capability, value: &Value) -> Result<(), Failure> {
-        let (api, change) = self.preflight(cap, value)?;
-        api.apply(change).map_err(|err| match err {
+        let (api, change, deadline) = self.preflight(cap, value)?;
+        api.apply(change, deadline).map_err(|err| match err {
+            Error::Changed => blocked(TOO_SLOW),
             Error::Rejected => Failure::new(8, "ASUS firmware rejected the GPU change"),
             _ => Failure::new(12, FIRMWARE),
         })?;
@@ -402,7 +398,7 @@ impl Control {
             eco: Some(eco),
             ..self.flags
         };
-        if api.flags() != Ok(expected) {
+        if !verify_eco(self.flags, expected, || api.flags(), std::thread::sleep) {
             return Err(Failure::new(
                 12,
                 "ASUS GPU readback mismatch. Check GPU status before retrying",
@@ -410,6 +406,24 @@ impl Control {
         }
         Ok(())
     }
+}
+
+// Firmware can acknowledge DEVS before the new Eco flag is visible.
+// Poll DSTS only while it still reports the original consistent flags.
+fn verify_eco(
+    previous: Flags,
+    expected: Flags,
+    mut read: impl FnMut() -> Result<Flags, Error>,
+    mut sleep: impl FnMut(Duration),
+) -> bool {
+    for attempt in 0..=5 {
+        match read() {
+            Ok(flags) if flags == expected => return true,
+            Ok(flags) if flags == previous && attempt < 5 => sleep(Duration::from_millis(100)),
+            _ => return false,
+        }
+    }
+    false
 }
 
 pub(super) fn processes() -> Result<Value, Failure> {
@@ -499,33 +513,44 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_identity_or_driver_reports_why_switching_is_unavailable() {
+    fn zephyrus_does_not_require_a_setupapi_name_or_version() {
         let mut state = zephyrus();
+        let identity = machine(&state).unwrap();
+        for name in ["ASUS System Control Interface V3", "ASUS ACPI", ""] {
+            state.capabilities.push(Capability {
+                kind: "system_driver".into(),
+                controller: name.into(),
+                status: Status::Unavailable,
+                ..Default::default()
+            });
+            assert_eq!(machine(&state).unwrap(), identity);
+        }
         state.motherboard.bios.clear();
         assert!(Sci::open(&mut state, true).is_none());
-        assert_diagnostic(&state.capabilities[0], Status::Unverified);
+        assert_diagnostic(state.capabilities.last().unwrap(), Status::Unverified);
+    }
 
-        let mut state = zephyrus();
-        assert!(Sci::open(&mut state, false).is_none());
-        assert_diagnostic(&state.capabilities[0], Status::Unavailable);
-        let mut driver = Capability {
-            kind: "system_driver".into(),
-            controller: "ASUS System Control Interface V3".into(),
-            status: Status::DriverMissing,
-            ..Default::default()
-        };
-        state.capabilities = vec![driver.clone()];
-        assert!(Sci::open(&mut state, true).is_none());
-        assert_diagnostic(&state.capabilities[1], Status::DriverMissing);
-        driver.status = Status::ReadOnly;
-        driver.verified = true;
-        state.capabilities = vec![driver.clone()];
-        assert!(Sci::open(&mut state, true).is_none());
-        assert_diagnostic(&state.capabilities[1], Status::Unverified);
-        driver.current = json!("3.0");
-        state.capabilities = vec![driver.clone(), driver];
-        assert!(Sci::open(&mut state, true).is_none());
-        assert_diagnostic(&state.capabilities[2], Status::Unverified);
+    #[test]
+    fn only_retry_delayed_eco_readback() {
+        let mut values = [Ok(HYBRID), Ok(HYBRID), Ok(ECO)].into_iter();
+        let mut waits = 0;
+        assert!(verify_eco(
+            HYBRID,
+            ECO,
+            || values.next().unwrap(),
+            |_| waits += 1
+        ));
+        assert_eq!(waits, 2);
+        assert!(!verify_eco(HYBRID, ECO, || Ok(DISCRETE), |_| panic!()));
+        assert!(!verify_eco(
+            HYBRID,
+            ECO,
+            || Err(Error::InvalidReply),
+            |_| panic!()
+        ));
+        let mut count = 0;
+        assert!(!verify_eco(ECO, HYBRID, || Ok(ECO), |_| count += 1));
+        assert_eq!(count, 5);
     }
 
     #[test]

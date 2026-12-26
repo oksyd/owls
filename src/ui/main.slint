@@ -55,7 +55,7 @@ export component Flyout inherits Window {
     in property <QuickState> data;
     in property <bool> connecting;
     in property <bool> can-inspect;
-    in property <bool> can-elevate-graphics;
+    in property <bool> can-elevate-controls;
     in property <bool> start-minimized;
     in-out property <bool> expanded;
     in-out property <bool> pinned;
@@ -120,12 +120,13 @@ export component Flyout inherits Window {
     in property <bool> risky;
     in property <bool> gpu-warning;
     in property <string> editor;
+    in property <string> editor-prompt;
     in property <string> initial-value;
     in property <string> validation-error;
     callback navigate(string);
     callback configure(string, string);
     callback rescan();
-    callback authorize-graphics();
+    callback authorize-controls();
     callback submit(string);
     callback answer(bool);
     callback finish-edit(string);
@@ -283,6 +284,15 @@ export component Flyout inherits Window {
                                 clicked => { root.rescan(); }
                             }
                         }
+                        if root.online && root.can-elevate-controls && (root.home || root.page == "all"): Button {
+                            accessible-id: "authorize-controls";
+                            label: @tr("Reopen Owls as administrator");
+                            height: 38px;
+                            horizontal-stretch: 1;
+                            solid: true;
+                            enabled: !root.busy;
+                            clicked => { root.authorize-controls(); }
+                        }
                         if root.online && root.home: Home {
                             data: root.data;
                             busy: root.busy;
@@ -319,7 +329,7 @@ export component Flyout inherits Window {
                                 clicked => { root.rescan(); }
                             }
                         }
-                        if root.online && root.page == "all" && root.local && root.data.graphics.choices.length == 0 && !root.data.graphics.authorize: Caption {
+                        if root.online && root.page == "all" && root.local && !root.can-elevate-controls && root.data.graphics.choices.length == 0 && !root.data.graphics.authorize: Caption {
                             text: @tr("Monitoring locally. Start the Owls service to enable hardware controls.");
                             wrap: word-wrap;
                         }
@@ -351,7 +361,7 @@ export component Flyout inherits Window {
                             height: 38px;
                             solid: true;
                             enabled: !root.busy;
-                            clicked => { root.authorize-graphics(); }
+                            clicked => { root.authorize-controls(); }
                         }
                         if root.online && (root.page == "performance" || root.page == "gpu") && root.instruments.length > 0: VerticalLayout {
                             spacing: 10px;
@@ -451,6 +461,7 @@ export component Flyout inherits Window {
                 }
                 if root.editor != "": Editor {
                     name: root.editor;
+                    prompt: root.editor-prompt;
                     value: root.initial-value;
                     error: root.validation-error;
                     cancel => { root.answer(false); }

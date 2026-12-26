@@ -10,6 +10,9 @@ pub struct Snapshot {
     pub revision: u64,
     pub timestamp: u64, // Unix milliseconds
     pub simulated: bool,
+    /// Set only after an in-process, elevated Windows hardware probe.
+    #[serde(skip)]
+    pub desktop_controls: bool,
     pub device: Device,
     pub motherboard: Board,
     pub cpu: Cpu,
@@ -242,6 +245,10 @@ pub struct Request {
     pub action: Action,
     pub dry_run: bool,
     pub confirmed: bool,
+    /// Local caller preference for the D-Bus header, never an authorization.
+    #[cfg(target_os = "linux")]
+    #[serde(skip)]
+    pub interactive: bool,
     #[serde(default)]
     pub expected_revision: Option<u64>,
 }
@@ -252,6 +259,8 @@ impl Request {
             action,
             dry_run: false,
             confirmed: false,
+            #[cfg(target_os = "linux")]
+            interactive: false,
             expected_revision: None,
         }
     }

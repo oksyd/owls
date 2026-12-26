@@ -86,8 +86,14 @@ pub async fn call(request: &Request, timeout: Duration) -> Result<Response, Erro
     if raw.len() > REQUEST_LIMIT {
         return Ok(Response::new(2, "Request too large"));
     }
-    let result =
-        tokio::time::timeout(timeout, platform::exchange(&raw, access(request).is_some())).await;
+    let controls = access(request).is_some();
+    #[cfg(target_os = "linux")]
+    let (controls, timeout) = if controls && request.interactive && !session() {
+        (true, timeout + Duration::from_secs(30))
+    } else {
+        (false, timeout)
+    };
+    let result = tokio::time::timeout(timeout, platform::exchange(&raw, controls)).await;
     Ok(match result {
         Err(_) => Response::new(9, "Request timed out. Check status before retrying."),
         Ok(Err(err))

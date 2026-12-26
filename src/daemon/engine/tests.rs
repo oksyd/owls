@@ -611,3 +611,148 @@ mod linux_charging {
         assert_eq!(limits(&dir), [55, 100]);
     }
 }
+
+#[test]
+fn write_only_controls_require_an_individual_preview_and_never_claim_readback() {
+    struct Commands(Arc<AtomicUsize>);
+    impl Provider for Commands {
+        fn probe(&mut self) -> Result<Snapshot> {
+            Ok(Snapshot {
+                ac_connected: Some(true),
+                capabilities: vec![Capability {
+                    kind: "thermal_profile".into(),
+                    id: "asus.thermal_profile".into(),
+                    source: "ATKACPI".into(),
+                    controller: "asus-sci".into(),
+                    device: "system".into(),
+                    persistence: "command".into(),
+                    writable: true,
+                    verified: true,
+                    choices: vec!["silent".into(), "turbo".into()],
+                    status: crate::core::Status::Available,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        }
+        fn write(&mut self, _: &Capability, value: &Value) -> Result<()> {
+            assert_eq!(value, "turbo");
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+    let writes = Arc::new(AtomicUsize::new(0));
+    let mut engine = Engine::new(
+        Box::new(Commands(writes.clone())),
+        None,
+        Ok(Config::default()),
+    );
+    let mut request = set("thermal_profile", json!("turbo"));
+    request.confirmed = true;
+    assert_eq!(engine.handle(request.clone()).code, 11);
+    request.dry_run = true;
+    let preview = engine.handle(request.clone());
+    assert!(preview.success);
+    assert_eq!(preview.data[0]["command"], true);
+    let state = preview.snapshot.unwrap();
+    let Action::Set { change } = &request.action else {
+        unreachable!()
+    };
+    let op = safety::prepare(&state, change).unwrap();
+    assert!(
+        !engine
+            .apply(vec![op.clone()], Some("gaming"), false, true, false)
+            .success
+    );
+    assert!(!engine.apply(vec![op], None, false, true, true).success);
+    request.dry_run = false;
+    request.expected_revision = Some(state.revision + 1);
+    assert_eq!(engine.handle(request.clone()).code, 6);
+    assert_eq!(writes.load(Ordering::Relaxed), 0);
+    request.expected_revision = Some(state.revision);
+    let result = engine.handle(request);
+    assert_eq!(writes.load(Ordering::Relaxed), 1);
+    assert_eq!(result.code, 12);
+    assert!(!result.success);
+    assert_eq!(result.data[0]["status"], "unverified");
+    assert!(result.data[0]["actual"].is_null());
+    assert!(result.snapshot.unwrap().capabilities[0].current.is_null());
+}
+
+#[test]
+fn thinkpad_desktop_restores_temporary_charge_only_for_the_original_pack() {
+    use crate::core::{Battery, Status};
+    use std::sync::Mutex;
+
+    #[derive(Clone)]
+    struct Pack(Arc<Mutex<([u8; 2], String)>>);
+    impl Provider for Pack {
+        fn probe(&mut self) -> Result<Snapshot> {
+            let limits = self.0.lock().unwrap().0;
+            Ok(Snapshot {
+                ac_connected: Some(true),
+                batteries: vec![Battery {
+                    id: "BAT0".into(),
+                    start: Some(limits[0]),
+                    end: Some(limits[1]),
+                    ..Default::default()
+                }],
+                capabilities: vec![Capability {
+                    id: "BAT0.battery_charge_threshold.test".into(),
+                    device: "BAT0".into(),
+                    kind: "battery_charge_threshold".into(),
+                    controller: "Lenovo PM Device".into(),
+                    source: "IBMPMDRV".into(),
+                    min: Some(0),
+                    max: Some(100),
+                    step: Some(1),
+                    current: json!(limits),
+                    status: Status::Available,
+                    writable: true,
+                    verified: true,
+                    readable: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        }
+        fn battery_identity(&mut self, _: &Capability) -> Result<String> {
+            Ok(self.0.lock().unwrap().1.clone())
+        }
+        fn begin_full(&mut self, cap: &Capability, value: &Value) -> Result<()> {
+            assert_eq!(value, &json!([99, 100]));
+            self.write(cap, value)
+        }
+        fn write(&mut self, cap: &Capability, value: &Value) -> Result<()> {
+            assert_eq!(cap.kind, "battery_charge_threshold");
+            self.0.lock().unwrap().0 = serde_json::from_value(value.clone()).unwrap();
+            Ok(())
+        }
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.toml");
+    let pack = Pack(Arc::new(Mutex::new(([40, 80], "a".repeat(64)))));
+    let desktop = || Engine::desktop_controls(Box::new(pack.clone()), &path);
+    let mut engine = desktop();
+    let mut request = set("battery_full", json!(true));
+    request.dry_run = true;
+    let preview = engine.handle(request.clone());
+    assert_eq!(preview.data[0]["thresholds"], json!([99, 100]));
+    assert_eq!(pack.0.lock().unwrap().0, [40, 80]);
+    request.expected_revision = Some(preview.snapshot.unwrap().revision);
+    request.confirmed = true;
+    request.dry_run = false;
+    assert!(engine.handle(request).success);
+    assert_eq!(pack.0.lock().unwrap().0, [99, 100]);
+    drop(engine);
+    pack.0.lock().unwrap().1 = "b".repeat(64);
+    let mut other = desktop();
+    snapshot(&mut other);
+    other.charge_tick(u64::MAX);
+    assert_eq!(pack.0.lock().unwrap().0, [99, 100]);
+    pack.0.lock().unwrap().1 = "a".repeat(64);
+    let mut restored = desktop();
+    snapshot(&mut restored);
+    restored.charge_tick(u64::MAX);
+    assert_eq!(pack.0.lock().unwrap().0, [40, 80]);
+}

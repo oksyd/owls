@@ -228,6 +228,13 @@ impl Arguments {
         })
     }
 
+    fn limit(&self) -> Result<Option<u16>> {
+        match self.value(0)? {
+            "default" => Ok(None),
+            value => number(value, 0, u16::MAX).map(Some),
+        }
+    }
+
     fn value(&self, i: usize) -> Result<&str> {
         text(&self.values[i])
     }
@@ -413,6 +420,7 @@ commands! { a;
     "board firmware", "", "Inspect board firmware", "查看主板固件" => sub!(Board, Board::Firmware);
     "system", "", "Inspect or change native notebook settings", "查看或更改笔记本原生设置" => Command::System { action: None };
     "system list", "", "List supported settings", "列出支持的设置" => sub!(System, System::List);
+    "system thermal", "<MODE>", "Set the ROG thermal profile (silent, balanced, turbo)", "选择 ROG 散热模式（silent、balanced、turbo）" => sub!(System, System::Thermal(a.value(0)?.into()));
     "system boot-sound", "<ACTION>", "Firmware startup sound", "控制开机音效" => sub!(System, System::BootSound { action: a.toggle()? });
     "system mcu-powersave", "<ACTION>", "Embedded controller power saving", "控制嵌入式控制器节能模式" => sub!(System, System::McuPowersave { action: a.toggle()? });
     "system lid-resume", "<ACTION>", "Resume when opening the lid", "控制开盖唤醒" => sub!(System, System::LidResume { action: a.toggle()? });
@@ -420,6 +428,7 @@ commands! { a;
     "cpu", "", "Inspect CPU state or manage boost", "查看 CPU 状态或管理加速功能" => Command::Cpu { action: None };
     "cpu info", "", "Show CPU information", "查看 CPU 信息" => sub!(Cpu, Cpu::Info);
     "cpu power", "", "Show CPU power readings", "查看 CPU 功耗" => sub!(Cpu, Cpu::Power);
+    "cpu limit", "<WATTS|default>", "Set a CPU power limit selected with --device", "设置 --device 指定的 CPU 功耗限制" => sub!(Cpu, Cpu::Limit(a.limit()?));
     "cpu limits", "", "Inspect CPU limits", "查看 CPU 限制" => sub!(Cpu, Cpu::Limits);
     "cpu boost", "<ACTION>", "Control CPU boost", "控制 CPU 加速" => sub!(Cpu, Cpu::Boost { action: a.toggle()? });
     "cpu reset", "", "Restore the default CPU boost policy", "恢复默认 CPU 加速策略" => sub!(Cpu, Cpu::Reset);
@@ -431,10 +440,13 @@ commands! { a;
     "gpu hybrid", "", "Use integrated and discrete graphics (alias: standard)", "同时使用集显和独显（别名 standard）" => sub!(Gpu, Gpu::Hybrid);
     "gpu discrete", "", "Connect AC power and restart (alias: ultimate)", "启用独显直连，需接通外部电源并重启（别名 ultimate）" => sub!(Gpu, Gpu::Discrete);
     "gpu auto", "", "Standard on AC power and Eco on battery (alias: optimized)", "接通电源时使用混合模式，电池供电时仅使用集显（别名 optimized）" => sub!(Gpu, Gpu::Auto);
+    "gpu limit", "<WATTS|default>", "Set a GPU power limit selected with --device", "设置 --device 指定的 GPU 功耗限制" => sub!(Gpu, Gpu::Limit(a.limit()?));
+    "gpu temperature", "<CELSIUS|default>", "Set the GPU temperature target", "设置 GPU 目标温度" => sub!(Gpu, Gpu::Temperature(a.limit()?));
     "gpu power", "", "Show GPU power readings", "查看 GPU 功耗" => sub!(Gpu, Gpu::Power);
     "fan", "", "Inspect fans, apply curves or return to automatic control", "查看风扇、应用转速曲线或恢复自动控制" => Command::Fan { action: None };
     "fan list", "", "List fans", "列出风扇" => sub!(Fan, Fan::List);
     "fan status", "", "Show fan status", "查看风扇状态" => sub!(Fan, Fan::Status);
+    "fan custom", "", "Activate verified ASUS fan curves stored by the driver", "启用驱动中已验证的华硕风扇曲线" => sub!(Fan, Fan::Custom);
     "fan auto", "", "Restore automatic fan control", "恢复风扇自动控制" => sub!(Fan, Fan::Auto);
     "fan curve", "<COMMAND>", "Manage fan curves", "管理风扇曲线" => return Err(Message::MissingCommand(a.path));
     "fan curve list", "", "List fan curves", "列出风扇曲线" => sub!(Fan, Fan::Curve(Curve::List));
@@ -465,7 +477,7 @@ commands! { a;
     "light off", "", "Switch the light off", "关闭灯光" => sub!(Light, Light::Off);
     "light brightness", "<LEVEL>", "Select an advertised brightness level", "选择设备支持的亮度档位" => sub!(Light, Light::Brightness { level: number(a.value(0)?, 0, u16::MAX)? });
     "light effect", "<NAME>", "Select a lighting effect", "选择灯效" => sub!(Light, Light::Effect { name: a.value(0)?.into() });
-    "light color", "<RGB>", "Set the RGB color", "设置 RGB 颜色" => sub!(Light, Light::Color { rgb: a.value(0)?.into() });
+    "light color", "<RGB>", "Set RGB color (--device keyboard or motherboard)", "设置 RGB 颜色（--device keyboard 或 motherboard）" => sub!(Light, Light::Color { rgb: a.value(0)?.into() });
     "display", "", "Inspect displays or select a refresh rate", "查看显示设备或选择刷新率" => Command::Display { action: None };
     "display list", "", "List displays", "列出显示设备" => sub!(Display, Display::List);
     "display brightness", "<PERCENT>", "Set internal panel brightness (1–100)", "设置内置屏幕亮度（1–100）" => sub!(Display, Display::Brightness { percent: number(a.value(0)?, 1, 100)? });

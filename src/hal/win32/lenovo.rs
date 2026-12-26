@@ -1,6 +1,8 @@
 //! ThinkPad WMI BIOS interface. The firmware dictionary and method contracts:
 //! https://docs.lenovocdrt.com/ref/bios/wmi/wmi_guide/
 //! https://docs.lenovocdrt.com/ref/bios/settings/thinkpad/keyboardmouse/
+pub mod charge;
+
 use super::wmi;
 
 use std::{
@@ -8,10 +10,39 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{
-    Win32::{Foundation::E_ACCESSDENIED, System::Wmi::*},
-    core::w,
+    Win32::{
+        Foundation::{E_ACCESSDENIED, GENERIC_READ, GENERIC_WRITE, HANDLE},
+        Storage::FileSystem::{
+            CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        },
+        System::Wmi::*,
+    },
+    core::{Owned, w},
 };
 use wmi::Session;
+
+pub(super) fn pm_device(write: bool) -> windows::core::Result<Owned<HANDLE>> {
+    let access = if write {
+        GENERIC_READ | GENERIC_WRITE
+    } else {
+        GENERIC_READ
+    };
+    // SAFETY: fixed PnP driver path and synchronous I/O. Never install,
+    // start, stop or reconfigure the kernel driver.
+    unsafe {
+        let raw = CreateFileW(
+            w!(r"\\.\IBMPMDRV"),
+            access.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )?;
+        Ok(Owned::new(raw))
+    }
+}
+
 fn failure(e: windows::core::Error) -> Error {
     let code = e.code();
     if code == E_ACCESSDENIED || code.0 == WBEM_E_ACCESS_DENIED.0 {

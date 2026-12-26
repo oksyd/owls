@@ -313,7 +313,9 @@ async fn chunked_download_verifies_the_entire_stream_and_enforces_the_size_limit
     );
     binary.size += 1;
     let progress = Cell::new(0);
-    let file = transfer(
+    let file = tempfile::NamedTempFile::new().unwrap();
+    transfer(
+        file.as_file(),
         binary,
         move |_| Ok(stream(body)),
         |percent| {
@@ -341,17 +343,26 @@ fn exiting_during_a_stalled_download_does_not_wait_for_the_network() {
         size: 1,
         sha: String::new(),
     };
-    runtime.spawn(transfer(
-        binary,
-        move |_| {
-            started.send(()).unwrap();
-            let _ = wait.recv_timeout(Duration::from_secs(5));
-            Err("network")
-        },
-        |_| {},
-    ));
+    let file = tempfile::NamedTempFile::new().unwrap();
+    #[cfg(target_os = "linux")]
+    let partial = file.path().to_owned();
+    runtime.spawn(async move {
+        transfer(
+            file.as_file(),
+            binary,
+            move |_| {
+                started.send(()).unwrap();
+                let _ = wait.recv_timeout(Duration::from_secs(5));
+                Err("network")
+            },
+            |_| {},
+        )
+        .await
+    });
     runtime.block_on(ready).unwrap();
     drop(runtime);
+    #[cfg(target_os = "linux")]
+    assert!(!partial.exists());
     // The worker must still be waiting when the UI runtime has shut down.
     resume.send(()).unwrap();
 }

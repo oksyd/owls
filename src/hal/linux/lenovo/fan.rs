@@ -65,11 +65,13 @@ impl Fan {
         let level = proc
             .lines()
             .find_map(|s| s.strip_prefix("level:")?.trim().parse::<u8>().ok());
+        // pwm1_enable=2 transfers control directly to the EC. A disabled
+        // watchdog offers no fallback for a stalled manual controller and
+        // must not prevent this recovery. Never arm or disable it here.
         let can_restore = active
             && auto
             && mode == "manual"
             && level.is_some_and(|v| v < 7 && pwm == Some((u16::from(v) * 255 / 7) as u8))
-            && watchdog.is_some_and(|v| v != 0)
             && permitted(&path);
         Some(Self {
             mode,

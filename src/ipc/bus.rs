@@ -6,13 +6,23 @@ const NAME: &str = "org.owls.Daemon1";
 const PATH: &str = "/org/owls/Daemon1";
 const INTERFACE: &str = "org.owls.Control1";
 
-pub(super) async fn exchange(raw: &str, _: bool) -> Result<String, Error> {
+pub(super) async fn exchange(raw: &str, interactive: bool) -> Result<String, Error> {
     let conn = if session() {
         Connection::session().await?
     } else {
         Connection::system().await?
     };
     let proxy = Proxy::new(&conn, NAME, PATH, INTERFACE).await?;
+    if interactive {
+        return proxy
+            .call_with_flags(
+                "Execute",
+                zbus::proxy::MethodFlags::AllowInteractiveAuth.into(),
+                &(raw,),
+            )
+            .await?
+            .ok_or_else(|| "Missing D-Bus reply".into());
+    }
     Ok(proxy.call("Execute", &(raw,)).await?)
 }
 
@@ -21,7 +31,12 @@ struct Endpoint {
     session: bool,
 }
 
-async fn authorize(conn: &Connection, header: &Header<'_>, action: &str) -> Result<bool, Error> {
+async fn authorize(
+    conn: &Connection,
+    header: &Header<'_>,
+    action: &str,
+    interactive: bool,
+) -> Result<bool, Error> {
     let name = header.sender().ok_or("missing sender")?;
     let bus = zbus::fdo::DBusProxy::new(conn).await?;
     if bus.get_connection_unix_user(name.clone().into()).await? == 0 {
@@ -39,13 +54,28 @@ async fn authorize(conn: &Connection, header: &Header<'_>, action: &str) -> Resu
         "org.freedesktop.PolicyKit1.Authority",
     )
     .await?;
-    let result: ((bool, bool, HashMap<String, String>),) = policy
-        .call(
-            "CheckAuthorization",
-            &(subject, action, HashMap::<&str, &str>::new(), 0u32, ""),
-        )
-        .await?;
-    Ok(result.0.0)
+    let cancellation = format!("owls-{}-{}", name, header.primary().serial_num());
+    let args = (
+        subject,
+        action,
+        HashMap::<&str, &str>::new(),
+        u32::from(interactive),
+        cancellation.as_str(),
+    );
+    let check = policy.call("CheckAuthorization", &args);
+    let timeout = Duration::from_secs(if interactive { 24 } else { 2 });
+    let result: ((bool, bool, HashMap<String, String>),) =
+        match tokio::time::timeout(timeout, check).await {
+            Ok(reply) => reply?,
+            Err(_) => {
+                let _ = policy
+                    .call_noreply("CancelCheckAuthorization", &(cancellation,))
+                    .await;
+                return Ok(false);
+            }
+        };
+    // Do not enqueue a delayed operation after the caller closed the dialog or exited.
+    Ok(result.0.0 && bus.name_has_owner(name.clone().into()).await?)
 }
 
 #[zbus::interface(name = "org.owls.Control1")]
@@ -60,11 +90,15 @@ impl Endpoint {
             Ok(r) => r,
             Err(e) => return encode(&e),
         };
+        let interactive = header
+            .primary()
+            .flags()
+            .contains(zbus::message::Flags::AllowInteractiveAuth);
+        let deadline = Duration::from_secs(if interactive { 25 } else { 3 });
         if let Some(action) = access(&request)
             && !self.session
             && !matches!(
-                tokio::time::timeout(Duration::from_secs(3), authorize(conn, &header, action))
-                    .await,
+                tokio::time::timeout(deadline, authorize(conn, &header, action, interactive)).await,
                 Ok(Ok(true))
             )
         {
