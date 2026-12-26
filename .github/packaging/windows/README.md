@@ -83,4 +83,4 @@ Get-Service -Name 'Owls Service'
 
 To remove that installation, run `.\.github\packaging\windows\uninstall.ps1` from the same directory.
 
-For a portable ZIP, place `install.ps1`, `uninstall.ps1`, this guide, and the repository's `LICENSE` alongside `owls.exe`. For desktop builds, also copy `src/ui/assets/icons/LICENSE` as `icons.LICENSE`.
+For a portable ZIP, place `install.ps1`, `uninstall.ps1`, this guide, and the repository's `LICENSE` alongside `owls.exe`. For desktop builds, also copy `src/ui/assets/icons/LICENSE` as `icons.LICENSE` and `src/ui/assets/fonts/LICENSE` as `fonts.LICENSE`.

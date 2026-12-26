@@ -91,7 +91,8 @@ jobs:
             if (-not $daemon.HasExited) { Stop-Process -Id $daemon.Id }
           }
           Copy-Item src/ui/assets/icons/LICENSE icons.LICENSE
-          $files = 'target/debug/owls.exe', '.github/packaging/windows/*', 'LICENSE', 'icons.LICENSE'
+          Copy-Item src/ui/assets/fonts/LICENSE fonts.LICENSE
+          $files = 'target/debug/owls.exe', '.github/packaging/windows/*', 'LICENSE', 'icons.LICENSE', 'fonts.LICENSE'
           Compress-Archive -Path $files -DestinationPath owls-windows-test.zip
       - &clean-debug
         name: Exclude project outputs from the dependency cache
@@ -111,8 +112,8 @@ jobs:
         uses: actions/cache/restore@v6.1.0
         with: *registry
       - *debug-deps
-      - name: Install snapshot build dependencies and CJK fonts
-        run: sudo bash .github/setup-linux.sh fonts-noto-cjk
+      - name: Install snapshot build dependencies and Latin fonts
+        run: sudo bash .github/setup-linux.sh fonts-dejavu-core
       - name: Compare headless snapshots with and without desktop features
         run: sh tests/integration/snapshot.sh
       - *clean-debug

@@ -23,6 +23,7 @@
 /dist-headless/
 /actual.txt
 /icons.LICENSE
+/fonts.LICENSE
 *.log
 *.zip
 

@@ -17,6 +17,8 @@ mod core;
 mod directory;
 #[path = "../src/ui/fixture.rs"]
 mod fixture;
+#[path = "../src/ui/fonts.rs"]
+mod fonts;
 #[path = "../src/providers/mock/hardware.rs"]
 mod hardware;
 #[path = "../src/ui/history.rs"]
@@ -352,8 +354,8 @@ fn tray_home_and_update_controls() -> Result<(), Box<dyn std::error::Error>> {
     selected_presets_stand_out_in_both_themes(&runtime)?;
     home_controls_respect_device_and_state(&runtime)?;
     share_controls_use_one_local_preview(&runtime)?;
-    language_controls_switch_in_place(&runtime)?;
-    update_controls_respect_proxy_edits_and_consent(&runtime)
+    update_controls_respect_proxy_edits_and_consent(&runtime)?;
+    language_controls_switch_in_place(&runtime)
 }
 
 #[cfg(test)]
@@ -385,6 +387,20 @@ fn language_controls_switch_in_place(
             ui.global::<Words>().invoke_title("settings".into()),
             heading
         );
+        let frame = runtime.render(window)?;
+        let bounds = runtime.find_by_id(window, "language-zh")?.bounds();
+        let cx = (bounds.x + bounds.width / 2.0).round() as usize;
+        let cy = (bounds.y + bounds.height / 2.0).round() as usize;
+        let red = |x, y| frame.rgba8()[(y * frame.width() as usize + x) * 4];
+        let fill = red(cx - 32, cy);
+        // The centered label has four full-width glyphs at 13 px. Stay
+        // inside each cell and above the selection marker.
+        for index in 0..4 {
+            let left = cx - 26 + index * 13;
+            let visible = (cy - 6..cy + 6)
+                .any(|y| (left + 2..left + 11).any(|x| red(x, y).abs_diff(fill) > 32));
+            assert!(visible, "Missing glyph {index} in language-zh ({language})");
+        }
     }
     Ok(())
 }

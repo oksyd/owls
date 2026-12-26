@@ -56,6 +56,7 @@ if grep -Eq '^[[:space:]]+ui([[:space:]]|$)' "$work/help"; then
     install -Dm644 "$base/owls.desktop" "$share/applications/owls.desktop"
     install -Dm644 "$root/src/ui/assets/branding/owls-crest.svg" "$share/icons/hicolor/scalable/apps/owls.svg"
     install -Dm644 "$root/src/ui/assets/icons/LICENSE" "$share/doc/owls/icons/LICENSE"
+    install -Dm644 "$root/src/ui/assets/fonts/LICENSE" "$share/doc/owls/fonts/LICENSE"
     extra="$extra, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libx11-6, libx11-xcb1, libxcb1, libxrandr2, libxi6, libxcursor1"
 fi
 

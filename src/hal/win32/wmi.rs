@@ -11,7 +11,7 @@ use windows::{
             SafeArrayGetUBound,
         },
         Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE},
-        Variant::{VARIANT, VT_ARRAY, VT_BSTR, VT_I4, VT_R4, VT_UI1, VT_UI2, VT_UI4},
+        Variant::{VARIANT, VT_ARRAY, VT_BOOL, VT_BSTR, VT_I4, VT_R4, VT_UI1, VT_UI2, VT_UI4},
         Wmi::*,
     },
     core::{BSTR, HRESULT, PCWSTR, Result, w},
@@ -189,6 +189,15 @@ impl Session {
 pub(super) struct Row(IWbemClassObject);
 
 impl Row {
+    pub(super) fn active(&self) -> Result<Option<bool>> {
+        match self.get(w!("Active")) {
+            Ok(value) if value.vt() == VT_BOOL => bool::try_from(&value).map(Some),
+            Ok(_) => Err(invalid()),
+            Err(e) if e.code().0 == WBEM_E_NOT_FOUND.0 => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     fn get(&self, key: PCWSTR) -> Result<VARIANT> {
         let mut value = VARIANT::default();
         // SAFETY: property keys are fixed UTF-16 literals. VARIANT owns its data.

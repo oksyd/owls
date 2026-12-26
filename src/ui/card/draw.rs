@@ -1,5 +1,5 @@
 //! A single local vector template, rasterized once for preview, clipboard and PNG.
-use super::Card;
+use super::{super::fonts::UI_SC, Card};
 use resvg::usvg;
 use std::{
     fmt::Write,
@@ -22,6 +22,11 @@ fn fonts() -> Arc<usvg::fontdb::Database> {
         .get_or_init(|| {
             let mut db = usvg::fontdb::Database::new();
             db.load_system_fonts();
+            // The subset only fills missing glyphs. Latin text still needs a base font.
+            if db.is_empty() {
+                return Arc::new(db);
+            }
+            db.load_font_source(usvg::fontdb::Source::Binary(Arc::new(UI_SC)));
             for family in ["Segoe UI", "Ubuntu", "Noto Sans", "DejaVu Sans", "Arial"] {
                 if db
                     .faces()
@@ -238,6 +243,22 @@ pub fn preview(pixels: &Pixmap) -> slint::Image {
 mod tests {
     use super::*;
     use crate::core::Snapshot;
+
+    #[test]
+    fn chinese_card_title_has_no_missing_glyphs() {
+        let card = Card::new(&Snapshot::default(), &Default::default(), true, false);
+        let mut drawing = Drawing::default();
+        drawing.field("title", 32, 49, 300., card.title);
+        let tree = drawing.tree("").unwrap();
+        let Some(usvg::Node::Text(title)) = tree.node_by_id("f0") else {
+            panic!("Missing card title");
+        };
+        let glyphs = title.layouted().iter().flat_map(|s| &s.positioned_glyphs);
+        assert_eq!(glyphs.clone().count(), card.title.chars().count());
+        for glyph in glyphs {
+            assert_ne!(glyph.id.0, 0, "Missing glyph for {:?}", glyph.text);
+        }
+    }
 
     #[test]
     fn dynamic_text_cannot_add_svg_elements_or_override_the_template() {

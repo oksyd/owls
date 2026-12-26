@@ -13,6 +13,7 @@ use view::model;
 mod card;
 mod directory;
 mod flyout;
+mod fonts;
 mod history;
 mod placement;
 mod settings;

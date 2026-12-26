@@ -5,7 +5,7 @@ use crate::{
     core::{Capability, Failure, Snapshot, Status},
     hal::win32::{
         self,
-        asus::{Change, Error, Flags, Interface},
+        asus::{Change, Error, Flags, GpuStatus, Interface},
         display,
         graphics::{self, Adapter, Clients},
     },
@@ -159,7 +159,12 @@ impl Hardware {
                 "ASUS hardware or firmware changed since the last probe",
             ));
         }
-        let interface = Interface::open(switching).map_err(|err| match err {
+        let interface = if self.wmi_instance.is_some() {
+            Interface::open_wmi(switching)
+        } else {
+            Interface::open(switching)
+        }
+        .map_err(|err| match err {
             Error::Denied => Failure::new(4, DENIED),
             Error::Missing => Failure::new(3, MISSING),
             _ => Failure::new(3, UNAVAILABLE),
@@ -284,10 +289,51 @@ fn gpu_mode(timestamp: u64, status: Status, result: Result<Flags, Error>) -> Cap
     }
 }
 
+fn read_mode(timestamp: u64, status: Status, reading: GpuStatus) -> Capability {
+    let mut cap = gpu_mode(timestamp, status, reading.flags());
+    // An asserted Eco or discrete route identifies a mode independently.
+    // A negative reading alone cannot distinguish Standard from the other
+    // mode. Never enable a write based on an incomplete pair.
+    let (mode, issue) = match (reading.eco, reading.mux) {
+        (Ok(Some(eco)), Err(_)) => (
+            eco.then_some("eco"),
+            "Could not read the ASUS GPU MUX state",
+        ),
+        (Err(_), Ok(Some(hybrid))) => (
+            (!hybrid).then_some("discrete"),
+            "Could not read the ASUS Eco state",
+        ),
+        _ => return cap,
+    };
+    if cap.status == Status::Unverified {
+        cap.condition = issue.into();
+    }
+    if let Some(mode) = mode {
+        cap.current = json!(mode);
+        cap.readable = true;
+    }
+    cap
+}
+
 pub(super) fn probe(state: &mut Snapshot, sci: &Sci) -> Option<Control> {
-    let flags = sci.interface.flags();
-    let mut capability = gpu_mode(state.timestamp, sci.status, flags);
-    capability.source = sci.interface.source().into();
+    let mut reading = sci.interface.gpu_status();
+    let mut hardware = sci.hardware.clone();
+    let mut source = sci.interface.source();
+    // ATKACPI can open successfully without serving GPU requests. Probe
+    // WMNB before selecting a control, leaving other SCI settings on ATK.
+    if hardware.wmi_instance.is_none()
+        && reading.needs_fallback()
+        && let Ok(wmi) = Interface::open_wmi(sci.status == Status::Available)
+    {
+        let alternate = wmi.gpu_status();
+        if reading.accepts(alternate) {
+            reading = alternate;
+            source = wmi.source();
+            hardware.wmi_instance = wmi.wmi_instance().map(str::to_owned);
+        }
+    }
+    let mut capability = read_mode(state.timestamp, sci.status, reading);
+    capability.source = source.into();
     if !capability.verified {
         state.capabilities.push(capability);
         return None;
@@ -295,8 +341,8 @@ pub(super) fn probe(state: &mut Snapshot, sci: &Sci) -> Option<Control> {
     state.capabilities.push(capability.clone());
     Some(Control {
         capability,
-        flags: flags.ok()?,
-        hardware: sci.hardware.clone(),
+        flags: reading.flags().ok()?,
+        hardware,
         power: state.ac_connected,
     })
 }
@@ -347,7 +393,9 @@ impl Control {
                 "Disconnect XG Mobile and verify external GPU status",
             ));
         }
-        if api.flags() != Ok(self.flags) || (switching && win32::power().ac != self.power) {
+        if api.gpu_status().flags() != Ok(self.flags)
+            || (switching && win32::power().ac != self.power)
+        {
             return Err(blocked("GPU mode or power source changed. Preview again"));
         }
         Ok(api)
@@ -398,7 +446,12 @@ impl Control {
             eco: Some(eco),
             ..self.flags
         };
-        if !verify_eco(self.flags, expected, || api.flags(), std::thread::sleep) {
+        if !verify_eco(
+            self.flags,
+            expected,
+            || api.gpu_status().flags(),
+            std::thread::sleep,
+        ) {
             return Err(Failure::new(
                 12,
                 "ASUS GPU readback mismatch. Check GPU status before retrying",
@@ -551,6 +604,30 @@ mod tests {
         let mut count = 0;
         assert!(!verify_eco(ECO, HYBRID, || Ok(ECO), |_| count += 1));
         assert_eq!(count, 5);
+    }
+
+    #[test]
+    fn zephyrus_preserves_an_asserted_eco_mode_if_mux_read_fails() {
+        let read = |eco, mux| read_mode(1, Status::Available, GpuStatus { eco, mux });
+        let on = Ok(Some(true));
+        let off = Ok(Some(false));
+        let bad = Err(Error::InvalidReply);
+        let partial = read(on, bad);
+        assert_eq!(partial.current, "eco");
+        assert_eq!(partial.status, Status::Unverified);
+        assert!(partial.readable && !partial.verified && !partial.writable);
+        assert!(partial.choices.is_empty());
+        assert_diagnostic(&read(off, bad), Status::Unverified);
+        assert_diagnostic(&read(bad, on), Status::Unverified);
+        assert_diagnostic(&read(on, off), Status::Conflict);
+        assert_eq!(read(bad, off).current, "discrete");
+        // Firmware without a MUX still supports live Eco switching.
+        let available = read(off, Ok(None));
+        assert_eq!(available.current, "hybrid");
+        assert!(available.verified && available.writable);
+        assert_eq!(available.choices, ["eco", "hybrid"]);
+        assert_eq!(read(on, Ok(None)).current, "eco");
+        assert_eq!(read(on, on).current, "eco");
     }
 
     #[test]

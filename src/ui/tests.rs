@@ -255,6 +255,27 @@ fn check_local_rog(ui: &Flyout, app: &App, mut state: Snapshot, history: &Histor
     assert_eq!(panel.choices.row_count(), 0);
     assert!(!panel.authorize && !ui.get_can_inspect());
     assert!(!session_change(&state, &request.action));
+    ui.set_can_elevate_controls(true);
+    view::render(ui, &state, "gpu", history, 1);
+    assert!(ui.get_data().graphics.authorize);
+    let cap = &mut state.capabilities[0];
+    cap.status = Status::Unverified;
+    cap.condition = "Cannot verify the ASUS firmware response. Check GPU status".into();
+    cap.current = json!("eco");
+    cap.readable = true;
+    state.gpu.push(crate::core::Gpu {
+        state: "unknown".into(),
+        model: "Integrated GPU".into(),
+        driver: "1.2.3".into(),
+        ..Default::default()
+    });
+    view::render(ui, &state, "gpu", history, 1);
+    let panel = ui.get_data().graphics;
+    assert_eq!(panel.current, "eco");
+    assert!(panel.authorize);
+    assert_eq!(panel.choices.row_count(), 0);
+    assert_eq!(ui.get_instruments().row_data(0).unwrap().hint, "1.2.3");
+    ui.set_can_elevate_controls(false);
     app.snapshot.take();
 }
 

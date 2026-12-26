@@ -2,7 +2,7 @@
 //! Keep direct, elevated laptop controls separate from service policies.
 #[cfg(windows)]
 use super::*;
-use crate::core::{Action, Snapshot, safety};
+use crate::core::{Action, Snapshot, Status, safety};
 
 pub(crate) fn request(action: &Action) -> bool {
     match action {
@@ -53,13 +53,44 @@ pub(crate) fn can_attach(state: &Snapshot) -> bool {
         })
 }
 
-fn merge(state: &mut Snapshot, desktop: Snapshot, use_desktop_revision: bool) -> bool {
+fn merge(state: &mut Snapshot, mut desktop: Snapshot, use_desktop_revision: bool) -> bool {
     if state.device.vendor != desktop.device.vendor
         || state.device.model != desktop.device.model
         || state.motherboard != desktop.motherboard
         || desktop.simulated
     {
         return false;
+    }
+    // A service may be able to read the mode even when the desktop cannot
+    // open the interface. Use only this query's matching, read-only sample.
+    // Never copy authorization, choices or a mode over a pending transition.
+    if !use_desktop_revision
+        && !state.simulated
+        && !state
+            .capabilities
+            .iter()
+            .chain(&desktop.capabilities)
+            .any(|cap| cap.kind == "gpu_pending")
+        && let Some(local) = desktop
+            .capabilities
+            .iter_mut()
+            .find(|cap| safety::rog_graphics(cap))
+        && matches!(local.status, Status::Unavailable | Status::PermissionDenied)
+        && !local.writable
+        && local.current.is_null()
+        && let Some(sample) = state.capabilities.iter().find(|cap| {
+            safety::rog_graphics(cap)
+                && cap.source == local.source
+                && cap.verified
+                && cap.readable
+                && !cap.writable
+                && cap.updated_at == state.timestamp
+                && matches!(cap.current.as_str(), Some("eco" | "hybrid" | "discrete"))
+        })
+    {
+        local.current = sample.current.clone();
+        local.updated_at = sample.updated_at;
+        local.readable = true;
     }
     // Keep controls owned by the user session and policy metadata from IPC.
     // Never leave stale service copies of writable channels alongside them.
@@ -245,6 +276,47 @@ mod tests {
         s.capabilities.remove(0);
         s.capabilities[0].controller = "Lenovo BIOS WMI".into();
         assert!(!can_attach(&s));
+    }
+
+    #[test]
+    fn service_mode_is_only_a_reading_when_desktop_access_fails() {
+        let service = Snapshot {
+            timestamp: 50,
+            capabilities: vec![Capability {
+                current: json!("eco"),
+                updated_at: 50,
+                status: Status::ReadOnly,
+                verified: true,
+                readable: true,
+                ..rog()
+            }],
+            ..Default::default()
+        };
+        let mut desktop = Snapshot {
+            capabilities: vec![Capability {
+                status: Status::PermissionDenied,
+                ..rog()
+            }],
+            ..Default::default()
+        };
+        let merged = |desktop: &Snapshot, action| {
+            let mut state = service.clone();
+            assert!(merge(&mut state, desktop.clone(), action));
+            state.capabilities.remove(0)
+        };
+        let mode = merged(&desktop, false);
+        assert_eq!(mode.current, "eco");
+        assert_eq!(mode.status, Status::PermissionDenied);
+        assert!(mode.readable && !mode.writable && !mode.verified && mode.choices.is_empty());
+        assert!(merged(&desktop, true).current.is_null());
+        desktop.capabilities[0].source = "AsusAtkWmi_WMNB".into();
+        assert!(merged(&desktop, false).current.is_null());
+        desktop.capabilities[0].source = "ATKACPI".into();
+        desktop.capabilities.push(Capability {
+            kind: "gpu_pending".into(),
+            ..Default::default()
+        });
+        assert!(merged(&desktop, false).current.is_null());
     }
 
     #[test]

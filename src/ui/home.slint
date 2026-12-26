@@ -213,8 +213,9 @@ component GraphicsControl inherits VerticalLayout {
     private property <bool> editable: data.choices.length > 1 && data.choices.length <= 4;
     private property <bool> restart: data.thinkpad || data.current == "discrete";
     private property <string> active: Quick.gpu(data.current);
-    private property <string> status: data.authorize ? @tr("Enable controls")
-        : data.pending != "" ? Words.title(data.status) + " · " + Quick.gpu(data.pending)
+    private property <string> status: data.pending != "" ? Words.title(data.status) + " · " + Quick.gpu(data.pending)
+        : data.current == "unknown" ? (data.authorize ? @tr("Enable controls") : Words.title(data.status))
+        : data.authorize ? (data.thinkpad ? active : Words.graphics(data.current))
         : data.status != "available" ? active + " · " + Words.title(data.status) : active;
     spacing: 2px;
     Action {

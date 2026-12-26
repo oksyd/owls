@@ -30,7 +30,7 @@ try {
 & $sc delete $name
 if ($LASTEXITCODE -ne 0) { throw 'Service registration could not be removed.' }
 if (Test-Path -LiteralPath $binary) { Remove-Item -LiteralPath $binary }
-foreach ($fileName in 'LICENSE', 'icons.LICENSE') {
+foreach ($fileName in 'LICENSE', 'icons.LICENSE', 'fonts.LICENSE') {
     $notice = Join-Path $directory $fileName
     if (Test-Path -LiteralPath $notice -PathType Leaf) { Remove-Item -LiteralPath $notice }
 }

@@ -33,7 +33,7 @@ The script reads the version from the `[package]` section of the root `Cargo.tom
 
 ## Inspect the packages
 
-Each package includes the executable, Bash, Zsh, and Fish completions, a systemd unit, a system D-Bus policy, and Polkit action definitions. The Apache 2.0 license is installed at `/usr/share/doc/owls/copyright`. If `owls --help` lists the `ui` command, the package also includes `owls.desktop`, the application icon, and `/usr/share/doc/owls/icons/LICENSE`.
+Each package includes the executable, Bash, Zsh, and Fish completions, a systemd unit, a system D-Bus policy, and Polkit action definitions. The Apache 2.0 license is installed at `/usr/share/doc/owls/copyright`. If `owls --help` lists the `ui` command, the package also includes `owls.desktop`, the application icon, and the license notices at `/usr/share/doc/owls/icons/LICENSE` and `/usr/share/doc/owls/fonts/LICENSE`.
 
 These commands list the package contents without installing anything. The archive's `usr/` subtree mirrors the installation layout. Extracting the archive alone does not enable the service.
 

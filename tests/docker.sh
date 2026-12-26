@@ -9,7 +9,7 @@ tar -cf - Cargo.toml Cargo.lock LICENSE \
         mkdir /work
         cd /work
         tar -xf -
-        bash .github/setup-linux.sh --tray dbus-bin fonts-noto-cjk
+        bash .github/setup-linux.sh --tray dbus-bin
         rustup component add clippy rustfmt
         cargo fmt --all -- --check
         cargo clippy --locked --all-targets -- -D warnings

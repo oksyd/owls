@@ -42,4 +42,4 @@ Owls generates cards locally and excludes serial numbers, hostnames, and network
 
 ## License
 
-Owls is licensed under the [Apache License 2.0](LICENSE). The bundled Lucide icons retain their [original license notices](src/ui/assets/icons/LICENSE).
+Owls is licensed under the [Apache License 2.0](LICENSE). The bundled Lucide icons retain their [original license notices](src/ui/assets/icons/LICENSE). The bundled subset of Noto Sans CJK SC is licensed under the [SIL Open Font License 1.1](src/ui/assets/fonts/LICENSE).

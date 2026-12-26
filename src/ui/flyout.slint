@@ -221,14 +221,14 @@ export component GraphicsModes inherits VerticalLayout {
     in property <bool> busy;
     callback submit(string);
     spacing: 5px;
-    if root.data.choices.length == 0: HorizontalLayout {
+    if root.data.choices.length == 0 && root.data.current != "unknown": HorizontalLayout {
         height: 48px;
         spacing: 8px;
         padding-left: 8px;
         padding-right: 8px;
         Caption { text: Words.title("gpu_active"); }
         Label {
-            text: Quick.gpu(root.data.current);
+            text: root.data.thinkpad ? Quick.gpu(root.data.current) : Words.graphics(root.data.current);
             font-weight: 600;
             horizontal-alignment: right;
         }
@@ -239,11 +239,11 @@ export component GraphicsModes inherits VerticalLayout {
         color: Theme.warning;
         wrap: word-wrap;
     }
-    if root.data.authorize && root.data.pending == "": Caption {
+    if root.data.authorize && root.data.pending == "" && root.data.current != "unknown": Caption {
         text: @tr("After granting access, choose a mode and confirm the switch.");
         wrap: word-wrap;
     }
-    if root.data.status != "available" && (!root.data.authorize || root.data.pending != ""): Caption {
+    if root.data.status != "available" && (!root.data.authorize || root.data.pending != "" || root.data.current == "unknown"): Caption {
         text: Words.title(root.data.status);
         color: Theme.status-ink(root.data.status);
     }
@@ -260,7 +260,7 @@ export component GraphicsModes inherits VerticalLayout {
         wrap: word-wrap;
         color: root.data.pending != "" ? Theme.warning : Theme.subtle;
     }
-    if root.data.condition != "" && !(root.data.authorize && root.data.status == "permission_denied"): Caption {
+    if root.data.condition != "": Caption {
         text: Words.title(root.data.condition);
         color: Theme.warning;
         wrap: word-wrap;

@@ -14,6 +14,7 @@ $sc = Join-Path ([Environment]::SystemDirectory) 'sc.exe'
 $licenses = @{
     'LICENSE' = '..\..\..\LICENSE'
     'icons.LICENSE' = '..\..\..\src\ui\assets\icons\LICENSE'
+    'fonts.LICENSE' = '..\..\..\src\ui\assets\fonts\LICENSE'
 }
 
 if (-not [Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell.' }

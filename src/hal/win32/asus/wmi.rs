@@ -37,10 +37,14 @@ fn failure(error: windows::core::Error) -> Error {
 impl Gpu {
     pub(super) fn open(writable: bool) -> Result<Self, Error> {
         let session = Session::open().map_err(failure)?;
-        let path = session
-            .one("SELECT * FROM AsusAtkWmi_WMNB WHERE Active=TRUE")
-            .and_then(|row| row.text(w!("__RELPATH")))
+        // WMNB providers do not all expose the optional Active property.
+        let row = session
+            .one("SELECT * FROM AsusAtkWmi_WMNB")
             .map_err(failure)?;
+        if row.active().map_err(failure)? == Some(false) {
+            return Err(Error::Unavailable);
+        }
+        let path = row.text(w!("__RELPATH")).map_err(failure)?;
         let gpu = Self { session, path };
         if writable {
             gpu.method("DEVS")?;

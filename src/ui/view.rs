@@ -10,6 +10,10 @@ use super::{
 
 pub fn new_flyout() -> Result<Flyout, slint::PlatformError> {
     let ui = Flyout::new()?;
+    super::fonts::install_han_fallbacks(&mut slint::fontique_012::shared_collection());
+    if cfg!(windows) {
+        ui.set_numerals("Consolas".into());
+    }
     ui.global::<Words>().on_localize(localize);
     Ok(ui)
 }
@@ -339,7 +343,8 @@ fn graphics(s: &Snapshot, previous: ModelRc<Choice>, can_elevate: bool) -> Graph
             && can_elevate
             && !reboot
             && (pending.is_some()
-                || matches!(cap.status, Status::ReadOnly | Status::PermissionDenied)),
+                || matches!(cap.status, Status::ReadOnly | Status::PermissionDenied)
+                || (rog && matches!(cap.status, Status::Unavailable | Status::Unverified))),
         thinkpad,
         offers_discrete: choices.iter().any(|c| c.label == "discrete"),
         current: if matches!(current, "" | "auto") {
@@ -552,7 +557,13 @@ fn instruments(ui: &Flyout, s: &Snapshot, page: &str) -> Vec<Metric> {
                     &format!("{} {}", g.vendor, g.model),
                     g.utilization_percent,
                     vec![
-                        title(&g.state).to_string(),
+                        // A started Windows driver does not report GPU power.
+                        // Keep it distinct from the firmware mode above.
+                        if g.state.is_empty() || g.state == "unknown" {
+                            String::new()
+                        } else {
+                            title(&g.state).to_string()
+                        },
                         value(g.temperature_celsius, "°C"),
                         value(g.power_watts, " W"),
                         g.driver.clone(),
@@ -1015,8 +1026,6 @@ pub fn render(ui: &Flyout, s: &Snapshot, page: &str, history: &History, minutes:
     } else {
         "overview"
     };
-    #[cfg(windows)]
-    ui.set_numerals("Consolas".into());
     let pages = ui.get_pages();
     if pages.row_count() != nav.len() || pages.iter().zip(&nav).any(|(old, new)| old != *new) {
         ui.set_sections(model(super::directory::sections(&nav)));

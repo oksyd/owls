@@ -48,6 +48,8 @@ pub(super) fn translate(source: &str) -> Option<Cow<'_, str>> {
             "无法确认 ROG 笔记本型号或固件信息。"
         }
         "ASUS firmware reports no GPU switching modes" => "华硕固件没有提供可切换的显卡模式。",
+        "Could not read the ASUS GPU MUX state" => "无法读取华硕显卡 MUX 状态，暂时无法切换模式。",
+        "Could not read the ASUS Eco state" => "无法读取华硕 Eco 状态，暂时无法切换模式。",
         "Run Owls as administrator on the active Windows desktop" => {
             "请在本机 Windows 桌面以管理员身份运行 Owls。"
         }

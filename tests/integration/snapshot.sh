@@ -5,6 +5,17 @@ unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
 work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT
 
+# Restrict both Slint and the share card renderer to fonts without Han
+# coverage, even if the runner has a Chinese language pack installed.
+export FONTCONFIG_FILE="$work/fonts.conf"
+cat > "$FONTCONFIG_FILE" <<EOF
+<fontconfig>
+  <dir>/usr/share/fonts/truetype/dejavu</dir>
+  <cachedir>$work/cache</cachedir>
+  <alias><family>sans-serif</family><prefer><family>DejaVu Sans</family></prefer></alias>
+</fontconfig>
+EOF
+
 render() {
     output=$1
     shift

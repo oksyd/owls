@@ -89,7 +89,8 @@ jobs:
           $stem = "dist/owls-$env:VERSION-windows-x86_64"
           Copy-Item target/release/owls.exe "$stem.exe"
           Copy-Item src/ui/assets/icons/LICENSE target/release/icons.LICENSE
-          $files = 'target/release/owls.exe', '.github/packaging/windows/*', 'LICENSE', 'target/release/icons.LICENSE'
+          Copy-Item src/ui/assets/fonts/LICENSE target/release/fonts.LICENSE
+          $files = 'target/release/owls.exe', '.github/packaging/windows/*', 'LICENSE', 'target/release/icons.LICENSE', 'target/release/fonts.LICENSE'
           Compress-Archive -Path $files -DestinationPath "$stem.zip"
       - uses: actions/upload-artifact@v7.0.2
         with:
