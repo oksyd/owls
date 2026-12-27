@@ -4,9 +4,8 @@ use super::*;
 use rustix::process::{getegid, geteuid, getgid, getuid};
 use std::collections::HashMap;
 use zbus::{
-    Connection, Proxy,
+    Connection, OwnedVariant, Proxy, Variant,
     fdo::{DBusProxy, RequestNameFlags, RequestNameReply},
-    zvariant::{OwnedValue, Value},
 };
 
 pub(super) const CONTROLLER: &str = "GNOME";
@@ -19,7 +18,7 @@ const SHELL: &str = "org.gnome.Shell";
 const VERIFY: u32 = 0;
 const PERSISTENT: u32 = 2;
 
-type Props = HashMap<String, OwnedValue>;
+type Props = HashMap<String, OwnedVariant>;
 type MonitorId = (String, String, String, String);
 type Mode = (String, i32, i32, f64, f64, Vec<f64>, Props);
 type Monitor = (MonitorId, Vec<Mode>, Props);
@@ -176,25 +175,19 @@ fn parse(
 async fn load(connection: &Connection) -> Option<Panel> {
     let bus = DBusProxy::new(connection).await.ok()?;
     let owner = bus.get_name_owner(SOURCE.try_into().ok()?).await.ok()?;
-    let name = owner.as_str();
-    if bus
-        .get_connection_unix_user(name.try_into().ok()?)
-        .await
-        .ok()?
-        != geteuid().as_raw()
-    {
+    if bus.get_connection_unix_user((&owner).into()).await.ok()? != geteuid().as_raw() {
         return None;
     }
-    let proxy = Proxy::new(connection, name, PATH, SOURCE).await.ok()?;
+    let proxy = Proxy::new(connection, &owner, PATH, SOURCE).await.ok()?;
     let state: State = proxy.call("GetCurrentState", &()).await.ok()?;
     let shell = async {
         let shell = bus.get_name_owner(SHELL.try_into().ok()?).await.ok()?;
         let pid = bus
-            .get_connection_unix_process_id(name.try_into().ok()?)
+            .get_connection_unix_process_id((&owner).into())
             .await
             .ok()?;
         let shell_pid = bus
-            .get_connection_unix_process_id(shell.as_str().try_into().ok()?)
+            .get_connection_unix_process_id(shell.into())
             .await
             .ok()?;
         (pid != 0 && pid == shell_pid).then_some(())
@@ -234,7 +227,11 @@ async fn request(
         .iter()
         .find(|(rate, _)| *rate == hz)
         .ok_or_else(rejected)?;
-    let output = (&binding.monitor.0, mode, HashMap::<&str, Value<'_>>::new());
+    let output = (
+        &binding.monitor.0,
+        mode,
+        HashMap::<&str, Variant<'_>>::new(),
+    );
     let logical = (
         0i32,
         0i32,
@@ -245,7 +242,7 @@ async fn request(
     );
     let mut properties = HashMap::new();
     if let Some(layout) = binding.layout {
-        properties.insert("layout-mode", Value::U32(layout));
+        properties.insert("layout-mode", Variant::U32(layout));
     }
     proxy
         .call(
@@ -275,7 +272,7 @@ async fn apply_on(
     let lock = conn
         .request_name_with_flags(
             "org.owls.DisplayConfirmation",
-            RequestNameFlags::DoNotQueue.into(),
+            RequestNameFlags::DO_NOT_QUEUE,
         )
         .await;
     if !matches!(lock, Ok(RequestNameReply::PrimaryOwner))

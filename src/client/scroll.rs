@@ -8,11 +8,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, LazyLock};
-use zbus::{
-    Connection, Proxy,
-    fdo::DBusProxy,
-    zvariant::{OwnedValue, Value},
-};
+use zbus::{Connection, OwnedVariant, Proxy, Variant, fdo::DBusProxy};
 
 const NAME: &str = "org.kde.KWin";
 const INTERFACE: &str = "org.kde.KWin.InputDevice";
@@ -68,7 +64,7 @@ impl Setting {
         owner: String,
         bus_id: String,
         stick: Stick,
-        props: &HashMap<String, OwnedValue>,
+        props: &HashMap<String, OwnedVariant>,
     ) -> Option<Self> {
         let flag = |key: &str| bool::try_from(props.get(key)?).ok();
         let number = |key: &str| u32::try_from(props.get(key)?).ok();
@@ -172,12 +168,7 @@ impl KWin {
             .ok()??;
         let bus = DBusProxy::new(&self.bus).await.ok()?;
         let owner = bus.get_name_owner(NAME.try_into().ok()?).await.ok()?;
-        if bus
-            .get_connection_unix_user(owner.as_str().try_into().ok()?)
-            .await
-            .ok()?
-            != geteuid().as_raw()
-        {
+        if bus.get_connection_unix_user((&owner).into()).await.ok()? != geteuid().as_raw() {
             return None;
         }
         // Explicit GetAll bypasses zbus's lazy property cache on every read.
@@ -199,7 +190,7 @@ impl KWin {
         device
             .call(
                 "Set",
-                &(INTERFACE, "scrollOnButtonDown", Value::Bool(value)),
+                &(INTERFACE, "scrollOnButtonDown", Variant::Bool(value)),
             )
             .await
             .map_err(|_| Failure::new(8, "KWin rejected the TrackPoint preference"))

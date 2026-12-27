@@ -120,7 +120,6 @@ export component Recovery inherits VerticalLayout {
     in property <bool> empty;
     in property <bool> unavailable;
     in property <bool> hidden;
-    in property <bool> diagnostics;
     in property <[string]> pages;
     callback retry();
     callback authorize();
@@ -235,7 +234,7 @@ export component Recovery inherits VerticalLayout {
             solid: root.offline && !root.start;
             clicked => { root.retry(); }
         }
-        if !root.offline && (root.unavailable || root.diagnostics): Button {
+        if !root.offline: Button {
             accessible-id: "check-support";
             label: Words.title("diagnostics");
             height: 35px;

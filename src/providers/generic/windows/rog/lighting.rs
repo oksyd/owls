@@ -15,15 +15,18 @@ pub(in super::super) struct Lighting {
 }
 
 // https://github.com/OpenGamingCollective/asusctl/blob/main/rog-aura/data/aura_support.ron
-// Only offer effect presets on boards verified for all three basic modes.
+// A supported controller can also be paired with a single-color keyboard.
 fn effect_keyboard(board: &str) -> bool {
+    if let Some(rgb) = crate::hal::m16_keyboard_rgb(board) {
+        return rgb;
+    }
     matches!(
         board.to_ascii_uppercase().get(..6),
-        Some("GU603H" | "GU603V" | "GU603Z" | "GU604V" | "GU605C" | "GU605M")
+        Some("GU603V" | "GU605C" | "GU605M")
     )
 }
 
-pub(super) fn color_keyboard(board: &str) -> bool {
+fn color_keyboard(board: &str) -> bool {
     let board = board.to_ascii_uppercase();
     effect_keyboard(&board)
         || [
@@ -124,12 +127,18 @@ mod tests {
 
     #[test]
     fn brightness_does_not_imply_color_support() {
-        assert!(!color_keyboard("GV302XV"));
-        assert!(color_keyboard("GU604VI"));
-        assert!(effect_keyboard("GU604VI"));
-        assert!(effect_keyboard("gu603zm"));
-        assert!(!effect_keyboard("GU603"));
-        assert!(!effect_keyboard("GV302XV"));
+        for board in ["GU603HE", "gu603hm", "GU603HR", "GU603", "GV302XV"] {
+            assert!(!color_keyboard(board));
+            assert!(!effect_keyboard(board));
+        }
+        for board in ["gu603zm", "GU604VI"] {
+            assert!(color_keyboard(board));
+            assert!(effect_keyboard(board));
+        }
+    }
+
+    #[test]
+    fn colors_require_six_hex_digits() {
         assert_eq!(color(&json!("#00abCD")), Some([0, 171, 205]));
         assert_eq!(color(&json!("abcdef")), None);
         assert_eq!(color(&json!("#+abcde")), None);

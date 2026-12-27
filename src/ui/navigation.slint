@@ -1,4 +1,6 @@
 import { Theme, Action, Button, Words, Label, Caption, ShortcutStar } from "components.slint";
+import { ChangeLine, ChangeReport } from "receipt.slint";
+import { LevelFeedback, LevelChange } from "levels.slint";
 import { Mark, QuickState } from "flyout.slint";
 
 export component WindowTool inherits Action {
@@ -35,7 +37,10 @@ export component PinButton inherits WindowTool {
 
 export enum Activity { idle, preview, read, refresh, authorize, apply, start, install }
 
-export component Header inherits HorizontalLayout {
+// Reuse one navigation bar at the tray edge on Home and above subpages.
+export component PanelBar inherits HorizontalLayout {
+    in property <bool> tray;
+    in property <bool> update-available;
     in property <string> page;
     in property <QuickState> data;
     in property <string> note;
@@ -44,11 +49,25 @@ export component Header inherits HorizontalLayout {
     in property <bool> online;
     in property <Activity> activity;
     in property <bool> cancellable;
-    in property <bool> has-result;
-    in property <string> result-title;
+    in property <ChangeReport> result;
+    private property <bool> has-result: message != "" && message == result.status;
+    private property <ChangeLine> setting: result.profile == "" && result.entries.length == 1 ? result.entries[0] : {};
+    private property <string> result-title: result.profile != "" ? (result.builtin ? Words.title(result.profile) : result.profile)
+        : setting.kind == "" ? "" : Words.quick-title(setting.kind);
+    // Only a verified reading can replace the status beside the check mark.
+    private property <string> verified-value: message != "verified" ? ""
+        : setting.policy != "" ? (setting.policy == "auto" ? @tr("Auto") : Words.title(setting.policy)) + " · " + Words.title(setting.reported)
+        : setting.reported == "" || setting.reported-literal ? setting.reported : Words.title(setting.reported);
+    private property <string> result-status: message == "command_sent" && setting.requested != ""
+        ? Words.title(message) + " · " + (setting.requested-literal ? setting.requested : Words.title(setting.requested))
+        : Words.title(message);
     callback show-result();
     private property <bool> busy: activity != Activity.idle;
-    private property <bool> transient: busy || has-result;
+    in property <LevelChange> undo-change;
+    in property <float> remaining;
+    callback undo();
+    private property <bool> undoing: undo-change.kind != "";
+    private property <bool> transient: busy || has-result || undoing;
     in-out property <bool> pinned;
     in-out property <bool> expanded;
     callback back();
@@ -58,7 +77,7 @@ export component Header inherits HorizontalLayout {
     private property <bool> home: page == "overview";
     private property <bool> show-battery: !transient && home && online && data.battery != "";
     private property <bool> completed: !busy && message != "";
-    private property <bool> soft-readback: message == "driver_readback" || message == "software_readback";
+    private property <bool> informational: message == "driver_readback" || message == "software_readback" || message == "command_sent";
 
     spacing: 4px;
     padding-left: 7px;
@@ -72,7 +91,42 @@ export component Header inherits HorizontalLayout {
         clicked => { root.back(); }
         Mark { kind: "back"; ink: Theme.text; }
     }
-    if root.transient: HorizontalLayout {
+    if root.home && !root.busy: tools := Action {
+        accessible-id: "footer-all";
+        hint: Words.title("all") + " · Ctrl+K" + (root.online ? " · " + root.data.device : "");
+        Tooltip { text: @markdown("\{tools.hint}"); }
+        height: 34px;
+        width: entry.preferred-width;
+        clicked => { root.navigate("all"); }
+        entry := HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 5px;
+            spacing: 7px;
+            cross-axis-alignment: center;
+            Image {
+                source: @image-url("assets/branding/owls-compact.svg");
+                width: 21px;
+                height: 21px;
+                colorize: Theme.brand;
+            }
+            if root.tray || !root.transient: Label { text: Words.title("all"); font-size: 13px; font-weight: 550; }
+        }
+    }
+    if root.home && !root.transient: Caption {
+        horizontal-stretch: 1;
+        text: root.completed ? Words.title(root.message) : root.note;
+        color: root.completed ? (root.informational ? Theme.info : Theme.success) : root.note-ink;
+        font-size: 11px;
+        Tooltip { text: @markdown("\{parent.text}"); }
+    }
+    if root.undoing: LevelFeedback {
+        height: 35px;
+        horizontal-stretch: 1;
+        change: root.undo-change;
+        remaining: root.remaining;
+        undo => { root.undo(); }
+    }
+    if root.transient && !root.undoing: HorizontalLayout {
         horizontal-stretch: 1;
         padding-left: 6px;
         spacing: 6px;
@@ -83,9 +137,9 @@ export component Header inherits HorizontalLayout {
             height: 16px;
             colorize: Theme.subtle;
         }
-        if !root.busy: Mark {
+        if !root.busy && root.message != "command_sent": Mark {
             kind: "check";
-            ink: root.soft-readback ? Theme.info : Theme.success;
+            ink: root.informational ? Theme.info : Theme.success;
         }
         VerticalLayout {
             horizontal-stretch: 1;
@@ -97,10 +151,13 @@ export component Header inherits HorizontalLayout {
                     : root.activity == Activity.apply ? @tr("Applying changes…")
                     : root.activity == Activity.start ? @tr("Starting service…")
                     : root.activity == Activity.install ? @tr("Installing update…")
-                    : root.activity == Activity.read ? @tr("Reading device…") : Words.title(root.message);
+                    : root.activity == Activity.read ? @tr("Reading device…")
+                    : root.verified-value != "" ? root.verified-value : root.result-status;
+                accessible-role: text;
+                accessible-label: !root.busy && root.verified-value != "" ? root.result-status + " · " + self.text : self.text;
                 font-size: 13px;
                 font-weight: 600;
-                Tooltip { text: @markdown("\{status.text}"); }
+                Tooltip { text: @markdown("\{status.accessible-label}"); }
             }
             if !root.busy && root.result-title != "": Caption {
                 text: root.result-title;
@@ -115,60 +172,41 @@ export component Header inherits HorizontalLayout {
         }
         if !root.busy: Button {
             accessible-id: "open-result";
-            label: @tr("Last change");
+            label: @tr("Details");
             clicked => { root.show-result(); }
         }
     }
-    if root.home && !root.transient: HorizontalLayout {
-        padding-left: 5px;
-        padding-right: 8px;
-        spacing: 8px;
-        cross-axis-alignment: center;
-        Image {
-            source: @image-url("assets/branding/owls-compact.svg");
-            width: 27px;
-            height: 27px;
-            colorize: Theme.brand;
-        }
-        Label { text: "Owls"; font-size: 17px; font-weight: 700; width: self.preferred-width; }
-        if root.online: Rectangle { width: 1px; height: 14px; background: Theme.border; }
-    }
-    if !root.transient: Rectangle {
+    if !root.home && !root.transient: VerticalLayout {
         horizontal-stretch: 1;
-        height: 38px;
-        VerticalLayout {
-            x: 0px;
-            width: parent.width;
-            height: self.preferred-height;
-            Label {
-                text: root.home ? (root.online ? root.data.device : "") : Words.title(root.page);
-                color: root.home ? Theme.subtle : Theme.text;
-                font-size: root.home ? 12px : 16px;
-                font-weight: root.home ? 450 : 650;
-                Tooltip { text: @markdown("\{parent.text}"); }
+        height: self.preferred-height;
+        Label {
+            text: Words.title(root.page);
+            font-size: 16px;
+            font-weight: 650;
+            Tooltip { text: @markdown("\{parent.text}"); }
+        }
+        if root.note != "" || root.completed: HorizontalLayout {
+            alignment: start;
+            cross-axis-alignment: center;
+            spacing: 3px;
+            if root.completed && !root.informational: Mark {
+                kind: "check";
+                width: 14px;
+                height: 14px;
+                ink: Theme.success;
             }
-            if root.note != "" || root.completed: HorizontalLayout {
-                alignment: start;
-                cross-axis-alignment: center;
-                spacing: 3px;
-                if root.completed && !root.soft-readback: Mark {
-                    kind: "check";
-                    width: 14px;
-                    height: 14px;
-                    ink: Theme.success;
-                }
-                status-text := Caption {
-                    text: root.completed ? Words.title(root.message) : root.note;
-                    font-size: 11px;
-                    color: root.completed ? (root.soft-readback ? Theme.info : Theme.success) : root.note-ink;
-                    Tooltip { text: @markdown("\{status-text.text}"); }
-                }
+            status-text := Caption {
+                text: root.completed ? Words.title(root.message) : root.note;
+                font-size: 11px;
+                color: root.completed ? (root.informational ? Theme.info : Theme.success) : root.note-ink;
+                Tooltip { text: @markdown("\{status-text.text}"); }
             }
         }
     }
     if root.home && !root.transient && root.online && root.data.alerts > 0: Action {
-        width: 26px;
+        width: 30px;
         height: 30px;
+        Tooltip { text: @markdown("\{parent.hint}"); }
         hint: Words.title("alerts") + " " + root.data.alerts;
         enabled: !root.busy;
         clicked => { root.navigate("alerts"); }
@@ -194,26 +232,12 @@ export component Header inherits HorizontalLayout {
                 height: 20px;
                 colorize: Theme.subtle;
             }
-            Label { text: root.data.battery; width: self.preferred-width; font-weight: 600; }
+            Label { text: root.data.battery; width: self.preferred-width; font-size: 12px; color: Theme.subtle; }
         }
-    }
-    if root.show-battery: Rectangle {
-        width: 1px;
-        height: 15px;
-        background: Theme.border;
     }
     if root.online && root.page == "gpu" && !root.transient && root.data.graphics.shortcut.key != "": ShortcutStar {
         item: root.data.graphics.shortcut;
         title: Words.title("gpu_switch");
-    }
-    if root.online && root.page == "all" && !root.transient: Action {
-        accessible-id: "edit-shortcuts";
-        hint: @tr("Edit quick controls");
-        width: 29px;
-        height: 29px;
-        Tooltip { text: @markdown("\{parent.hint}"); }
-        Image { source: @image-url("assets/icons/layout-dashboard.svg"); width: 16px; height: 16px; colorize: Theme.subtle; }
-        clicked => { root.navigate("shortcuts"); }
     }
     if root.online && !root.transient && (root.page == "all" || root.page == "board" || root.page == "performance"
         || root.page == "light" || root.page == "display" || root.page == "input" || root.page == "cooling"
@@ -232,59 +256,29 @@ export component Header inherits HorizontalLayout {
         hint: root.expanded ? @tr("Collapse") : @tr("Expand");
         clicked => { root.expanded = !root.expanded; }
     }
-    PinButton { pinned <=> root.pinned; }
-    WindowTool { kind: "close"; hint: @tr("Close"); clicked => { root.dismiss(); } }
-}
-
-export component Footer inherits Rectangle {
-    in property <bool> online;
-    in property <bool> busy;
-    in property <bool> update-available;
-    in property <bool> profiles;
-    callback navigate(string);
-
-    background: Theme.dark ? #212226 : #F1F1F3;
-    Rectangle { y: 0px; height: 1px; background: Theme.border; }
-    HorizontalLayout {
-        padding-left: 4px;
-        padding-right: 4px;
-        padding-top: 6px;
-        padding-bottom: 6px;
-        spacing: 2px;
-        for name in (root.online ? [root.profiles ? "profiles" : "diagnostics", "all", "share", "settings"] : ["all", "settings"]): item := Action {
-            accessible-id: "footer-" + name;
-            horizontal-stretch: 1;
-            preferred-width: content.preferred-width;
-            hint: name == "settings" && root.update-available ? @tr("Settings · Update available")
-                : name == "all" ? Words.title(name) + " · Ctrl+K" : Words.title(name);
-            Tooltip { text: @markdown("\{item.hint}"); }
-            enabled: !root.busy;
-            opacity: self.enabled ? 1 : 0.45;
-            clicked => { root.navigate(name); }
-            content := HorizontalLayout {
-                alignment: center;
-                cross-axis-alignment: center;
-                spacing: 6px;
-                Rectangle {
-                    width: 17px;
-                    height: 17px;
-                    Image { source: Words.icon(name); width: 17px; height: 17px; colorize: Theme.subtle; }
-                    if name == "settings" && root.update-available: Rectangle {
-                        x: 13px;
-                        y: -2px;
-                        width: 7px;
-                        height: 7px;
-                        border-radius: 4px;
-                        background: Theme.info;
-                    }
-                }
-                Label {
-                    text: name == "share" ? @tr("Share") : name == "profiles" ? @tr("Tray footer" => "Profiles") : Words.title(name);
-                    font-size: 12.5px;
-                    font-weight: 500;
-                    color: Theme.text;
-                }
-            }
+    if root.home && !root.transient: Action {
+        accessible-id: "footer-settings";
+        width: 32px;
+        height: 34px;
+        hint: root.update-available ? @tr("Settings · Update available") : Words.title("settings");
+        Tooltip { text: @markdown("\{parent.hint}"); }
+        clicked => { root.navigate("settings"); }
+        Image { source: Words.icon("settings"); width: 18px; height: 18px; colorize: Theme.subtle; }
+        if root.update-available: Rectangle {
+            x: 21px; y: 4px; width: 7px; height: 7px;
+            border-radius: 4px;
+            background: Theme.info;
         }
     }
+    if root.home && root.online && !root.busy && !root.has-result: Action {
+        accessible-id: "footer-share";
+        width: 34px;
+        height: 34px;
+        hint: Words.title("share");
+        Tooltip { text: @markdown("\{parent.hint}"); }
+        clicked => { root.navigate("share"); }
+        Image { source: Words.icon("share"); width: 18px; height: 18px; colorize: Theme.subtle; }
+    }
+    PinButton { pinned <=> root.pinned; }
+    if !root.tray: WindowTool { kind: "close"; hint: @tr("Close"); clicked => { root.dismiss(); } }
 }

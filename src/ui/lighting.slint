@@ -59,6 +59,9 @@ export component ColorEditor inherits VerticalLayout {
         rail := LevelRail {
             accessible-id: "rgb-" + channel;
             accessible-label: i == 0 ? @tr("Red") : i == 1 ? @tr("Green") : @tr("Blue");
+            private property <string> saved-color;
+            drag-started => { self.saved-color = root.value; }
+            abandon => { root.value = self.saved-color; }
             count: 256;
             enabled: root.enabled;
             track: @linear-gradient(90deg, root.with-channel(i, 0) 0%, root.with-channel(i, 255) 100%);
@@ -135,7 +138,7 @@ export component ColorPalette inherits HorizontalLayout {
     in property <bool> quick;
     in property <bool> busy;
     callback submit(string);
-    private property <int> focus-target: -1;
+    in-out property <int> focus-target: -1;
     cross-axis-alignment: center;
     for choice[i] in root.choices: ColorChoice {
         accessible-id: (root.quick ? "quick-" : "setting-") + "rgb_color-"
@@ -145,8 +148,10 @@ export component ColorPalette inherits HorizontalLayout {
         group-size: root.choices.length;
         focus-target <=> root.focus-target;
         item: choice;
+        init => { if root.quick && self.enabled && choice.selected { self.focus(); } }
+        action-token: choice.selected ? "" : choice.token;
         enabled: !root.busy && choice.token != "";
-        clicked => { if !choice.selected { root.submit(choice.token); } }
+        clicked => { if self.action-token != "" { root.submit(self.action-token); } }
     }
 }
 
@@ -157,6 +162,7 @@ export component LightingPanel inherits Panel {
     in property <bool> known;
     callback submit(string);
     private property <color> status-ink: Theme.status-ink(data.status);
+    private property <string> title: data.action-device == "keyboard" ? Words.quick-title(data.name) : Words.title(data.name);
     height: content.preferred-height;
     content := VerticalLayout {
         padding: 14px;
@@ -165,7 +171,7 @@ export component LightingPanel inherits Panel {
             cross-axis-alignment: center;
             spacing: 7px;
             Image { source: Words.icon("light"); width: 18px; colorize: Theme.control; }
-            Label { text: Words.title(root.data.name); font-size: 14px; font-weight: 600; horizontal-stretch: 1; }
+            Label { text: root.title; font-size: 14px; font-weight: 600; horizontal-stretch: 1; }
             if root.data.status != "": Rectangle {
                 width: 6px;
                 height: 6px;
@@ -181,7 +187,7 @@ export component LightingPanel inherits Panel {
             }
             if root.data.shortcut.key != "": ShortcutStar {
                 item: root.data.shortcut;
-                title: Words.title(root.data.name);
+                title: root.title;
                 enabled: !root.busy;
             }
         }
@@ -214,7 +220,7 @@ export component LightingPanel inherits Panel {
         if root.data.choices.length > 0: ColorPalette {
             alignment: space-between;
             choices: root.data.choices;
-            title: Words.title(root.data.name);
+            title: root.title;
             device: root.data.action-device;
             busy: root.busy;
             submit(token) => { root.submit(token); }

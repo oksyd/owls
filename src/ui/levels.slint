@@ -30,23 +30,17 @@ export component LevelFeedback inherits Rectangle {
     in property <bool> draft;
     in property <float> remaining;
     callback undo();
-    background: Theme.dark ? #413728 : #F8EFDF;
+    background: root.draft ? (Theme.dark ? #413728 : #F8EFDF) : transparent;
     border-radius: 9px;
     accessible-role: groupbox;
     accessible-id: draft ? (change.dragging ? "level-drag" : "level-keyboard") : "level-applied";
     accessible-label: Words.title(change.kind) + " " + Words.title(change.previous) + " → " + Words.title(change.next);
     HorizontalLayout {
-        padding-left: 9px;
-        padding-right: 8px;
-        spacing: 7px;
+        padding-left: 6px;
+        padding-right: 3px;
+        spacing: root.draft ? 7px : 3px;
         cross-axis-alignment: center;
-        Mark { kind: root.draft ? "display_brightness" : "check"; ink: Theme.brand; width: 17px; height: 17px; }
-        if !root.draft: Label {
-            text: root.change.kind == "display_brightness" ? @tr("Brightness") : @tr("Backlight");
-            font-weight: 550;
-            font-size: 12.5px;
-            max-width: 94px;
-        }
+        Mark { kind: root.change.kind; ink: Theme.brand; width: 17px; height: 17px; }
         Caption { text: Words.title(root.change.previous); width: self.preferred-width; }
         Path {
             width: 13px;
@@ -68,10 +62,9 @@ export component LevelFeedback inherits Rectangle {
             width: self.preferred-width;
         }
         if root.draft: KeyTip { key: "Esc"; label: @tr("Cancel"); }
-        if !root.draft: Rectangle { width: 1px; height: 16px; background: Theme.brand.with-alpha(0.3); }
         if !root.draft: Action {
             accessible-id: "undo-level";
-            width: 74px;
+            width: 57px;
             hint: (root.change.kind == "display_brightness" ? @tr("Undo brightness") : @tr("Undo backlight")) + " · Ctrl+Z";
             Tooltip { text: @markdown("\{parent.hint}"); }
             clicked => { root.undo(); }
@@ -79,17 +72,6 @@ export component LevelFeedback inherits Rectangle {
                 spacing: 5px;
                 alignment: center;
                 cross-axis-alignment: center;
-                Path {
-                    width: 15px;
-                    height: 14px;
-                    viewbox-width: 15;
-                    viewbox-height: 14;
-                    commands: "M5 2L1 6L5 10M1 6H9Q14 6 14 12";
-                    stroke: Theme.brand;
-                    stroke-width: 1.6px;
-                    stroke-line-cap: round;
-                    stroke-line-join: round;
-                }
                 Label { text: @tr("Undo"); color: Theme.brand; font-weight: 600; font-size: 12.5px; width: self.preferred-width; }
                 // Rust owns the deadline and expires the action even if frames stop.
                 Path {
@@ -165,12 +147,27 @@ export component Brightness inherits Rectangle {
         abandon => { root.clear(); }
         leave => { root.clear(); }
     }
-    readout := NumberLabel {
-        width: 39px;
-        x: parent.width - self.width - (root.editing ? 8px : 2px);
-        text: root.draft >= 0 && root.draft < root.levels.length ? root.levels[root.draft].label : root.channel.value;
-        color: Theme.text;
-        font-weight: 550;
-        horizontal-alignment: right;
+    readout := Action {
+        private property <string> text: root.draft >= 0 && root.draft < root.levels.length
+            ? root.levels[root.draft].label : root.channel.value;
+        width: 44px;
+        height: 32px;
+        x: parent.width - self.width;
+        accessible-id: "quick-edit-brightness" + (root.device == "" ? "" : "-" + root.device);
+        hint: Words.title("display_brightness") + (root.device == "" ? "" : " · " + Words.title(root.device))
+            + " · " + Words.title("custom");
+        accessible-label: self.hint + " · " + self.text;
+        action-token: root.channel.edit-token;
+        enabled: !root.busy && root.level-draft.kind == "" && self.action-token != "";
+        clicked => { root.submit(self.action-token); }
+        Tooltip { text: @markdown("\{readout.hint}"); }
+        NumberLabel {
+            width: 39px;
+            x: root.editing ? -3px : 3px;
+            text: readout.text;
+            color: Theme.text;
+            font-weight: 550;
+            horizontal-alignment: right;
+        }
     }
 }

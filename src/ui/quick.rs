@@ -1,9 +1,9 @@
 //! Shared device selection and live readings for the tray and its quick panel.
 use super::{
-    Access, Action, Capability, Change, Choice, Flyout, GraphicsState, Group, HomeItem, Metric,
-    QuickState, Reason, Row, Sensor, Snapshot, Status, Tray, Words, automation, capability_page,
-    channel_access, choice, control_label, control_status, controls, custom_curve, display_levels,
-    graphics, model, quick_device, reading, refresh, row, safety, shortcuts, usage, value,
+    Access, Action, Capability, Choice, Flyout, GraphicsState, Group, HomeItem, QuickState, Reason,
+    Row, Sensor, Snapshot, Status, Tray, Words, automation, capability_page, channel_access,
+    channel_change, choice, control_label, control_status, controls, custom_curve, display_levels,
+    graphics, model, quick_device, refresh, refresh_choices, row, safety, shortcuts, value,
 };
 use serde_json::Value;
 use slint::{Model, ModelRc, SharedString};
@@ -14,7 +14,7 @@ fn live_rpm(sensor: &Sensor) -> Option<f64> {
     })
 }
 
-fn live_readings(s: &Snapshot, items: &[HomeItem]) -> [Option<f64>; 3] {
+fn live_readings(s: &Snapshot) -> [Option<f64>; 3] {
     // The CPU summary can be the hottest package. Never substitute an
     // unrelated core or another adapter just because it has a temperature.
     let temperature = |device: &str, reading: Option<f64>| {
@@ -45,44 +45,8 @@ fn live_readings(s: &Snapshot, items: &[HomeItem]) -> [Option<f64>; 3] {
         .sensors
         .iter()
         .filter(|v| v.kind == "fan")
-        .find_map(|sensor| live_rpm(sensor).map(|rpm| (sensor, rpm)))
-        .filter(|(sensor, _)| {
-            // A hidden fan shortcut no longer displays the reading. Keep
-            // its RPM in the footer, but never duplicate a visible header.
-            !items.iter().any(|item| {
-                !item.hidden && item.kind == "fan_curve" && item.device == sensor.device
-            })
-        })
-        .map(|(_, rpm)| rpm);
+        .find_map(live_rpm);
     [cpu, gpu, fan]
-}
-
-fn quick_metrics(s: &Snapshot, items: &[HomeItem]) -> Vec<Metric> {
-    let [cpu, gpu, fan] = live_readings(s, items);
-    [
-        ("cpu", "CPU", cpu, "°C"),
-        ("gpu", "GPU", gpu, "°C"),
-        ("cooling", "fan", fan, "RPM"),
-    ]
-    .into_iter()
-    .filter_map(|(icon, title, number, unit)| {
-        let n = number?;
-        Some(Metric {
-            icon: icon.into(),
-            title: title.into(),
-            value: reading(number, unit).into(),
-            unit: unit.into(),
-            // A visual ramp only. Hardware alarm thresholds are configured separately.
-            warmth: if unit == "°C" {
-                ((n - 75.) / 20.).clamp(0., 1.) as f32
-            } else {
-                0.
-            },
-            percent: -1.,
-            ..Default::default()
-        })
-    })
-    .collect()
 }
 
 fn brightness_slider(
@@ -101,19 +65,24 @@ fn brightness_slider(
         model(values)
     };
     entry.direct = super::reversible_level(s, cap);
+    let same_display = previous.name == cap.kind && previous.detail == cap.device;
+    let mut change = channel_change(cap, Value::Null);
+    if levels.len() > 1 {
+        entry.edit_token = if same_display && !previous.edit_token.is_empty() {
+            previous.edit_token.clone()
+        } else {
+            super::token(&Action::Set {
+                change: change.clone(),
+            })
+        };
+    }
     let mut choices = Vec::with_capacity(levels.len());
-    let mut change = Change {
-        kind: cap.kind.clone(),
-        device: Some(cap.device.clone()),
-        value: Value::Null,
-    };
     for level in levels {
         change.value = level.into();
         // A poll must not serialize another hundred identical Set actions.
         let label = format!("{level}%");
         let selected = cap.current == level;
-        let option = if previous.name == cap.kind
-            && previous.detail == cap.device
+        let option = if same_display
             && let Some(mut old) = previous.choices.row_data(choices.len())
             && old.label == label
         {
@@ -162,7 +131,7 @@ fn quick_row(s: &Snapshot, cap: &Capability, previous: Row, can_elevate: bool) -
     let access = channel_access(s, cap, can_elevate);
     entry.status = control_status(cap, access);
     match access {
-        Access::Command => entry.value = "command".into(),
+        Access::Command => entry.value = SharedString::default(),
         Access::Blocked(Reason::Authorize) if cap.current.is_null() => {
             entry.value = "enable_controls".into();
         }
@@ -184,8 +153,7 @@ fn quick_row(s: &Snapshot, cap: &Capability, previous: Row, can_elevate: bool) -
         }
     }
     if matches!(access, Access::Writable | Access::Command) {
-        // Keep only complete Set actions that pass the same capability and
-        // safety checks as the detail pages. The flyout has no custom editor.
+        // Presets and exact input share the detail page's validated levels.
         let mut buttons = if cap.kind == "display_brightness" {
             brightness_slider(s, cap, &previous, &mut entry)
         } else {
@@ -194,22 +162,20 @@ fn quick_row(s: &Snapshot, cap: &Capability, previous: Row, can_elevate: bool) -
         if let Some(notice) = super::panel_notice(s, cap, &mut buttons) {
             entry.notice = notice.into();
         }
+        // Only offer a switch with a known state and a validated opposite action.
+        if access == Access::Writable
+            && cap.current.is_boolean()
+            && let [first, second] = buttons.as_slice()
+            && first.selected != second.selected
+        {
+            let next = if first.selected { second } else { first };
+            entry.toggle_token = next.token.clone();
+        }
         // The compact strip cannot fit arbitrary Windows plan names.
         entry.has_preset = buttons.iter().any(|b| b.selected)
             && !(super::windows_power_plan(cap)
                 && cap.choices.iter().any(|k| k.starts_with("scheme-")));
-        if previous.name == entry.name
-            && previous.detail == entry.detail
-            && previous
-                .choices
-                .iter()
-                .map(|b| b.token)
-                .eq(buttons.iter().map(|b| b.token.clone()))
-        {
-            entry.choices = refresh(previous.choices, buttons);
-        } else {
-            entry.choices = model(buttons);
-        }
+        entry.choices = refresh_choices(previous.choices, buttons);
     }
     entry
 }
@@ -384,12 +350,13 @@ fn battery_summary(packs: &[crate::core::Battery]) -> SharedString {
 
 pub fn render_flyout(ui: &Flyout, s: &Snapshot) {
     let previous = ui.get_data();
+    let picker = ui.get_picker();
     let can_elevate = ui.get_can_elevate_controls();
     let local = s.service == "local";
     let mut layout = layout(
         s,
         &ui.get_home_order(),
-        previous.graphics.choices,
+        previous.graphics.choices.clone(),
         can_elevate,
     );
     let mode = layout
@@ -410,33 +377,43 @@ pub fn render_flyout(ui: &Flyout, s: &Snapshot) {
             )
         })
         .collect();
-    // A held pointer is tied to the original slider position and range.
-    // Invalidate it before a poll recycles a row or removes the display.
+    // Never transfer a live interaction to another device or set of choices
+    // when a poll reuses a row. Ordinary reading updates keep the menu open.
     let draft = ui.get_level_draft();
-    if !draft.kind.is_empty() {
-        let visible = layout.items.iter().take_while(|item| !item.hidden);
-        let stable = visible.cloned().eq(ui.get_home_visible().iter())
-            && rows.iter().enumerate().any(|(i, row)| {
+    if !draft.kind.is_empty() || !picker.is_empty() {
+        let visible = &layout.items[..layout.items.partition_point(|item| !item.hidden)];
+        let stable = visible.iter().cloned().eq(ui.get_home_visible().iter());
+        if !picker.is_empty() {
+            let same_choices = visible
+                .iter()
+                .find(|item| item.key == picker)
+                .is_some_and(|item| {
+                    if item.kind == "gpu_switch" {
+                        return layout.graphics.choices == previous.graphics.choices;
+                    }
+                    let index = item.index as usize;
+                    previous
+                        .shortcuts
+                        .row_data(index)
+                        .zip(rows.get(index))
+                        .is_some_and(|(old, new)| old.choices == new.choices)
+                });
+            if !stable || !same_choices {
+                ui.set_picker(Default::default());
+            }
+        }
+        if !draft.kind.is_empty() {
+            let same_slider = rows.iter().enumerate().any(|(i, row)| {
                 row.name == draft.kind
                     && row.detail == draft.device
                     && previous.shortcuts.row_data(i).as_ref() == Some(row)
             });
-        if !stable {
-            ui.set_level_draft(Default::default());
+            if !stable || !same_slider {
+                ui.set_level_draft(Default::default());
+            }
         }
     }
     let shortcuts = refresh(previous.shortcuts, rows);
-    let metrics = quick_metrics(s, &layout.items);
-    // Discovering only opt-in controls must not replace an existing usage view.
-    let usage = if layout
-        .items
-        .iter()
-        .all(|item| item.hidden && shortcuts::OPTIONAL.contains(&item.kind.as_str()))
-    {
-        usage(s)
-    } else {
-        Vec::new()
-    };
     if let Some(item) = layout.items.iter().find(|item| item.kind == "gpu_switch") {
         layout.graphics.shortcut = item.clone();
     }
@@ -446,12 +423,10 @@ pub fn render_flyout(ui: &Flyout, s: &Snapshot) {
         automation: automation::summary(s),
         battery,
         ac: s.ac_connected == Some(true),
-        metrics: refresh(previous.metrics, metrics),
         mode,
         windows_plan: layout.windows_plan,
         graphics: layout.graphics,
         shortcuts,
-        usage: refresh(previous.usage, usage),
         alerts: i32::try_from(s.alerts.len()).unwrap_or(i32::MAX),
     });
     ui.set_online(true);
@@ -620,7 +595,7 @@ fn tray_summary(
         }
     }
     if summary.is_empty() {
-        let [cpu, gpu, fan] = live_readings(s, &[]);
+        let [cpu, gpu, fan] = live_readings(s);
         for (label, number) in [("CPU", cpu), ("GPU", gpu)] {
             if number.is_some() {
                 summary.push(format!("{label} {}", value(number, "°C")));
@@ -691,6 +666,7 @@ mod tests {
             ("performance_profile/", true),
             ("gpu_switch/", false),
             ("charge/BAT0", true),
+            ("display_refresh_rate/internal", false),
         ];
         let layout = ordered_layout(&s, &order);
         let groups = menu(&s, &layout, false);
@@ -784,6 +760,34 @@ mod tests {
         assert!(summary(&s).contains("quiet") && !summary(&s).contains("<quiet>"));
         s.capabilities.clear();
         assert!(summary(&s).contains("°C"));
+    }
+
+    #[test]
+    fn display_defaults_follow_the_adjustable_panel_and_respect_saved_keys() {
+        let (mut state, mut history) = fixture::sample().unwrap();
+        fixture::quick_panel(&mut state, &mut history, false);
+        let key = "display_refresh_rate/internal";
+        let shows_rate = |state: &Snapshot, order: &[(&str, bool)]| {
+            ordered_layout(state, order)
+                .items
+                .iter()
+                .any(|item| item.key == key && !item.hidden)
+        };
+        assert!(!shows_rate(&state, &[]));
+        assert!(shows_rate(&state, &[(key, false)]));
+        // Session-level refresh can still work while brightness needs the service.
+        state.service = "local".into();
+        state.simulated = false;
+        assert!(shows_rate(&state, &[]));
+        assert!(!shows_rate(&state, &[(key, true)]));
+        state.service = "ready".into();
+        state
+            .capabilities
+            .iter_mut()
+            .find(|c| c.kind == "display_brightness")
+            .unwrap()
+            .device = "other".into();
+        assert!(shows_rate(&state, &[]));
     }
 
     #[test]
@@ -935,20 +939,28 @@ mod tests {
     }
 
     #[test]
-    fn compact_readings_follow_live_sensors_and_visible_fan_controls() {
-        let (mut s, _) = fixture::sample().unwrap();
-        fixture::strix(&mut s);
-        let layout = ordered_layout(&s, &[]);
-        let metrics = quick_metrics(&s, &layout.items);
-        assert!(metrics.iter().map(|m| m.title.as_str()).eq(["CPU", "GPU"]));
-        let hidden = ordered_layout(&s, &[("fan_curve/cpu-fan", true)]);
-        let metrics = quick_metrics(&s, &hidden.items);
-        assert_eq!(metrics.len(), 3);
-        assert_eq!(metrics[2].value, "1250");
-        for sensor in &mut s.sensors {
+    fn tray_summary_uses_only_live_sensors_and_active_adapters() {
+        let (mut board, _) = fixture::sample().unwrap();
+        fixture::strix(&mut board);
+        assert_eq!(live_readings(&board)[2], Some(1250.));
+        for sensor in &mut board.sensors {
             sensor.status = "cached".into();
         }
-        assert!(quick_metrics(&s, &[]).is_empty());
+        assert_eq!(live_readings(&board), [None; 3]);
+
+        let (mut s, mut history) = fixture::sample().unwrap();
+        fixture::quick_panel(&mut s, &mut history, false);
+        assert_eq!(live_readings(&s), [Some(48.), Some(42.), Some(2100.)]);
+        s.cpu.temperature_celsius = None;
+        s.gpu[0].state = "suspended".into();
+        s.sensors.last_mut().unwrap().status = "cached".into();
+        assert_eq!(live_readings(&s), [None; 3]);
+        s.cpu.temperature_celsius = Some(85.);
+        s.gpu[1].temperature_celsius = Some(39.);
+        assert_eq!(live_readings(&s), [Some(85.), Some(39.), None]);
+        s.cpu.temperature_celsius = Some(48.);
+        s.sensors[0].status = "cached".into();
+        assert_eq!(live_readings(&s), [None, Some(39.), None]);
     }
 
     #[test]
@@ -1035,9 +1047,18 @@ mod tests {
             ],
         );
         assert_eq!(ordered.items[0].kind, "rgb_color");
-        let hidden = ordered.items.last().unwrap();
-        assert_eq!(hidden.key, "thermal_profile/system");
-        assert!(hidden.hidden);
+        assert!(
+            ordered
+                .items
+                .iter()
+                .any(|item| item.key == "thermal_profile/system" && item.hidden)
+        );
+        assert!(!menu.iter().any(|group| group.kind.starts_with("rgb_")));
+        assert!(
+            super::menu(&s, &ordered, false)
+                .iter()
+                .any(|group| group.kind == "rgb_color")
+        );
         assert!(
             !super::menu(&s, &ordered, false)
                 .iter()
@@ -1050,6 +1071,34 @@ mod tests {
             assert_eq!(channel_access(&s, cap, false), Access::Command);
             assert!(!controls(&s, cap).is_empty());
         }
+    }
+
+    #[test]
+    fn white_keyboard_has_only_brightness_even_with_saved_rgb_shortcuts() {
+        let (mut state, _) = fixture::sample().unwrap();
+        fixture::add_graphics(&mut state);
+        fixture::rog_backlight(&mut state);
+        let layout = ordered_layout(
+            &state,
+            &[
+                ("rgb_color/keyboard", false),
+                ("rgb_effect/keyboard", false),
+            ],
+        );
+        assert!(
+            layout
+                .items
+                .iter()
+                .all(|item| !item.kind.starts_with("rgb_"))
+        );
+        let groups = menu(&state, &layout, false);
+        assert!(groups.iter().all(|group| !group.title.starts_with("rgb_")));
+        let backlight = groups
+            .iter()
+            .find(|group| group.title == "keyboard_backlight")
+            .unwrap();
+        assert_eq!(backlight.actions.row_count(), 4);
+        assert!(backlight.actions.iter().all(|item| !item.selected));
     }
 
     #[test]

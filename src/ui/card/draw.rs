@@ -3,7 +3,7 @@ use super::{super::fonts::UI_SC, Card};
 use resvg::usvg;
 use std::{
     fmt::Write,
-    sync::{Arc, OnceLock},
+    sync::{Arc, LazyLock},
 };
 use tiny_skia::{Pixmap, Transform};
 
@@ -16,30 +16,25 @@ fn escape(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
-fn fonts() -> Arc<usvg::fontdb::Database> {
-    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-    FONTS
-        .get_or_init(|| {
-            let mut db = usvg::fontdb::Database::new();
-            db.load_system_fonts();
-            // The subset only fills missing glyphs. Latin text still needs a base font.
-            if db.is_empty() {
-                return Arc::new(db);
-            }
-            db.load_font_source(usvg::fontdb::Source::Binary(Arc::new(UI_SC)));
-            for family in ["Segoe UI", "Ubuntu", "Noto Sans", "DejaVu Sans", "Arial"] {
-                if db
-                    .faces()
-                    .any(|f| f.families.iter().any(|(name, _)| name == family))
-                {
-                    db.set_sans_serif_family(family);
-                    break;
-                }
-            }
-            Arc::new(db)
-        })
-        .clone()
-}
+static FONTS: LazyLock<Option<usvg::FontdbResolver>> = LazyLock::new(|| {
+    let mut db = usvg::fontdb::Database::new();
+    db.load_system_fonts();
+    // The subset only fills missing glyphs. Latin text still needs a base font.
+    if db.is_empty() {
+        return None;
+    }
+    db.load_font_source(usvg::fontdb::Source::Binary(Arc::new(UI_SC)));
+    for family in ["Segoe UI", "Ubuntu", "Noto Sans", "DejaVu Sans", "Arial"] {
+        if db
+            .faces()
+            .any(|f| f.families.iter().any(|(name, _)| name == family))
+        {
+            db.set_sans_serif_family(family);
+            break;
+        }
+    }
+    Some(usvg::FontdbResolver::new(move || db))
+});
 
 #[derive(Default)]
 struct Drawing {
@@ -62,13 +57,11 @@ impl Drawing {
     }
 
     fn tree(self, memory_type: &str) -> Result<usvg::Tree, String> {
-        let opts = usvg::Options {
-            fontdb: fonts(),
+        let opts = usvg::Options::default();
+        let resolvers = usvg::Resolvers {
+            font: FONTS.as_ref().ok_or("No system fonts available")?,
             ..Default::default()
         };
-        if opts.fontdb.is_empty() {
-            return Err("No system fonts available".into());
-        }
         let stamp = match memory_type {
             "DDR3" | "DDR4" | "DDR5" => memory_type,
             _ => "RAM",
@@ -76,14 +69,18 @@ impl Drawing {
         let mut svg = TEMPLATE
             .replace("<!--memory-type-->", stamp)
             .replace("<!--card-->", &self.body);
-        let parse = |data: &str| usvg::Tree::from_str(data, &opts).map_err(|e| e.to_string());
+        let parse =
+            |data: &str| usvg::Tree::from_str(data, &opts, &resolvers).map_err(|e| e.to_string());
         let tree = parse(&svg)?;
         let mut changed = false;
         for (i, (limit, value)) in self.fields.iter().enumerate() {
-            let Some(node) = tree.node_by_id(&format!("f{i}")) else {
+            let Some(bounds) = tree
+                .node_by_id(&format!("f{i}"))
+                .and_then(usvg::Node::bounding_box)
+            else {
                 continue;
             };
-            let width = node.bounding_box().width();
+            let width = bounds.width();
             if width <= *limit {
                 continue;
             }

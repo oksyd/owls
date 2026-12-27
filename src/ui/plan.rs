@@ -146,7 +146,9 @@ fn append_notes(row: &Value, label: &impl Fn(&str) -> SharedString, notes: &mut 
     if let Some(limit) = row["thresholds"].as_u64() {
         notes.push(format!("{}    {limit}%", label("battery_charge_limit")));
     }
-    if row["command"] == true {
+    if row["command"] == true
+        && view::capability_page(row["kind"].as_str().unwrap_or_default()) != "light"
+    {
         notes.push(label("command_tip").to_string());
         if row["kind"] == "thermal_profile" {
             notes.push(label("thermal_tip").to_string());

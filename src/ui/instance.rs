@@ -59,8 +59,8 @@ mod bus {
     }
 
     pub(super) async fn connect(tx: mpsc::Sender<Event>) -> Result<zbus::Connection, zbus::Error> {
-        zbus::connection::Builder::session()?
-            .serve_at(PATH, Panel(tx))?
+        zbus::connection::Builder::session()
+            .serve_at(PATH, Panel(tx))
             .build()
             .await
     }
@@ -74,11 +74,11 @@ mod bus {
         // Queue an update child behind its parent. If startup fails, dropping
         // the child leaves the original registration undisturbed.
         let flags = if updates::replacement() {
-            RequestNameFlags::AllowReplacement
+            RequestNameFlags::ALLOW_REPLACEMENT
         } else {
-            RequestNameFlags::DoNotQueue
+            RequestNameFlags::DO_NOT_QUEUE
         };
-        match bus.request_name_with_flags(name, flags.into()).await {
+        match bus.request_name_with_flags(name, flags).await {
             Err(zbus::Error::NameTaken) => {
                 bus.call_method(Some(name), PATH, Some("org.owls.Tray1"), "Activate", &())
                     .await?;

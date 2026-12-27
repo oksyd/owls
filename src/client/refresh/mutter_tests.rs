@@ -10,7 +10,7 @@ use std::{
         atomic::{AtomicBool, AtomicU32, Ordering::SeqCst},
     },
 };
-use zbus::{connection::Builder, zvariant::Str};
+use zbus::{Str, connection::Builder};
 
 fn mode(name: &str, hz: f64, current: bool) -> Mode {
     (
@@ -219,21 +219,13 @@ async fn private_bus_verify_confirm_and_automatic_restoration() {
     assert!(address.starts_with("unix:"));
     let fake = Mutter::default();
     let _server = Builder::address(address.as_str())
-        .unwrap()
         .name(SOURCE)
-        .unwrap()
         .name(SHELL)
-        .unwrap()
         .serve_at(PATH, fake.clone())
-        .unwrap()
         .build()
         .await
         .unwrap();
-    let client = Builder::address(address.as_str())
-        .unwrap()
-        .build()
-        .await
-        .unwrap();
+    let client = Builder::address(address.as_str()).build().await.unwrap();
     let panel = load(&client).await.unwrap();
     assert!(panel.writable);
     let mut request = Request::new(Action::Set {
@@ -244,11 +236,7 @@ async fn private_bus_verify_confirm_and_automatic_restoration() {
         },
     });
     let call = async |request: &Request| {
-        let conn = Builder::address(address.as_str())
-            .unwrap()
-            .build()
-            .await
-            .unwrap();
+        let conn = Builder::address(address.as_str()).build().await.unwrap();
         execute(
             request,
             Snapshot::default(),

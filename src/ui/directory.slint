@@ -3,59 +3,32 @@ import { WindowTool } from "navigation.slint";
 
 export struct Tool { title: string, page: string, kind: string, device: string, terms: string, detail: string, warning: bool, shortcut: HomeItem }
 
-export struct ToolChoice { query: string, page: string, kind: string, device: string, title: string }
+export struct ToolChoice { query: string, page: string, kind: string, device: string }
 
 component ToolGroup inherits Rectangle {
     in property <Section> data;
     in property <string> current-page;
     callback navigate(string);
     callback reveal(length, length);
-    private property <bool> has-monitor: data.rows.length > 0 && data.rows[0][0] == "monitoring";
     private property <bool> wide: self.width >= 400px;
-    private property <length> heading: wide ? 31px : 27px;
-    private property <length> row-height: wide ? 43px : 34px;
-    private property <int> count: data.rows.length - (has-monitor ? 1 : 0);
-    height: heading + count * row-height;
-    HorizontalLayout {
+    private property <length> heading: wide ? 28px : 22px;
+    private property <length> row-height: wide ? 41px : 34px;
+    height: heading + data.rows.length * row-height;
+    Caption {
         x: 6px;
         y: 0px;
-        width: root.width - (root.has-monitor ? 6px : 12px);
         height: root.heading;
-        spacing: 10px;
-        cross-axis-alignment: center;
-        Caption {
-            text: root.data.title == "device" ? @tr("Device controls")
-                : root.data.title == "rules" ? @tr("Profiles and rules") : @tr("System tools");
-            font-weight: 600;
-            font-size: root.wide ? 13px : 12px;
-            width: self.preferred-width;
-        }
-        Rectangle { height: 1px; horizontal-stretch: 1; background: Theme.border; }
-        if root.has-monitor: link := Action {
-            accessible-id: "tool-page-monitoring";
-            selected: root.current-page == "monitoring";
-            changed selected => { if self.selected { root.reveal(0px, root.heading); } }
-            changed focused => { if self.focused { root.reveal(0px, root.heading); } }
-            hint: Words.title("monitoring");
-            width: self.preferred-width;
-            height: root.heading;
-            border-radius: 8px;
-            clicked => { root.navigate("monitoring"); }
-            HorizontalLayout {
-                padding-left: 6px;
-                padding-right: 6px;
-                spacing: 6px;
-                cross-axis-alignment: center;
-                Image { source: Words.icon("monitoring"); width: 16px; height: 16px; colorize: Theme.control; }
-                Label { text: link.hint; color: Theme.text; font-size: root.wide ? 13px : 12px; font-weight: 500; }
-            }
-        }
+        text: root.data.title == "device" ? @tr("Device controls")
+            : root.data.title == "rules" ? @tr("Profiles and rules") : @tr("System tools");
+        font-weight: 600;
+        font-size: root.wide ? 13px : 12px;
     }
-    for i in root.count: row := Rectangle {
+    for pages[i] in root.data.rows: row := Rectangle {
         y: root.heading + i * root.row-height;
         height: root.row-height;
-        for page[column] in root.data.rows[i + (root.has-monitor ? 1 : 0)]: item := Action {
+        for page[column] in pages: item := Action {
             accessible-id: "tool-page-" + page;
+            action-token: page;
             selected: root.current-page == page;
             changed selected => { if self.selected { root.reveal(row.y, row.height); } }
             changed focused => { if self.focused { root.reveal(row.y, row.height); } }
@@ -105,6 +78,13 @@ export component ToolSearch inherits Rectangle {
         input.focus();
         input.select-all();
     }
+    public function begin(text: string) {
+        root.query = text;
+        // Collapse at the end of the first input, including multibyte text.
+        root.select-query();
+        input.clear-selection();
+        input.edited();
+    }
     public function clear() {
         root.query = "";
         root.choice = {};
@@ -112,7 +92,7 @@ export component ToolSearch inherits Rectangle {
         input.focus();
     }
     public function remember(tool: Tool) {
-        root.choice = {query: root.query, page: tool.page, kind: tool.kind, device: tool.device, title: tool.title};
+        root.choice = {query: root.query, page: tool.page, kind: tool.kind, device: tool.device};
     }
     function select-result(index: int) {
         let next = clamp(index, 0, root.results.length - 1);
@@ -145,7 +125,7 @@ export component ToolSearch inherits Rectangle {
             clip: true;
             if root.query == "": Caption {
                 width: parent.width;
-                text: input.has-focus ? @tr("Type to search or use arrow keys") : @tr("Find a control or tool");
+                text: @tr("Find a control or tool");
                 horizontal-alignment: left;
             }
             input := TextInput {
@@ -234,7 +214,7 @@ export component Directory inherits VerticalLayout {
     in property <length> result-height;
     callback navigate(string);
     callback open(Tool);
-    spacing: searching ? 0px : self.width >= 400px ? 10px : 7px;
+    spacing: searching ? 0px : self.width >= 400px ? 8px : 4px;
     for section in root.sections: group := ToolGroup {
         data: section;
         current-page: root.current-page;
@@ -286,6 +266,7 @@ export component Directory inherits VerticalLayout {
         cross-axis-alignment: center;
         hit := Action {
             accessible-id: "tool-result-" + i;
+            action-token: tool.page + "/" + tool.kind + "/" + tool.device;
             hint: tool.title + (tool.kind == "" ? "" : " · " + Words.title(tool.page))
                 + (tool.detail == "" ? "" : " · " + tool.detail);
             selected: root.current == i;

@@ -1,12 +1,12 @@
-import { Theme, Action, Button, Words, Label, Caption, Metric, Row, Choice, GraphicsState } from "components.slint";
+import { Theme, Action, Button, Words, Label, Caption, Row, Choice, GraphicsState } from "components.slint";
 
 import { AutomationSummary } from "automation.slint";
 
 export struct QuickState {
     windows-plan: bool,
     automation: AutomationSummary,
-    device: string, battery: string, ac: bool, metrics: [Metric],
-    mode: Row, graphics: GraphicsState, shortcuts: [Row], alerts: int, usage: [Metric],
+    device: string, battery: string, ac: bool,
+    mode: Row, graphics: GraphicsState, shortcuts: [Row], alerts: int,
 }
 
 export global Quick {
@@ -100,10 +100,9 @@ export component ModeBar inherits Rectangle {
     private property <int> count: channel.choices.length;
     private property <int> focus-target: -1;
     in property <bool> prominent;
-    private property <bool> stacked: prominent && count <= 4;
-    private property <int> lines: stacked ? 1 : max(1, ceil(count / 3));
+    private property <int> lines: count <= 4 ? 1 : ceil(count / 3);
     private property <int> columns: max(1, ceil(count / lines));
-    height: stacked ? 61px : lines == 1 ? 46px : lines * 35px + 6px;
+    height: lines * 36px + 6px;
     border-radius: 12px;
     background: Theme.background;
     for choice[i] in root.channel.choices: option := Action {
@@ -118,9 +117,9 @@ export component ModeBar inherits Rectangle {
         accent: true;
         border-radius: 9px;
         x: 4px + mod(i, root.columns) * self.step;
-        y: root.stacked ? 3px : self.line * 35px + 4px;
+        y: self.line * 36px + 4px;
         width: self.step - 2px;
-        height: root.stacked ? 55px : root.count > 3 ? 33px : 38px;
+        height: 34px;
         accessible-id: "quick-mode-" + choice.label;
         group-index: i;
         group-size: root.count;
@@ -129,31 +128,13 @@ export component ModeBar inherits Rectangle {
         hint: Words.title(choice.label);
         accessible-label: root.title + " · " + option.hint;
         Tooltip { text: @markdown("\{option.hint}"); }
+        action-token: choice.selected ? "" : choice.token;
         enabled: !root.busy && choice.token != "";
         accessible-role: radio-button;
         accessible-checkable: true;
         accessible-checked: choice.selected;
-        clicked => { if !choice.selected { root.submit(choice.token); } }
-        if root.stacked: VerticalLayout {
-            alignment: center;
-            cross-axis-alignment: center;
-            spacing: 2px;
-            Mark {
-                kind: choice.label;
-                width: 22px;
-                height: 22px;
-                ink: option.ink;
-            }
-            Label {
-                text: option.hint;
-                width: option.width;
-                font-size: option.compact ? 11.5px : 13.5px;
-                color: option.ink;
-                horizontal-alignment: center;
-                font-weight: choice.selected ? 700 : 500;
-            }
-        }
-        if !root.stacked: HorizontalLayout {
+        clicked => { if self.action-token != "" { root.submit(self.action-token); } }
+        HorizontalLayout {
             padding-left: option.compact ? 2px : 4px;
             padding-right: option.compact ? 2px : 4px;
             spacing: option.compact ? 3px : 5px;
@@ -283,8 +264,9 @@ export component GraphicsModes inherits VerticalLayout {
         thinkpad: root.data.thinkpad;
         restart: root.data.thinkpad || mode.label == "discrete"
             || (root.data.current == "discrete" && mode.label != "discrete");
+        action-token: mode.selected ? "" : mode.token;
         enabled: !root.busy && mode.token != "";
-        clicked => { if !mode.selected { root.submit(mode.token); } }
+        clicked => { if self.action-token != "" { root.submit(self.action-token); } }
     }
     if root.data.hint != "": Caption {
         text: Words.title(root.data.hint);

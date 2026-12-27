@@ -12,7 +12,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const STALE: &str = "Settings changed after preview. Review the current values.";
 const EXPIRED: &str = "level_preview_expired";
 const PREVIEW_TIMEOUT: Duration = Duration::from_secs(4);
 const UNDO_TIMEOUT: Duration = Duration::from_secs(6);
@@ -241,7 +240,6 @@ pub(super) fn bind(app: &Rc<App>, ui: &Flyout) {
         if !home(&ui) || ui.get_busy() || a.updater.replacing.get() {
             return;
         }
-        a.quick_levels.clear(&ui);
         if let Ok(Action::Set { change }) = serde_json::from_str(&token)
             && let Some(level) = a
                 .snapshot
@@ -249,6 +247,7 @@ pub(super) fn bind(app: &Rc<App>, ui: &Flyout) {
                 .as_ref()
                 .and_then(|s| Level::new(s, change))
         {
+            a.quick_levels.clear(&ui);
             a.preview_level(level);
         } else {
             a.submit(&token);
@@ -270,7 +269,7 @@ pub(super) fn bind(app: &Rc<App>, ui: &Flyout) {
             .as_ref()
             .is_some_and(|s| level.can_undo(s))
         {
-            ui.set_error(STALE.into());
+            ui.set_error(review::STALE.into());
             return;
         }
         level.stage = Stage::UndoPreview;
@@ -374,7 +373,7 @@ impl App {
                 } else if level.expired() {
                     EXPIRED
                 } else {
-                    STALE
+                    review::STALE
                 };
                 ui.set_error(why.into());
             }
@@ -398,7 +397,14 @@ impl App {
         };
         self.quick_levels.timer.stop();
         if !reply.snapshot.as_ref().is_some_and(|s| level.fresh(s)) {
-            ui.set_error(if level.expired() { EXPIRED } else { STALE }.into());
+            ui.set_error(
+                if level.expired() {
+                    EXPIRED
+                } else {
+                    review::STALE
+                }
+                .into(),
+            );
             return true;
         }
         if self.queued.borrow().is_some() {

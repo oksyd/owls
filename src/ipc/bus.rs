@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::HashMap;
-use zbus::{Connection, Proxy, connection::Builder, message::Header, zvariant::Value};
+use zbus::{Connection, Proxy, Variant, connection::Builder, message::Header};
 
 const NAME: &str = "org.owls.Daemon1";
 const PATH: &str = "/org/owls/Daemon1";
@@ -17,7 +17,7 @@ pub(super) async fn exchange(raw: &str, interactive: bool) -> Result<String, Err
         return proxy
             .call_with_flags(
                 "Execute",
-                zbus::proxy::MethodFlags::AllowInteractiveAuth.into(),
+                zbus::proxy::MethodFlags::ALLOW_INTERACTIVE_AUTH,
                 &(raw,),
             )
             .await?
@@ -39,13 +39,13 @@ async fn authorize(
 ) -> Result<bool, Error> {
     let name = header.sender().ok_or("missing sender")?;
     let bus = zbus::fdo::DBusProxy::new(conn).await?;
-    if bus.get_connection_unix_user(name.clone().into()).await? == 0 {
+    if bus.get_connection_unix_user(name.into()).await? == 0 {
         return Ok(true);
     }
     // Bind the subject to an authenticated unique bus name, never a PID from the request.
     let subject = (
         "system-bus-name",
-        HashMap::from([("name", Value::from(name.as_str()))]),
+        HashMap::from([("name", Variant::from(name.as_str()))]),
     );
     let policy = Proxy::new(
         conn,
@@ -75,7 +75,7 @@ async fn authorize(
             }
         };
     // Do not enqueue a delayed operation after the caller closed the dialog or exited.
-    Ok(result.0.0 && bus.name_has_owner(name.clone().into()).await?)
+    Ok(result.0.0 && bus.name_has_owner(name.into()).await?)
 }
 
 #[zbus::interface(name = "org.owls.Control1")]
@@ -93,7 +93,7 @@ impl Endpoint {
         let interactive = header
             .primary()
             .flags()
-            .contains(zbus::message::Flags::AllowInteractiveAuth);
+            .contains(zbus::message::Flags::ALLOW_INTERACTIVE_AUTH);
         let deadline = Duration::from_secs(if interactive { 25 } else { 3 });
         if let Some(action) = access(&request)
             && !self.session
@@ -118,16 +118,16 @@ pub async fn serve(
     ready: oneshot::Sender<()>,
 ) -> Result<(), Error> {
     let builder = if session {
-        Builder::session()?
+        Builder::session()
     } else {
-        Builder::system()?
+        Builder::system()
     };
     // A second instance must fail before its engine can start automation.
     let connection = builder
         .allow_name_replacements(false)
         .replace_existing_names(false)
-        .serve_at(PATH, Endpoint { queue, session })?
-        .name(NAME)?
+        .serve_at(PATH, Endpoint { queue, session })
+        .name(NAME)
         .build()
         .await?;
     let _ = ready.send(());

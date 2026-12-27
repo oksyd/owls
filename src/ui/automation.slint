@@ -84,7 +84,8 @@ export component AutomationBar inherits Rectangle {
             enabled: !root.busy;
             width: resume.preferred-width + 8px;
             hint: Words.title("automation") + " · " + resume.text;
-            clicked => { root.submit(root.data.resume); }
+            action-token: root.data.resume;
+            clicked => { root.submit(self.action-token); }
             resume := Caption {
                 text: @tr("Resume now");
                 font-weight: 600;

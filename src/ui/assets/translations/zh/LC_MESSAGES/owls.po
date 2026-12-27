@@ -448,7 +448,7 @@ msgstr "常亮"
 msgid "Breathing"
 msgstr "呼吸"
 
-msgid "White breathing"
+msgid "White pulse"
 msgstr "白色呼吸"
 
 msgid "Wave"
@@ -1018,7 +1018,7 @@ msgstr "直控"
 msgid "Flashing"
 msgstr "闪烁"
 
-msgid "Spectrum cycle"
+msgid "Color cycle"
 msgstr "光谱循环"
 
 msgid "Chase"
@@ -1372,14 +1372,8 @@ msgstr "未检测到 ROG 性能接口。请关闭其他调节工具后重新检�
 msgid "Cannot identify a single keyboard brightness interface. Check HID devices and rescan."
 msgstr "无法确定唯一的键盘背光接口。请检查 HID 设备后重新检测。"
 
-msgid "Cannot identify a single keyboard lighting interface. Check HID devices and rescan."
-msgstr "无法确定唯一的键盘灯光接口。请检查 HID 设备后重新检测。"
-
 msgid "No readback"
 msgstr "无法回读"
-
-msgid "The device cannot report the result. Check the hardware after applying."
-msgstr "设备无法回读结果，应用后请检查硬件。"
 
 msgid "Changing this preset may replace custom fan curves."
 msgstr "切换散热模式可能会覆盖自定义风扇曲线。"
@@ -1789,8 +1783,8 @@ msgstr "请选择可用的方案，或停用此规则。"
 msgid "OpenRGB readback"
 msgstr "OpenRGB 回读"
 
-msgid "Sent without readback"
-msgstr "已发送，无法回读"
+msgid "Sent"
+msgstr "已发送"
 
 msgid "Check results"
 msgstr "请核对结果"
@@ -1840,9 +1834,6 @@ msgstr "撤销亮度调节"
 msgid "Undo backlight"
 msgstr "撤销背光调节"
 
-msgid "Share"
-msgstr "分享"
-
 msgid "Profiles and rules"
 msgstr "方案与规则"
 
@@ -1882,10 +1873,6 @@ msgstr "确认切换"
 
 msgid "Keep AC power connected and restart manually after confirming."
 msgstr "请保持电源连接，确认后请自行重启电脑。"
-
-msgctxt "Tray footer"
-msgid "Profiles"
-msgstr "方案"
 
 msgid "Search result"
 msgstr "搜索结果"
@@ -2146,9 +2133,6 @@ msgstr "打开调节项"
 msgid "Turbo requires AC power"
 msgstr "接通电源后可使用增强模式"
 
-msgid "Choosing a color switches the keyboard to the Static effect."
-msgstr "选择颜色会将键盘灯效切换为常亮。"
-
 msgid "Use − or + to choose a supported percentage."
 msgstr "请用 − 或 + 调到支持的百分比。"
 
@@ -2181,9 +2165,6 @@ msgstr "重做"
 
 msgid "Only integrated GPU processes were reported."
 msgstr "仅检测到使用集显的进程。"
-
-msgid "Type to search or use arrow keys"
-msgstr "输入关键词搜索，或按方向键浏览"
 
 msgid "Selection unavailable. Choose another result."
 msgstr "所选项已不可用，请重新选择。"

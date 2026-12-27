@@ -58,26 +58,24 @@ pub(super) fn recent_changes(runtime: &SnapshotRuntime) -> TestResult {
     runtime.render(window)?;
     assert!(ui.get_showing_result() && !find("result-newer")?.is_enabled());
     runtime.click(&find("result-close")?)?;
+    let manual_switch = |status: &str, requested: &str| ChangeReport {
+        status: status.into(),
+        entries: model([ChangeLine {
+            kind: "gpu_switch".into(),
+            graphics: true,
+            status: status.into(),
+            previous_policy: "auto".into(),
+            policy: "manual".into(),
+            previous: "hybrid".into(),
+            requested: requested.into(),
+            reported: "hybrid".into(),
+            ..Default::default()
+        }]),
+        ..Default::default()
+    };
     // Selecting Standard while Optimized already uses the hybrid route
     // changes the policy only. Show the unchanged route exactly once.
-    receipt::record(
-        &ui,
-        ChangeReport {
-            status: "verified".into(),
-            entries: model([ChangeLine {
-                kind: "gpu_switch".into(),
-                graphics: true,
-                status: "verified".into(),
-                previous_policy: "auto".into(),
-                policy: "manual".into(),
-                previous: "hybrid".into(),
-                requested: "hybrid".into(),
-                reported: "hybrid".into(),
-                ..Default::default()
-            }]),
-            ..Default::default()
-        },
-    );
+    receipt::record(&ui, manual_switch("verified", "hybrid"));
     ui.set_result_view(ResultView::History);
     runtime.render(window)?;
     assert!(find("result-policy-0").is_ok() && find("result-reported-0").is_ok());
@@ -85,6 +83,14 @@ pub(super) fn recent_changes(runtime: &SnapshotRuntime) -> TestResult {
     runtime.press_key(window, Key::LeftArrow)?;
     runtime.render(window)?;
     assert!(find("result-policy-0").is_err() && find("result-requested-0").is_ok());
+    runtime.click(&find("result-close")?)?;
+    // Optimized stopped but Eco did not take effect. Keep the requested
+    // mode next to the reported route, even if that route didn't change.
+    receipt::record(&ui, manual_switch("unverified", "eco"));
+    ui.set_result_view(ResultView::Attention);
+    runtime.render(window)?;
+    assert!(find("result-policy-0").is_ok() && find("result-before-0").is_ok());
+    assert!(find("result-requested-0").is_ok() && find("result-reported-0").is_ok());
     runtime.click(&find("result-close")?)?;
     for i in 0..12 {
         let mut report = brightness_report();
@@ -194,11 +200,15 @@ fn replaced_review_requires_new_focus(runtime: &SnapshotRuntime) -> TestResult {
     assert_eq!(answered.take(), Some(true));
 
     // Retry can reveal a different exit decision in the same sheet.
+    let confirm = || runtime.find_by_id(window, "review-confirm");
+    runtime.press(&confirm()?)?;
     ui.set_exit_warning(ExitWarning {
         gpu: true,
         ..Default::default()
     });
     runtime.render(window)?;
+    runtime.release(&confirm()?)?;
+    assert_eq!(answered.take(), None);
     runtime.press_key(window, Key::Return)?;
     assert_eq!(answered.take(), None);
     runtime.press_key(window, Key::Tab)?;
@@ -228,8 +238,12 @@ fn replaced_review_requires_new_focus(runtime: &SnapshotRuntime) -> TestResult {
                 .contains(words.invoke_graphics("auto".into()).as_str())
         );
         assert!(!entry.unchanged);
+        // The same button label can refer to a newly calculated route.
+        runtime.press(&confirm()?)?;
         ui.set_plan(plan);
         runtime.render(window)?;
+        runtime.release(&confirm()?)?;
+        assert_eq!(answered.take(), None);
         let find = |id| runtime.find_by_id(window, id);
         assert_eq!(find("plan-current-0").is_ok(), target != "hybrid");
         assert!(find("plan-value-0")?.is_visible());
@@ -256,7 +270,7 @@ pub(super) fn review_and_diagnostics(runtime: &SnapshotRuntime) -> TestResult {
         let ui = weak.unwrap();
         let mut levels = ui.get_levels();
         levels.selection = index;
-        ui.set_confirmable(levels.checked == index);
+        ui.set_confirmable(levels.checked == index && levels.current != index);
         ui.set_levels(levels);
     });
     ui.on_answer(|_| panic!("A slider must never confirm or dismiss a setting"));
@@ -272,6 +286,16 @@ pub(super) fn review_and_diagnostics(runtime: &SnapshotRuntime) -> TestResult {
     runtime.press_key(window, Key::PageUp)?;
     assert_eq!(ui.get_levels().selection, 40);
     runtime.render(window)?;
+    assert!(!find("review-confirm")?.is_enabled());
+    // Cancelling a drag restores the pending choice, not the checked value.
+    ui.on_back(|| panic!("Cancelling a drag must keep the review open"));
+    let rail = find("review-level-picker")?;
+    runtime.press(&rail)?;
+    assert_ne!(ui.get_levels().selection, 40);
+    runtime.press_key(window, Key::Escape)?;
+    runtime.release(&rail)?;
+    runtime.render(window)?;
+    assert_eq!(ui.get_levels().selection, 40);
     assert!(!find("review-confirm")?.is_enabled());
     runtime.click(&find("review-level-down")?)?;
     assert_eq!(ui.get_levels().selection, 39);

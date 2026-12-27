@@ -20,14 +20,26 @@ impl Platform for Headless {
 
 fn draw_panel(ui: &Flyout, window: &MinimalSoftwareWindow) -> Vec<Rgb8Pixel> {
     let width = ui.get_panel_width().round() as u32;
-    let height = ui.get_panel_height().round() as u32;
     assert_eq!(width, if ui.get_expanded() { 520 } else { 360 });
-    assert!(height > 0);
-    window.set_size(slint::PhysicalSize::new(width, height));
-    let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
-    assert!(window.draw_if_needed(|renderer| {
-        renderer.render(&mut pixels, width as usize);
-    }));
+    let draw = |height: u32| {
+        assert!(height > 0);
+        window.set_size(slint::PhysicalSize::new(width, height));
+        ui.window().request_redraw();
+        let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
+        assert!(window.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, width as usize);
+        }));
+        pixels
+    };
+    // Conditional rows commit their height during layout. Resize the test
+    // surface just as the native window does before sampling its bottom edge.
+    let height = ui.get_panel_height().round() as u32;
+    let mut pixels = draw(height);
+    let measured = ui.get_panel_height().round() as u32;
+    if measured != height {
+        pixels = draw(measured);
+        assert_eq!(ui.get_panel_height().round() as u32, measured);
+    }
     assert!(pixels.iter().any(|p| *p != pixels[0]));
     pixels
 }
@@ -318,6 +330,7 @@ fn check_rog_tray(ui: &Flyout, app: &App, mut state: Snapshot, history: &History
             .find(|r| r.name == kind)
             .unwrap();
         assert_eq!(row.choices.row_count(), count);
+        assert!(row.value.is_empty());
         if kind == "thermal_profile" {
             assert_eq!(row.status, "compatibility");
         }
@@ -360,6 +373,10 @@ fn check_rog_tray(ui: &Flyout, app: &App, mut state: Snapshot, history: &History
                     .note
                     .contains(notice.as_str())
             );
+        } else {
+            let line = ui.get_plan().entries.row_data(0).unwrap();
+            assert!(line.previous.is_empty() && line.note.is_empty());
+            assert!(!line.requested.is_empty());
         }
         ui.invoke_answer(true);
         let sent = app.queued.take().unwrap();
@@ -377,6 +394,21 @@ fn check_rog_tray(ui: &Flyout, app: &App, mut state: Snapshot, history: &History
                 .condition
                 .clear();
             assert!(state::stale(&sent, &state, &updated));
+        } else {
+            let mut accepted =
+                Response::new(12, "Request accepted. Hardware readback unavailable.");
+            accepted.snapshot = Some(state.clone());
+            accepted.outcome = Some(crate::core::Outcome::AcceptedWithoutReadback);
+            accepted.data = json!([{
+                "kind":kind, "device":"keyboard", "desired":expected,
+                "command":true, "status":"unverified"
+            }]);
+            app.receive(sent, accepted);
+            assert!(!ui.get_showing_result() && !ui.get_has_preview());
+            assert_eq!(ui.get_message(), "command_sent");
+            assert_eq!(ui.get_last_change().status, "command_sent");
+            app.feedback.stop();
+            ui.set_message("".into());
         }
         app.flight.set(Flight::Idle);
         ui.set_activity(Activity::Idle);
@@ -496,6 +528,7 @@ fn renders_and_navigates_one_localized_tray_panel() {
     ui.show().unwrap();
     super::share::check_export_state(&ui);
     let (mut snap, history) = fixture::sample().unwrap();
+    ui.set_tray(true);
     let localized = fixture::PREVIEWS.map(|(name, theme)| (name, "zh", theme));
     for (name, language, theme) in std::iter::once(("overview", "en", "dark")).chain(localized) {
         slint::select_bundled_translation(language).unwrap();
@@ -506,6 +539,7 @@ fn renders_and_navigates_one_localized_tray_panel() {
         let pixels = draw_panel(&ui, &window);
         assert_eq!(ui.get_page(), name);
         if name == "overview" {
+            assert_eq!(ui.get_instruments().row_count(), 0);
             let mode = ui.get_data().mode;
             assert!(mode.has_preset);
             assert_eq!(mode.value, "balanced");
@@ -514,9 +548,19 @@ fn renders_and_navigates_one_localized_tray_panel() {
             } else {
                 Rgb8Pixel::new(0x80, 0x5B, 0x22)
             };
-            assert!(pixels.contains(&brand));
+            let (rows, _) = pixels.as_chunks::<360>();
+            let mut footer = rows.iter().rev().take(54);
+            assert!(
+                footer.any(|row| row[..48].contains(&brand)),
+                "{theme} tray icon"
+            );
         }
         if name == "monitoring" {
+            let usage = ui.get_instruments();
+            assert_eq!(usage.row_count(), 3);
+            assert_eq!(usage.row_data(0).unwrap().value, "12.5%");
+            assert_eq!(usage.row_data(1).unwrap().value, "8%");
+            assert_eq!(usage.row_data(2).unwrap().value, "37.5%");
             let graph = ui.get_graph();
             assert_eq!(graph.primary_value, "46.5°C");
             assert_eq!(graph.secondary_value, "42°C");
@@ -528,6 +572,7 @@ fn renders_and_navigates_one_localized_tray_panel() {
             ui.set_expanded(false);
         }
     }
+    ui.set_tray(false);
     slint::select_bundled_translation("zh").unwrap();
     let runtime = Builder::new_current_thread().build().unwrap();
     let app = App::new(&ui, runtime.handle().clone(), Settings::default());
@@ -798,6 +843,6 @@ fn renders_and_navigates_one_localized_tray_panel() {
     assert!(app.queued.borrow().is_none());
     assert!(!ui.get_online());
     assert_eq!(ui.get_rows().row_count(), 0);
-    assert_eq!(ui.get_data().metrics.row_count(), 0);
+    assert_eq!(ui.get_instruments().row_count(), 0);
     quick_tests::check(&ui, &app);
 }

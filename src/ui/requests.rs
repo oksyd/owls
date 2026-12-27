@@ -178,7 +178,6 @@ impl App {
         // A hidden panel no longer has a reviewer for an incoming preview.
         // Already confirmed writes still need their final readback.
         if self.panel_epoch.get() == epoch || !flyout::cancel_on_hide(&request) {
-            self.record_outcome(&request, &response);
             self.receive(request, response);
         } else if let Some(ui) = self.ui.upgrade()
             && ui.get_activity() == Activity::Authorize

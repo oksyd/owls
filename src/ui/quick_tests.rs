@@ -29,25 +29,10 @@ pub(super) fn check(ui: &Flyout, app: &Rc<App>) {
     assert!(ui.get_simulated() && ui.get_can_inspect() && ui.get_online());
     assert!(original.ac && original.battery == "72%");
     assert_eq!(original.device, "Zephyrus M16");
-    for (index, (title, value, unit)) in [
-        ("CPU", "48", "°C"),
-        ("GPU", "42", "°C"),
-        ("fan", "2100", "RPM"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let metric = original.metrics.row_data(index).unwrap();
-        assert_eq!(metric.title, title);
-        assert_eq!(metric.value, value);
-        assert_eq!(metric.unit, unit);
-        assert_eq!(metric.warmth, 0.);
-    }
     assert_eq!(original.mode.choices.row_count(), 3);
     assert!(original.mode.choices.row_data(1).unwrap().selected);
     assert_eq!(original.graphics.current, "hybrid");
     assert_eq!(original.graphics.choices.row_count(), 4);
-    assert_eq!(original.usage.row_count(), 0);
     assert_eq!(original.shortcuts.row_count(), 5);
     let brightness = original.shortcuts.row_data(1).unwrap();
     assert_eq!(brightness.level, 75.);
@@ -71,13 +56,12 @@ pub(super) fn check(ui: &Flyout, app: &Rc<App>) {
     }
     check_targets(ui, &laptop);
 
-    // Telemetry updates must not recreate button repeaters or show stale data.
+    // Telemetry updates must not recreate button repeaters.
     laptop.cpu.temperature_celsius = None;
     laptop.gpu[0].state = "suspended".into();
     laptop.sensors.last_mut().unwrap().status = "cached".into();
     view::render_flyout(ui, &laptop);
     let next = ui.get_data();
-    assert_eq!(next.metrics.row_count(), 0);
     assert!(original.mode.choices == next.mode.choices);
     assert!(original.graphics.choices == next.graphics.choices);
     assert!(original.shortcuts == next.shortcuts);
@@ -89,22 +73,6 @@ pub(super) fn check(ui: &Flyout, app: &Rc<App>) {
         .retain(|c| c.kind == "display_panel_overdrive");
     view::render_flyout(ui, &optional_only);
     assert_eq!(ui.get_home_visible().row_count(), 0);
-    assert!(ui.get_data().usage.row_count() > 0);
-
-    // Only the active GPU supplies the compact status line.
-    laptop.cpu.temperature_celsius = Some(85.);
-    laptop.gpu[1].temperature_celsius = Some(42.);
-    view::render_flyout(ui, &laptop);
-    let hot = ui.get_data().metrics;
-    assert_eq!(hot.row_count(), 2);
-    assert_eq!(hot.row_data(0).unwrap().warmth, 0.5);
-    assert_eq!(hot.row_data(1).unwrap().value, "42");
-    laptop.cpu.temperature_celsius = Some(48.);
-    laptop.sensors[0].status = "cached".into();
-    view::render_flyout(ui, &laptop);
-    let remaining = ui.get_data().metrics;
-    assert_eq!(remaining.row_count(), 1);
-    assert_eq!(remaining.row_data(0).unwrap().title, "GPU");
     brightness_levels(ui, &laptop);
     let mut lights = laptop.clone();
     lights
@@ -296,8 +264,7 @@ fn navigation(panel: &Flyout, app: &Rc<App>, ready: &Response) {
     assert!(panel.window().is_visible() && panel.get_online());
     panel.invoke_navigate("overview".into());
     assert_eq!(panel.get_page(), "overview");
-    let height = panel.get_panel_height();
-    assert_eq!(height, 498.);
+    assert_eq!(panel.get_panel_height(), 296.);
     assert!(!panel.get_pinned() && !panel.get_expanded());
 
     // Explicitly revealing quick controls returns a pinned panel to its root.
@@ -313,7 +280,7 @@ fn navigation(panel: &Flyout, app: &Rc<App>, ready: &Response) {
     // Navigating in the directory preserves the return path across polls.
     panel.invoke_navigate("all".into());
     assert_eq!(panel.get_page(), "all");
-    assert_eq!(panel.get_panel_height(), height);
+    assert_eq!(panel.get_panel_height(), 498.);
     panel.set_tool_query("brightness".into());
     let selected = panel
         .get_results()
@@ -325,7 +292,6 @@ fn navigation(panel: &Flyout, app: &Rc<App>, ready: &Response) {
         page: selected.page,
         kind: selected.kind,
         device: selected.device,
-        title: selected.title,
     };
     panel.set_tool_choice(choice.clone());
     app.receive(Request::new(Action::Status), Response::new(5, "Offline"));
@@ -395,7 +361,7 @@ fn navigation(panel: &Flyout, app: &Rc<App>, ready: &Response) {
     let import = panel.get_profile_page().import_token;
     panel.invoke_submit(import.clone());
     assert_eq!(panel.get_editor(), "import");
-    assert_eq!(panel.get_panel_height(), height);
+    assert_eq!(panel.get_panel_height(), 498.);
     let untouched = panel.get_edit_fields();
     assert!(!app.unsaved(panel));
     panel.set_edit_fields(EditFields {
@@ -499,8 +465,11 @@ fn navigation(panel: &Flyout, app: &Rc<App>, ready: &Response) {
     panel.invoke_back();
     assert_eq!(panel.get_page(), "share");
     assert!(!panel.get_share_editing());
+    app.receive(Request::new(Action::Probe), ready.clone());
     assert_eq!(panel.get_share_options().die, "A");
-    panel.invoke_back();
+    assert!(panel.get_share_options().hide_bios);
+    app.quick_controls();
+    assert_eq!(panel.get_page(), "overview");
     assert!(app.unsaved(panel));
     app.hide_panel();
     app.show_panel(false).unwrap();
@@ -605,12 +574,13 @@ fn results(panel: &Flyout, app: &Rc<App>, ready: &Response) {
 }
 
 fn quick_level_guards(panel: &Flyout, app: &Rc<App>, ready: &Response) {
-    let token = panel
+    let brightness = panel
         .get_data()
         .shortcuts
         .iter()
         .find(|row| row.name == "display_brightness")
-        .unwrap()
+        .unwrap();
+    let token = brightness
         .choices
         .iter()
         .find(|c| c.label == "40%")
@@ -773,6 +743,13 @@ fn quick_level_guards(panel: &Flyout, app: &Rc<App>, ready: &Response) {
         assert!(app.queued.borrow().is_none());
         assert_eq!(panel.get_undo_change(), receipt);
 
+        panel.invoke_adjust(brightness.edit_token.clone());
+        assert_eq!(panel.get_editor(), "display_brightness");
+        assert!(app.queued.borrow().is_none());
+        panel.invoke_answer(false);
+        assert!(panel.get_editor().is_empty());
+        assert_eq!(panel.get_undo_change(), receipt);
+
         panel.invoke_rescan();
         let probe = app.queued.take().unwrap();
         assert_eq!(probe, Request::new(Action::Probe));
@@ -846,6 +823,24 @@ fn tuning(panel: &Flyout, app: &Rc<App>, ready: &Response) {
     reply.data = json!([{
         "kind":"display_brightness","device":"internal","previous":75,"desired":40,"status":"preview"
     }]);
+    // The display can reach the requested brightness while the preview
+    // is in flight. Keep the picker usable without offering a no-op write.
+    let mut same = request.clone();
+    let Action::Set { change } = &mut same.action else {
+        unreachable!()
+    };
+    change.value = json!(75);
+    let mut updated = reply.clone();
+    updated.data[0]["desired"] = json!(75);
+    app.receive(same, updated);
+    assert_eq!(panel.get_levels().current, 74);
+    assert!(!panel.get_confirmable());
+    panel.invoke_answer(true);
+    assert!(app.queued.borrow().is_none());
+    panel.invoke_tune(39, true);
+    assert!(app.recheck.running());
+    panel.invoke_answer(false);
+
     app.receive(request.clone(), reply.clone());
     assert!(panel.get_confirmable());
     assert_eq!(panel.get_levels().previous, "75%");
@@ -989,7 +984,6 @@ fn battery_navigation(panel: &Flyout, app: &Rc<App>, mut reply: Response) {
         page: chosen.page,
         kind: chosen.kind.clone(),
         device: chosen.device.clone(),
-        title: chosen.title,
     });
     panel.invoke_locate(chosen.kind, chosen.device);
     assert_eq!(panel.get_target().device, "BAT0");
@@ -1107,6 +1101,21 @@ fn thresholds(panel: &Flyout, app: &Rc<App>, mut ready: Response) {
     let request = app.queued.take().unwrap();
     assert!(request.dry_run);
     assert!(matches!(&request.action, Action::Set { change } if change.value == json!([85,90])));
+    // A failed preview blocks the draft only for the duration of the outage.
+    app.receive_for_epoch(
+        app.panel_epoch.get(),
+        request.clone(),
+        Response::new(5, "Offline"),
+    );
+    assert!(panel.get_draft_blocked());
+    assert_eq!(panel.get_connection_error(), "Offline");
+    assert!(panel.get_validation_error().is_empty() && panel.get_error().is_empty());
+    app.receive(Request::new(Action::Status), ready.clone());
+    assert!(!panel.get_draft_blocked() && panel.get_connection_error().is_empty());
+    assert_eq!(panel.get_edit_fields(), fields);
+    assert!(app.queued.borrow().is_none() && app.pending.borrow().is_none());
+    panel.invoke_finish_edit();
+    assert_eq!(app.queued.take(), Some(request.clone()));
     ready.data = json!([{
         "kind":"battery_charge_threshold", "device":"BAT0",
         "previous":[40,80],"desired":[85,90],"status":"preview","override_minutes":15
@@ -1128,6 +1137,23 @@ fn thresholds(panel: &Flyout, app: &Rc<App>, mut ready: Response) {
     let entry = panel.get_plan().entries.row_data(0).unwrap();
     assert_eq!(entry.previous, "40 – 80%");
     assert_eq!(entry.requested, "85 – 90%");
+    // A write timeout still needs a receipt if the panel was hidden and
+    // the connection recovered before the user reopened it.
+    panel.invoke_answer(true);
+    let write = app.queued.take().unwrap();
+    let epoch = app.panel_epoch.get();
+    app.hide_panel();
+    app.receive_for_epoch(epoch, write, Response::new(9, "Request timed out"));
+    app.receive(Request::new(Action::Status), ready.clone());
+    app.show_panel(false).unwrap();
+    assert!(panel.get_showing_result());
+    assert_eq!(panel.get_last_change().message, "Request timed out");
+    panel.invoke_back();
+    assert_eq!(panel.get_edit_fields(), fields);
+    assert!(panel.get_validation_error().is_empty() && panel.get_error().is_empty());
+    panel.invoke_finish_edit();
+    assert_eq!(app.queued.take(), Some(request.clone()));
+    app.receive(request.clone(), ready.clone());
     let mut local = ready.clone();
     local.snapshot.as_mut().unwrap().service = "local".into();
     app.receive(Request::new(Action::Status), local);
@@ -1293,18 +1319,21 @@ fn automation(panel: &Flyout, app: &Rc<App>, mut ready: Response) {
         Response::new(4, "Authorization required"),
     );
     assert_eq!(panel.get_validation_error(), "Authorization required");
+    assert!(panel.get_error().is_empty());
     assert_eq!(panel.get_edit_fields(), changed);
     let status = &mut ready.snapshot.as_mut().unwrap().automation;
     status.config_revision += 1;
     status.enabled = true;
     status.paused = true;
     app.receive(Request::new(Action::Status), ready.clone());
+    assert_eq!(panel.get_validation_error(), "Authorization required");
     panel.invoke_finish_edit();
     assert!(!panel.get_validation_error().is_empty() && app.queued.borrow().is_none());
     panel.invoke_back();
     assert_eq!(panel.get_decision(), super::Decision::Discard);
     panel.invoke_answer(true);
     assert!(button("disable").is_some() && button("resume").is_some());
+    assert!(panel.get_validation_error().is_empty() && panel.get_error().is_empty());
     panel.invoke_submit(button("delete").unwrap().token);
     let delete = app.queued.take().unwrap();
     assert!(matches!(
@@ -1929,13 +1958,10 @@ fn alternatives(ui: &Flyout) {
     });
     view::render_flyout(ui, &state);
     assert!(ui.get_data().graphics.status.is_empty());
-    let usage = ui.get_data().usage;
-    assert_eq!(usage.row_count(), 3);
-    assert_eq!(usage.row_data(2).unwrap().percent, 37.5);
+    assert_eq!(ui.get_home_visible().row_count(), 0);
     fixture::thinkpad(&mut state);
     view::render_flyout(ui, &state);
     let data = ui.get_data();
-    assert_eq!(data.usage.row_count(), 0);
     assert_eq!(data.shortcuts.row_count(), 2);
     let privacy = data.shortcuts.row_data(1).unwrap();
     assert_eq!(privacy.name, "display_privacy_guard");

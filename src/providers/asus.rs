@@ -478,7 +478,12 @@ pub(crate) fn probe(kernel: &Linux, state: &mut Snapshot, enabled: bool) -> Vec<
             },
         );
     }
-    if let Some(keyboard) = Keyboard::probe(&interfaces) {
+    // A write-only WMI mode file can exist with a white keyboard. Only
+    // explicit multicolor LED channels override the board restriction.
+    let brightness_only = crate::hal::m16_keyboard_rgb(&state.motherboard.model) == Some(false);
+    if let Some(keyboard) = Keyboard::probe(&interfaces)
+        && (!brightness_only || keyboard.color().is_some())
+    {
         let color = keyboard.color();
         let readable = color.is_some();
         let verified = keyboard.idle && rog_notebook(state);
@@ -526,7 +531,7 @@ pub(crate) fn probe(kernel: &Linux, state: &mut Snapshot, enabled: bool) -> Vec<
             });
         }
         register(state, cap);
-    } else if interfaces.keyboard_rgb() {
+    } else if !brightness_only && interfaces.keyboard_rgb() {
         // kbd_rgb_mode/state are write-only, with no way to restore their values.
         register(
             state,

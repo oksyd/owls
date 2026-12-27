@@ -1,7 +1,6 @@
 //! Closing the popup invalidates its preview, including replies still in flight.
 use super::{
-    Action, Activity, App, Decision, Flight, Flyout, Request, Response, ResultView, Snapshot, Tray,
-    Words,
+    Action, Activity, App, Decision, Flight, Flyout, Request, ResultView, Snapshot, Tray, Words,
     editor::{Draft, Editing},
     session_change, view,
 };
@@ -395,21 +394,6 @@ impl App {
             ui.set_profile_fields(Default::default());
             ui.set_editor_prompt("".into());
             ui.set_validation_error("".into());
-        }
-    }
-
-    pub(super) fn record_outcome(&self, request: &Request, response: &Response) {
-        if self.editing.borrow().is_none()
-            || matches!(request.action, Action::Status | Action::Probe)
-        {
-            return;
-        }
-        if request.confirmed && (response.success || response.outcome().is_pending()) {
-            self.dismiss();
-        } else if !response.success
-            && let Some(ui) = self.ui.upgrade()
-        {
-            ui.set_validation_error(response.message.as_str().into());
         }
     }
 }

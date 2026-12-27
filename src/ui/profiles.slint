@@ -42,7 +42,8 @@ export component ProfileList inherits VerticalLayout {
                 enabled: !root.busy;
                 horizontal-stretch: 1;
                 height: max(48px, info.preferred-height + 8px);
-                clicked => { root.submit(item.open.token); }
+                action-token: item.open.token;
+                clicked => { root.submit(self.action-token); }
                 info := VerticalLayout {
                     padding-left: 6px;
                     padding-right: 4px;
@@ -85,7 +86,8 @@ export component ProfileList inherits VerticalLayout {
                 width: 32px;
                 height: 34px;
                 enabled: !root.busy;
-                clicked => { root.submit(item.remove); }
+                action-token: item.remove;
+                clicked => { root.submit(self.action-token); }
                 Tooltip { text: @markdown("\{parent.hint}"); }
                 Path {
                     width: 17px;
@@ -115,7 +117,8 @@ export component ProfileList inherits VerticalLayout {
                 width: 83px;
                 height: 32px;
                 enabled: !root.busy;
-                clicked => { root.submit(item.apply); }
+                action-token: item.apply;
+                clicked => { root.submit(self.action-token); }
             }
         }
         if item.rules.length > 0 && root.expanded == item.key: VerticalLayout {

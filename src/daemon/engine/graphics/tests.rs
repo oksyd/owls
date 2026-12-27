@@ -319,6 +319,24 @@ fn optimized_never_retries_a_failed_write_or_overrides_an_external_change() {
 }
 
 #[test]
+fn failed_manual_switch_reports_that_optimized_stopped() {
+    let device = Fixture::new();
+    let mut engine = device.engine(None);
+    assert_eq!(change(&mut engine, "auto").code, 0);
+    device.0.lock().unwrap().ignore_write = true;
+    let reply = change(&mut engine, "eco");
+    assert_eq!(reply.code, 12);
+    assert_eq!(reply.data[0]["status"], "unverified");
+    assert_eq!(reply.data[0]["policy"], "auto");
+    assert_eq!(reply.data[0]["target"], "eco");
+    assert_eq!(reply.data[0]["actual"], "hybrid");
+    let snapshot = reply.snapshot.unwrap();
+    assert!(snapshot.capabilities.iter().any(|cap| {
+        cap.kind == "gpu_policy" && cap.readable && cap.verified && cap.current == "manual"
+    }));
+}
+
+#[test]
 fn mux_survives_service_restart_until_boot_change_and_readback() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");

@@ -78,8 +78,8 @@ pub(super) fn shortcut_focus_follows_the_control(runtime: &SnapshotRuntime) -> T
     };
     let last = ui.get_home_visible().row_count() - 1;
     runtime.click(&find("shortcut-down-gpu_switch/")?)?;
-    check_row(2)?;
-    for index in 3..=last {
+    check_row(3)?;
+    for index in 4..=last {
         runtime.press_key(window, Key::Space)?;
         check_row(index)?;
     }
@@ -178,6 +178,23 @@ pub(super) fn customize_the_tray_without_touching_hardware(
         runtime.render(window).map(|_| ())
     };
     let click = |id: &str| runtime.click(&runtime.find_by_id(window, id)?);
+    // A poll can reuse the same editor row for a different fan header.
+    let mut board = snapshot.clone();
+    fixture::strix(&mut board);
+    for action in ["toggle", "down"] {
+        view::render(&ui, &board, "shortcuts", &history, 1);
+        runtime.render(window)?;
+        let control =
+            |fan: &str| runtime.find_by_id(window, &format!("shortcut-{action}-fan_curve/{fan}"));
+        runtime.press(&control("cpu-fan")?)?;
+        board.capabilities.reverse();
+        view::render(&ui, &board, "shortcuts", &history, 1);
+        runtime.render(window)?;
+        runtime.release(&control("chassis-fan-1")?)?;
+        assert_eq!(ui.get_home_order().row_count(), 0);
+        assert_eq!(ui.get_home_undo().row_count(), 0);
+        board.capabilities.reverse();
+    }
     ui.set_available_height(266.);
     runtime.set_size(window, (360, 266), 1.)?;
     render("shortcuts")?;
@@ -219,10 +236,10 @@ pub(super) fn customize_the_tray_without_touching_hardware(
     ui.set_available_height(498.);
     runtime.set_size(window, (360, 498), 1.)?;
     render("all")?;
-    click("edit-shortcuts")?;
+    click("tool-page-shortcuts")?;
     assert_eq!(ui.get_page(), "shortcuts");
     render("shortcuts")?;
-    assert_eq!(ui.get_home_visible().row_count(), 6);
+    assert_eq!(ui.get_home_visible().row_count(), 5);
     assert!(!ui.get_lock_shortcuts());
     // The first saved change can be undone even though the default layout
     // has no persisted rows. Repainting does not consume the undo offer.
@@ -260,7 +277,7 @@ pub(super) fn customize_the_tray_without_touching_hardware(
             .iter()
             .any(|item| item.kind == "display_panel_overdrive" && item.hidden)
     );
-    click("shortcut-up-gpu_switch/")?;
+    click("shortcut-top-gpu_switch/")?;
     render("shortcuts")?;
     assert_eq!(
         ui.get_home_visible().row_data(0).unwrap().kind,
@@ -270,18 +287,18 @@ pub(super) fn customize_the_tray_without_touching_hardware(
     render("overview")?;
     assert_eq!(ui.get_home_undo().row_count(), 0);
     assert_eq!(ui.get_home_redo().row_count(), 0);
-    assert!(runtime.find_by_id(window, "quick-details-gpu").is_err());
-    assert_eq!(ui.get_home_visible().row_count(), 5);
+    assert!(runtime.find_by_id(window, "quick-open-gpu").is_err());
+    assert_eq!(ui.get_home_visible().row_count(), 4);
     render("gpu")?;
     assert_eq!(ui.get_page(), "gpu");
     assert_eq!(ui.get_data().graphics.choices.row_count(), 4);
     render("shortcuts")?;
     click("shortcut-reset")?;
     render("shortcuts")?;
-    assert_eq!(ui.get_home_visible().row_count(), 6);
+    assert_eq!(ui.get_home_visible().row_count(), 5);
     click("shortcut-undo")?;
     render("shortcuts")?;
-    assert_eq!(ui.get_home_visible().row_count(), 5);
+    assert_eq!(ui.get_home_visible().row_count(), 4);
     assert!(
         runtime
             .find_by_id(window, "shortcut-up-gpu_switch/")
@@ -296,17 +313,17 @@ pub(super) fn customize_the_tray_without_touching_hardware(
     );
     click("shortcut-undo")?;
     render("shortcuts")?;
-    assert_eq!(ui.get_home_visible().row_count(), 5);
+    assert_eq!(ui.get_home_visible().row_count(), 4);
     assert_eq!(ui.get_home_undo().row_count(), 0);
     click("shortcut-reset")?;
     render("overview")?;
-    assert_eq!(ui.get_home_visible().row_count(), 6);
+    assert_eq!(ui.get_home_visible().row_count(), 5);
     assert_eq!(ui.get_home_undo().row_count(), 0);
     assert_eq!(
         ui.get_home_visible().row_data(0).unwrap().kind,
         "performance_profile"
     );
-    assert!(runtime.find_by_id(window, "quick-details-gpu").is_ok());
+    assert!(runtime.find_by_id(window, "quick-open-gpu").is_ok());
 
     // A star never follows the adjacent navigation link or toggles hardware.
     // Hiding a control leaves it searchable with its current value intact.
@@ -318,7 +335,12 @@ pub(super) fn customize_the_tray_without_touching_hardware(
     runtime.render(window)?;
     assert_eq!(ui.get_results().row_count(), 1);
     assert!(ui.get_results().row_data(0).unwrap().shortcut.hidden);
+    // The pointer must not undo a keyboard change made during the press.
+    let star = || runtime.find_by_id(window, "quick-star-display_panel_overdrive/internal");
+    runtime.press(&star()?)?;
     runtime.shortcut(window, &[slint::platform::Key::Control], 'd')?;
+    render("all")?;
+    runtime.release(&star()?)?;
     render("all")?;
     assert!(visible(optional));
     assert_eq!(ui.get_tool_query(), "overdrive");
@@ -343,7 +365,7 @@ pub(super) fn customize_the_tray_without_touching_hardware(
     click("quick-star-gpu_switch/")?;
     render("overview")?;
     assert!(visible("display_brightness/internal") && visible("gpu_switch/"));
-    assert_eq!(ui.get_home_visible().row_count(), 6);
+    assert_eq!(ui.get_home_visible().row_count(), 5);
 
     // The last hidden shortcut must leave a direct route back to the editor.
     render("shortcuts")?;
@@ -354,7 +376,7 @@ pub(super) fn customize_the_tray_without_touching_hardware(
         assert_eq!(ui.get_home_visible().row_count(), remaining);
     }
     render("overview")?;
-    assert_eq!(ui.get_data().usage.row_count(), 0);
+    assert!(runtime.find_by_id(window, "monitoring-usage").is_err());
     click("restore-shortcuts")?;
     assert_eq!(ui.get_page(), "shortcuts");
     render("shortcuts")?;
@@ -370,15 +392,14 @@ pub(super) fn customize_the_tray_without_touching_hardware(
 
     render("share")?;
     ui.set_share_editing(true);
-    assert!(ui.get_lock_shortcuts());
-    ui.set_share_editing(false);
     ui.set_share_options(ShareOptions {
         die: "A".into(),
         ..Default::default()
     });
     assert!(ui.get_lock_shortcuts());
-    ui.set_share_options(Default::default());
+    ui.set_share_editing(false);
     assert!(!ui.get_lock_shortcuts());
+    ui.set_share_options(Default::default());
     render("updates")?;
     ui.set_proxy_draft(EXAMPLE_PROXY.into());
     assert!(ui.get_lock_shortcuts());
@@ -435,13 +456,15 @@ pub(super) fn tray_preferences_and_compact_layout(runtime: &SnapshotRuntime) -> 
     view::render(&ui, &state, "overview", &history, 1);
     runtime.render(window)?;
     let height = ui.get_panel_height();
-    assert!((218.0..330.0).contains(&height));
+    assert!((180.0..265.0).contains(&height));
     runtime.set_size(window, (360, height.round() as u32), 1.)?;
     runtime.render(window)?;
     assert!(find("quick-automation").is_err());
     let share = find("footer-share")?.bounds();
-    assert!(share.y + share.height <= height && share.width > 55.);
-    assert!(find("footer-diagnostics").is_ok());
+    assert!(share.y + share.height <= height && share.width >= 34. && share.height >= 32.);
+    assert!(find("footer-diagnostics").is_err());
+    let tools = find("footer-all")?.bounds();
+    assert!(tools.width > share.width);
     assert!(find("footer-monitoring").is_err());
 
     ui.set_undo_change(brightness_change());
@@ -449,9 +472,38 @@ pub(super) fn tray_preferences_and_compact_layout(runtime: &SnapshotRuntime) -> 
     let flag = undone.clone();
     ui.on_undo_level(move || flag.set(true));
     runtime.render(window)?;
+    assert_eq!(ui.get_panel_height(), height);
+    assert_eq!(find("footer-share")?.bounds(), share);
+    assert_eq!(find("footer-all")?.bounds(), tools);
     runtime.click(&find("undo-level")?)?;
     assert!(undone.get());
     ui.set_undo_change(Default::default());
+
+    // The compact acknowledgement follows the actual refresh rate even
+    // when the requested preset is unchanged.
+    let rate = |reported: &str| ChangeReport {
+        status: "verified".into(),
+        entries: model([ChangeLine {
+            kind: "display_refresh_rate".into(),
+            status: "verified".into(),
+            requested: "60 Hz".into(),
+            reported: reported.into(),
+            ..Default::default()
+        }]),
+        ..Default::default()
+    };
+    ui.set_message("verified".into());
+    receipt::record(&ui, rate("60.00 Hz"));
+    let first = runtime.render(window)?;
+    receipt::record(&ui, rate("59.94 Hz"));
+    let second = runtime.render(window)?;
+    assert!(first.rgba8() != second.rgba8());
+    assert_eq!(find("footer-all")?.bounds(), tools);
+    assert_eq!(ui.get_panel_height(), height);
+    runtime.click(&find("open-result")?)?;
+    assert!(ui.get_showing_result());
+    ui.set_result_view(ResultView::Closed);
+    ui.set_message("".into());
 
     ui.set_page("settings".into());
     runtime.set_size(window, (360, 498), 1.)?;
@@ -497,7 +549,16 @@ pub(super) fn selected_presets_stand_out_in_both_themes(runtime: &SnapshotRuntim
         ui.set_theme(theme.into());
         runtime.set_size(ui.window(), (360, 498), 1.0)?;
         view::render(&ui, &rog, "overview", &history, 1);
+        runtime.render(ui.window())?;
+        let height = ui.get_panel_height();
+        assert!(height < 320., "Default controls should fit a short panel");
+        runtime.set_size(ui.window(), (360, height.round() as u32), 1.)?;
         let frame = runtime.render(ui.window())?;
+        let last = runtime
+            .find_by_id(ui.window(), "quick-open-keyboard_backlight")?
+            .bounds();
+        let tools = runtime.find_by_id(ui.window(), "footer-all")?.bounds();
+        assert!(last.y + last.height <= tools.y && tools.y + tools.height <= height);
         let mode_fill = |id: &str| -> Result<f64, Box<dyn std::error::Error>> {
             let bounds = runtime.find_by_id(ui.window(), id)?.bounds();
             let x = bounds.x.round() as usize + 14;
@@ -512,7 +573,16 @@ pub(super) fn selected_presets_stand_out_in_both_themes(runtime: &SnapshotRuntim
         );
         let ratio = (selected.max(other) + 0.05) / (selected.min(other) + 0.05);
         assert!(ratio >= 3.0, "{theme} mode fill contrast {ratio:.2}");
-        for id in ["quick-gpu-hybrid", "quick-keyboard_backlight-2"] {
+        for (row, id) in [
+            ("quick-open-gpu", "quick-gpu-hybrid"),
+            (
+                "quick-open-keyboard_backlight",
+                "quick-keyboard_backlight-2",
+            ),
+        ] {
+            runtime.click(&runtime.find_by_id(ui.window(), row)?)?;
+            let frame = runtime.render(ui.window())?;
+            assert_eq!(ui.get_panel_height(), height);
             let bounds = runtime.find_by_id(ui.window(), id)?.bounds();
             let x = (bounds.x + bounds.width / 2.0).round() as usize;
             let y = (bounds.y + bounds.height).round() as usize - 5;
@@ -579,12 +649,111 @@ pub(super) fn home_controls_respect_device_and_state(runtime: &SnapshotRuntime) 
     click("quick-details-display_brightness")?;
     click("quick-mode-quiet")?;
     expect("performance_profile", "system", json!("quiet"));
+    // A click that started on the current mode cannot reapply it if a
+    // different app changes modes while the pointer is held.
+    let balanced = find("quick-mode-balanced")?;
+    runtime.press(&balanced)?;
+    let mut updated = rog.clone();
+    updated
+        .capabilities
+        .iter_mut()
+        .find(|c| c.kind == "performance_profile")
+        .unwrap()
+        .current = json!("quiet");
+    show(&updated)?;
+    runtime.release(&balanced)?;
+    assert!(changes.borrow().is_empty());
+    show(&rog)?;
+    click("quick-mode-balanced")?;
+    runtime.press_key(window, Key::LeftArrow)?;
+    for key in [Key::Space, Key::Return] {
+        runtime.shortcut(window, &[Key::Control], key)?;
+    }
+    assert!(changes.borrow().is_empty());
+    runtime.press_key(window, Key::Return)?;
+    expect("performance_profile", "system", json!("quiet"));
+    // A poll keeps an open selector on the same device. Only one can be
+    // active, and backing out never submits a change or leaves the tray.
+    assert!(find("quick-gpu-hybrid").is_err());
+    for key in [Key::LeftArrow, Key::Home] {
+        click("quick-open-gpu")?;
+        runtime.render(window)?;
+        runtime.press_key(window, Key::LeftArrow)?;
+        runtime.shortcut(window, &[Key::Alt], key)?;
+        runtime.render(window)?;
+        assert!(ui.get_picker().is_empty());
+        assert_eq!(ui.get_page(), "overview");
+        assert!(changes.borrow().is_empty());
+    }
+    click("quick-open-gpu")?;
+    show(&rog)?;
+    assert!(find("quick-gpu-hybrid").is_ok());
+    runtime.press_key(window, 'g')?;
+    assert_eq!(ui.get_page(), "overview");
+    click("quick-open-keyboard_backlight")?;
+    runtime.render(window)?;
+    assert!(find("quick-gpu-hybrid").is_err());
+    assert!(find("quick-keyboard_backlight-2").is_ok());
+    runtime.press_key(window, Key::Escape)?;
+    runtime.render(window)?;
+    assert!(ui.get_picker().is_empty());
+    runtime.press_key(window, Key::Return)?;
+    runtime.render(window)?;
+    assert!(find("quick-keyboard_backlight-2").is_ok());
+    runtime.press_key(window, Key::LeftArrow)?;
+    runtime.render(window)?;
+    assert!(changes.borrow().is_empty());
+    runtime.press_key(window, Key::Return)?;
+    expect("keyboard_backlight", "keyboard", json!(1));
+    assert!(ui.get_picker().is_empty());
+    click("quick-open-keyboard_backlight")?;
+    let mut detached = rog.clone();
+    detached
+        .capabilities
+        .retain(|c| c.kind != "keyboard_backlight");
+    show(&detached)?;
+    assert!(ui.get_picker().is_empty());
+    show(&rog)?;
+    assert!(find("quick-keyboard_backlight-2").is_err());
+    assert!(changes.borrow().is_empty());
+    // A pointer-opened selector must own the next keystroke, even when
+    // a different group had keyboard focus before it opened.
+    click("quick-mode-balanced")?;
+    click("quick-open-gpu")?;
+    runtime.render(window)?;
+    runtime.press_key(window, Key::LeftArrow)?;
+    runtime.render(window)?;
+    assert!(changes.borrow().is_empty());
+    runtime.press_key(window, Key::Return)?;
+    expect("gpu_switch", "system", json!("eco"));
+    click("quick-open-gpu")?;
     click("quick-gpu-eco")?;
     expect("gpu_switch", "system", json!("eco"));
+    assert!(find("quick-display_refresh_rate-0").is_err());
+    let pinned = view::shortcuts::edit(&ui, "display_refresh_rate/internal", "show").unwrap();
+    assert!(view::shortcuts::install(&ui, &pinned));
+    show(&rog)?;
+    // The same number of buttons can represent different commands after
+    // a display mode change. Never let a held press target a new refresh rate.
+    click("quick-open-display_refresh_rate")?;
+    let mut changed_rates = rog.clone();
+    changed_rates
+        .capabilities
+        .iter_mut()
+        .find(|c| c.kind == "display_refresh_rate")
+        .unwrap()
+        .choices[1] = "144".into();
+    show(&changed_rates)?;
+    assert!(ui.get_picker().is_empty());
+    assert!(changes.borrow().is_empty());
+    show(&rog)?;
+    click("quick-open-display_refresh_rate")?;
     click("quick-display_refresh_rate-0")?;
     expect("display_refresh_rate", "internal", json!(60));
+    click("quick-open-battery_charge_limit")?;
     click("quick-battery_charge_limit-0")?;
     expect("battery_charge_limit", "BAT0", json!(60));
+    click("quick-open-keyboard_backlight")?;
     click("quick-keyboard_backlight-0")?;
     expect("keyboard_backlight", "keyboard", json!(0));
 
@@ -600,8 +769,10 @@ pub(super) fn home_controls_respect_device_and_state(runtime: &SnapshotRuntime) 
     };
     choose("quick-mode-balanced", Key::LeftArrow, Key::Return)?;
     expect("performance_profile", "system", json!("quiet"));
+    click("quick-open-gpu")?;
     choose("quick-gpu-hybrid", Key::Home, Key::Space)?;
     expect("gpu_switch", "system", json!("eco"));
+    click("quick-open-keyboard_backlight")?;
     choose("quick-keyboard_backlight-2", Key::End, Key::Return)?;
     expect("keyboard_backlight", "keyboard", json!(3));
 
@@ -611,11 +782,13 @@ pub(super) fn home_controls_respect_device_and_state(runtime: &SnapshotRuntime) 
     runtime.press(&slider)?;
     runtime.render(window)?;
     assert!(find("level-drag").is_ok() && ui.get_lock_navigation());
+    assert!(!find("quick-edit-brightness")?.is_enabled());
     for key in [Key::Return, Key::Space] {
         runtime.press_key(window, key)?;
         assert!(changes.borrow().is_empty());
     }
     runtime.shortcut(window, &[Key::Control], 'k')?;
+    runtime.press_key(window, 'g')?;
     assert_eq!(ui.get_page(), "overview");
     runtime.press_key(window, Key::Escape)?;
     runtime.move_pointer(window, end)?;
@@ -650,7 +823,7 @@ pub(super) fn home_controls_respect_device_and_state(runtime: &SnapshotRuntime) 
     assert!(changes.borrow().is_empty());
     runtime.key_up(window, slint::platform::Key::Home)?;
     assert!(find("level-keyboard").is_ok());
-    assert!(find("quick-monitor").is_err());
+    assert!(find("footer-all").is_err());
     ui.set_undo_change(brightness_change());
     ui.on_undo_level(|| panic!("A keyboard draft must hide the previous undo"));
     runtime.shortcut(window, &[Key::Control], 'z')?;
@@ -658,7 +831,7 @@ pub(super) fn home_controls_respect_device_and_state(runtime: &SnapshotRuntime) 
     ui.set_undo_change(Default::default());
     assert!(changes.borrow().is_empty());
     runtime.press_key(window, slint::platform::Key::Escape)?;
-    assert!(find("level-keyboard").is_err() && find("quick-monitor").is_ok());
+    assert!(find("level-keyboard").is_err() && find("footer-all").is_ok());
     runtime.press_key(window, slint::platform::Key::Return)?;
     assert!(changes.borrow().is_empty());
     runtime.press_key(window, slint::platform::Key::Home)?;
@@ -731,17 +904,31 @@ pub(super) fn home_controls_respect_device_and_state(runtime: &SnapshotRuntime) 
     let pages = Rc::new(RefCell::new(Vec::new()));
     let log = pages.clone();
     ui.on_navigate(move |page| log.borrow_mut().push(page.to_string()));
+    click("quick-open-gpu")?;
     click("quick-details-gpu")?;
-    click("quick-monitor")?;
     click("footer-share")?;
-    assert_eq!(pages.take(), ["gpu", "monitoring", "share"]);
+    assert!(find("quick-monitor").is_err());
+    click("footer-all")?;
+    view::render(&ui, &rog, "all", &history, 1);
+    runtime.render(window)?;
+    click("tool-page-monitoring")?;
+    assert_eq!(pages.take(), ["gpu", "share", "all", "monitoring"]);
+    view::render(&ui, &rog, "monitoring", &history, 1);
+    runtime.render(window)?;
+    assert!(find("monitoring-usage").is_ok());
+    show(&rog)?;
     assert!(changes.borrow().is_empty());
 
     ui.set_activity(Activity::Preview);
     let weak = ui.as_weak();
     ui.on_back(move || weak.unwrap().set_activity(Activity::Idle));
     runtime.render(window)?;
-    for id in ["quick-mode-quiet", "quick-gpu-eco", "quick-brightness"] {
+    for id in [
+        "quick-mode-quiet",
+        "quick-open-gpu",
+        "quick-brightness",
+        "quick-edit-brightness",
+    ] {
         assert!(!find(id)?.is_enabled(), "{id}");
     }
     click("cancel-request")?;
@@ -765,7 +952,7 @@ pub(super) fn home_controls_respect_device_and_state(runtime: &SnapshotRuntime) 
         ..Default::default()
     });
     show(&rog)?;
-    assert!(find("quick-gpu-eco").is_err());
+    assert!(find("quick-open-gpu").is_err());
     rog.capabilities.pop();
     rog.service = "local".into();
     rog.simulated = false;
@@ -775,7 +962,7 @@ pub(super) fn home_controls_respect_device_and_state(runtime: &SnapshotRuntime) 
     ui.on_rescan(move || log.borrow_mut().push("probe".into()));
     ui.set_can_start_service(true);
     show(&rog)?;
-    assert!(find("quick-mode-quiet").is_err() && find("quick-gpu-eco").is_err());
+    assert!(find("quick-mode-quiet").is_err() && find("quick-open-gpu").is_err());
     click("quick-details-gpu")?;
     assert_eq!(pages.take(), ["gpu"]);
     view::render(&ui, &rog, "gpu", &history, 1);
@@ -804,13 +991,69 @@ pub(super) fn home_controls_respect_device_and_state(runtime: &SnapshotRuntime) 
     assert!(requested.get() && changes.borrow().is_empty());
     ui.set_can_elevate_controls(false);
 
+    // A command without readback starts on Back. Arrow keys can enter
+    // the choices directly but only explicit activation sends a command.
+    fixture::rog_backlight(&mut rog);
+    show(&rog)?;
+    click("quick-open-keyboard_backlight")?;
+    runtime.render(window)?;
+    runtime.press_key(window, Key::Return)?;
+    assert!(ui.get_picker().is_empty() && changes.borrow().is_empty());
+    runtime.render(window)?;
+    for (key, level) in [
+        (Key::RightArrow, 0),
+        (Key::Home, 0),
+        (Key::End, 3),
+        (Key::Tab, 0),
+    ] {
+        click("quick-open-keyboard_backlight")?;
+        runtime.render(window)?;
+        runtime.press_key(window, key)?;
+        runtime.render(window)?;
+        assert!(changes.borrow().is_empty());
+        runtime.press_key(window, Key::Return)?;
+        expect("keyboard_backlight", "keyboard", json!(level));
+        runtime.render(window)?;
+    }
+
     let (mut thinkpad, _) = fixture::sample()?;
     fixture::thinkpad(&mut thinkpad);
     show(&thinkpad)?;
+    click("quick-open-battery_charge_threshold")?;
     click("quick-battery_charge_threshold-0")?;
     expect("battery_charge_threshold", "BAT0", json!([40, 60]));
-    click("quick-display_privacy_guard-0")?;
+    let toggle = "quick-toggle-display_privacy_guard";
+    let log = pages.clone();
+    ui.on_locate(move |kind, device| log.borrow_mut().push(format!("{kind}/{device}")));
+    click("quick-details-display_privacy_guard")?;
+    assert_eq!(pages.take(), ["display_privacy_guard/internal"]);
+    assert!(changes.borrow().is_empty());
+    click(toggle)?;
     expect("display_privacy_guard", "internal", json!(true));
+    assert!(ui.get_picker().is_empty());
+    // A poll between press and release may change the desired action.
+    // Never invert the new reading on behalf of a now-stale click.
+    let privacy = thinkpad
+        .capabilities
+        .iter()
+        .position(|c| c.kind == "display_privacy_guard")
+        .unwrap();
+    let control = find(toggle)?;
+    runtime.press(&control)?;
+    thinkpad.capabilities[privacy].current = json!(true);
+    show(&thinkpad)?;
+    runtime.release(&control)?;
+    assert!(changes.borrow().is_empty());
+    click(toggle)?;
+    expect("display_privacy_guard", "internal", json!(false));
+    ui.set_activity(Activity::Apply);
+    runtime.render(window)?;
+    assert!(!find(toggle)?.is_enabled());
+    ui.set_activity(Activity::Idle);
+    thinkpad.capabilities[privacy].current = serde_json::Value::Null;
+    show(&thinkpad)?;
+    assert!(find(toggle).is_err());
+    assert!(find("quick-details-display_privacy_guard")?.is_enabled());
 
     let (mut board, _) = fixture::sample()?;
     fixture::strix(&mut board);
@@ -819,35 +1062,60 @@ pub(super) fn home_controls_respect_device_and_state(runtime: &SnapshotRuntime) 
     expect("fan_curve", "chassis-fan-1", json!("airflow"));
     click("quick-pump_mode-aio-pump")?;
     expect("pump_mode", "aio-pump", json!("boost"));
+    click("quick-open-rgb_color")?;
     click("quick-rgb_color-1")?;
     expect("rgb_color", "motherboard", json!("#E5B567"));
+    click("quick-open-rgb_color")?;
     choose("quick-rgb_color-0", Key::RightArrow, Key::Space)?;
     expect("rgb_color", "motherboard", json!("#E5B567"));
 
     // The precision editor must also step from an off-grid reading. It
     // cannot pretend that the first advertised level is the current one.
     sparse.capabilities[index].choices = ["10", "18", "21", "40", "75"].map(str::to_owned).into();
-    view::render(&ui, &sparse, "display", &history, 1);
-    let draft = editor::Draft::open(
-        &ui,
-        &sparse,
-        Action::Set {
-            change: Change {
-                kind: "display_brightness".into(),
-                device: Some("internal".into()),
-                value: json!(null),
-            },
-        },
-    )?;
+    show(&sparse)?;
+    let height = ui.get_panel_height();
+    runtime.set_size(window, (360, height.round() as u32), 1.)?;
     runtime.render(window)?;
+    click("quick-edit-brightness")?;
+    let [change]: [Change; 1] = changes.take().try_into().unwrap();
+    assert_eq!(change.device.as_deref(), Some("internal"));
+    assert_eq!(change.kind, "display_brightness");
+    assert!(change.value.is_null());
+    let draft = editor::Draft::open(&ui, &sparse, Action::Set { change })?;
+    runtime.render(window)?;
+    assert_eq!(ui.get_panel_height(), height.max(280.));
     assert_eq!(ui.get_edit_fields().selection, -1);
     assert!(!find("editor-preview")?.is_enabled());
+    runtime.type_text(window, "39")?;
+    runtime.render(window)?;
+    assert_eq!(ui.get_edit_fields().value, "39");
+    assert!(!find("editor-preview")?.is_enabled());
+    runtime.shortcut(window, &[Key::Control], 'a')?;
+    runtime.type_text(window, "40")?;
+    runtime.render(window)?;
+    assert!(find("editor-preview")?.is_enabled());
+    assert_eq!(ui.get_page(), "overview");
     click("level-down")?;
     assert_eq!(ui.get_edit_fields().selection, 2);
     click("level-up")?;
     assert!(matches!(draft.action(&ui.get_edit_fields(), &sparse)?,
         Action::Set { change } if change.value == 40));
     assert!(changes.borrow().is_empty());
+
+    // The native opening transition must not drop focus or the selection.
+    ui.set_editor("".into());
+    ui.set_transitions(true);
+    sparse.capabilities[index].current = json!(75);
+    show(&sparse)?;
+    click("quick-edit-brightness")?;
+    let [change]: [Change; 1] = changes.take().try_into().unwrap();
+    editor::Draft::open(&ui, &sparse, Action::Set { change })?;
+    runtime.render(window)?;
+    assert_eq!(ui.get_edit_fields().selection, 4);
+    runtime.type_text(window, "18")?;
+    runtime.render(window)?;
+    assert_eq!(ui.get_edit_fields().value, "18");
+    assert!(find("editor-preview")?.is_enabled());
     Ok(())
 }
 

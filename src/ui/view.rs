@@ -35,6 +35,7 @@ pub fn new_flyout() -> Result<Flyout, slint::PlatformError> {
     }
     ui.global::<Words>().on_localize(localize);
     ui.on_match_tools(super::directory::matches);
+    ui.on_starts_query(|text| text.starts_with(char::is_alphanumeric));
     ui.on_find_tool(super::directory::find);
     ui.on_browse_tools(super::directory::browse);
     ui.on_result_links(super::receipt::links);
@@ -261,11 +262,11 @@ pub(super) fn power_range(ui: &Flyout, cap: &Capability) -> Option<String> {
     }
     let (min, max, step) = (cap.min?, cap.max?, cap.step?);
     let title = |key: &str| ui.global::<Words>().invoke_title(key.into());
-    let mut range = format!("{min}–{max} {}   ·   {} {step}", cap.unit, title("step"));
-    if safety::asus_command(cap) {
-        range.push_str(&format!("   ·   {}", title("command")));
-    }
-    Some(range)
+    Some(format!(
+        "{min}–{max} {}   ·   {} {step}",
+        cap.unit,
+        title("step")
+    ))
 }
 
 pub(super) fn candidates(s: &Snapshot, cap: &Capability) -> Vec<Value> {
@@ -437,15 +438,19 @@ pub(super) fn control_label(cap: &Capability, value: &Value) -> String {
         .unwrap_or_else(|| control_text(&cap.kind, value))
 }
 
+fn channel_change(cap: &Capability, value: Value) -> Change {
+    Change {
+        kind: cap.kind.clone(),
+        device: Some(cap.device.clone()),
+        value,
+    }
+}
+
 fn controls(s: &Snapshot, cap: &Capability) -> Vec<Choice> {
     candidates(s, cap)
         .into_iter()
         .filter_map(|value| {
-            let change = Change {
-                kind: cap.kind.clone(),
-                device: Some(cap.device.clone()),
-                value,
-            };
+            let change = channel_change(cap, value);
             // The service revalidates against fresh hardware state before writing.
             safety::validate(s, &change).ok()?;
             let label = match cap.kind.as_str() {
@@ -492,18 +497,6 @@ fn panel_notice(s: &Snapshot, cap: &Capability, buttons: &mut Vec<Choice>) -> Op
             ..Default::default()
         });
         return Some("turbo_ac");
-    }
-    // On these keyboards the color command sends a Static effect report.
-    if cap.kind == "rgb_color"
-        && cap.source == "HID"
-        && safety::asus_command(cap)
-        && s.capabilities.iter().any(|effect| {
-            effect.kind == "rgb_effect"
-                && effect.device == cap.device
-                && channel_access(s, effect, false) == Access::Command
-        })
-    {
-        return Some("keyboard_static");
     }
     None
 }
@@ -586,6 +579,20 @@ pub(super) fn control_status(cap: &Capability, access: Access) -> SharedString {
         }
         Access::Blocked(Reason::Unverified) => "unverified".into(),
         Access::Blocked(_) => "blocked".into(),
+    }
+}
+
+// A press can span a poll. Reuse buttons for updated readings only when
+// they still submit exactly the same commands in the same order.
+fn refresh_choices(previous: ModelRc<Choice>, choices: Vec<Choice>) -> ModelRc<Choice> {
+    if previous
+        .iter()
+        .map(|c| c.token)
+        .eq(choices.iter().map(|c| c.token.clone()))
+    {
+        refresh(previous, choices)
+    } else {
+        model(choices)
     }
 }
 
@@ -703,11 +710,11 @@ fn graphics(s: &Snapshot, previous: ModelRc<Choice>, can_elevate: bool) -> Graph
         } else {
             SharedString::default()
         },
-        choices: refresh(previous, choices),
+        choices: refresh_choices(previous, choices),
     }
 }
 
-fn navigation(s: &Snapshot) -> Vec<&'static str> {
+fn navigation(s: &Snapshot, shortcuts: bool) -> Vec<&'static str> {
     let mut list = vec!["monitoring"];
     let local = s.service == "local";
     let has = |page| {
@@ -744,33 +751,54 @@ fn navigation(s: &Snapshot) -> Vec<&'static str> {
             list.push(page);
         }
     }
-    list.extend(["share", "diagnostics", "settings"]);
+    list.extend(["share", "diagnostics"]);
+    if shortcuts {
+        list.push("shortcuts");
+    }
+    list.push("settings");
     list
 }
 
 fn usage(s: &Snapshot) -> Vec<Metric> {
+    let valid = |p: &f64| (0.0..=100.0).contains(p);
     let gpu = s
         .gpu
         .iter()
         .filter(|g| g.state == "active")
-        .find_map(|g| g.utilization_percent);
+        .find_map(|g| g.utilization_percent.filter(valid));
     [
-        ("cpu", "CPU", s.cpu.utilization_percent),
-        ("gpu", "GPU", gpu),
-        ("memory", "memory", s.memory.utilization_percent),
+        ("CPU", s.cpu.utilization_percent.filter(valid)),
+        ("GPU", gpu),
+        ("memory", s.memory.utilization_percent.filter(valid)),
     ]
     .into_iter()
-    .filter_map(|(icon, title, percent)| {
-        let p = percent.filter(|p| (0.0..=100.0).contains(p))?;
+    .filter_map(|(title, percent)| {
         Some(Metric {
-            icon: icon.into(),
             title: title.into(),
-            percent: p as f32,
-            value: reading(Some(p), "%").into(),
+            percent: percent? as f32,
+            value: value(percent, "%").into(),
             ..Default::default()
         })
     })
     .collect()
+}
+
+#[test]
+fn monitoring_ignores_invalid_percentages_and_inactive_adapters() {
+    let (mut state, _) = super::fixture::sample().unwrap();
+    state.capabilities.clear();
+    state.memory.utilization_percent = Some(103.);
+    state.gpu[0].state = "suspended".into();
+    let metrics = usage(&state);
+    assert_eq!(metrics.len(), 1);
+    assert_eq!(metrics[0].title, "CPU");
+    assert_eq!(metrics[0].percent, 12.5);
+
+    super::fixture::add_graphics(&mut state);
+    state.gpu[0].state = "active".into();
+    state.gpu[0].utilization_percent = Some(f64::NAN);
+    state.gpu[1].utilization_percent = Some(0.);
+    assert_eq!(usage(&state)[1].value, "0%");
 }
 
 fn lighting(entry: Row) -> LightState {
@@ -796,9 +824,9 @@ fn instruments(ui: &Flyout, s: &Snapshot, page: &str) -> Vec<Metric> {
             .collect::<Vec<_>>()
             .join("    ·    ")
             .into(),
-        ..Default::default()
     };
     match page {
+        "monitoring" => usage(s),
         "cooling" => s
             .sensors
             .iter()
@@ -832,7 +860,6 @@ fn instruments(ui: &Flyout, s: &Snapshot, page: &str) -> Vec<Metric> {
                         .map_or_else(|| r.source.clone(), |n| format!("PWM  {n} / 255"))
                         .into(),
                     percent: pwm.map_or(-1., |n| n as f32 * 100. / 255.),
-                    ..Default::default()
                 }
             })
             .collect(),
@@ -1035,7 +1062,7 @@ fn channel_detail(ui: &Flyout, s: &Snapshot, cap: &Capability, page: &str) -> St
             "trackpoint_scroll" if cap.status == Status::Available => "kwin_persistence",
             "firmware" if cap.writable => "",
             "thermal_profile" if !cap.condition.is_empty() => &cap.condition,
-            _ if safety::asus_command(cap) && cap.writable => "command",
+            _ if safety::asus_command(cap) && cap.writable => "",
             _ => &cap.condition,
         };
         let context = if cap.kind == "battery_full" {
@@ -1048,7 +1075,9 @@ fn channel_detail(ui: &Flyout, s: &Snapshot, cap: &Capability, page: &str) -> St
         let device = match cap.device.as_str() {
             "system" | "" => String::new(),
             "internal" => title("internal"),
-            "keyboard" if cap.kind == "keyboard_backlight" => String::new(),
+            "keyboard" if cap.kind == "keyboard_backlight" || safety::asus_command(cap) => {
+                String::new()
+            }
             "keyboard" => title("keyboard"),
             _ if cap.kind == "firmware" => String::new(),
             id => device_label(ui, s, id),
@@ -1205,17 +1234,13 @@ fn append_channel(
             entry.selector = capability_page(&cap.kind).into();
         }
         if extra_rates || needs_editor(s, cap, buttons.len()) {
-            buttons.push(choice(
-                "custom",
-                Action::Set {
-                    change: Change {
-                        kind: cap.kind.clone(),
-                        device: Some(cap.device.clone()),
-                        value: Value::Null,
-                    },
-                },
-                false,
-            ));
+            let change = channel_change(cap, Value::Null);
+            buttons.push(choice("custom", Action::Set { change }, false));
+        }
+        // Enabled controls already communicate availability. Keep other
+        // states, including compatibility warnings, beside the controls.
+        if entry.status == "available" && !buttons.is_empty() {
+            entry.status = SharedString::default();
         }
         entry.choices = model(buttons);
     }
@@ -1290,8 +1315,12 @@ pub(super) fn clear_details(ui: &Flyout) {
 }
 
 pub fn render(ui: &Flyout, s: &Snapshot, page: &str, history: &History, minutes: u64) {
-    let nav = navigation(s);
-    ui.set_has_profiles(nav.contains(&"profiles"));
+    let was_online = ui.get_online();
+    render_flyout(ui, s);
+    let nav = navigation(
+        s,
+        ui.get_home_items().row_count() > 0 || ui.get_home_order().row_count() > 0,
+    );
     // A disappearing device must not send the user home and erase the back
     // stack. Retain its location, but discard actions from the last sample.
     let unavailable = !nav.contains(&page)
@@ -1300,12 +1329,11 @@ pub fn render(ui: &Flyout, s: &Snapshot, page: &str, history: &History, minutes:
         && !ui.get_page_unavailable()
         && ui.get_resume_offset() <= 0.
         && ui.get_page() == page
-        && ui.get_online()
+        && was_online
     {
         ui.set_resume_offset(ui.get_scroll_offset());
     }
     ui.set_page_unavailable(unavailable);
-    render_flyout(ui, s);
     super::receipt::destinations(ui, s, &nav);
     ui.set_page(page.into());
     super::directory::render(ui, Some((s, &nav)));
@@ -1536,11 +1564,7 @@ pub(super) fn editor_levels(s: &Snapshot, cap: &Capability) -> Option<Vec<i64>> 
     if count > 1024 {
         return None;
     }
-    let mut change = Change {
-        kind: cap.kind.clone(),
-        device: Some(cap.device.clone()),
-        value: Value::Null,
-    };
+    let mut change = channel_change(cap, Value::Null);
     let (low, step) = (cap.min?, cap.step?);
     Some(
         std::iter::successors(Some(low), |n| n.checked_add(step))
@@ -1563,11 +1587,7 @@ fn display_levels(s: &Snapshot, cap: &Capability) -> Vec<u32> {
         .collect();
     levels.sort_unstable();
     levels.dedup();
-    let mut change = Change {
-        kind: cap.kind.clone(),
-        device: Some(cap.device.clone()),
-        value: Value::Null,
-    };
+    let mut change = channel_change(cap, Value::Null);
     levels.retain(|&level| {
         change.value = level.into();
         safety::validate(s, &change).is_ok()

@@ -8,6 +8,26 @@ use std::borrow::Cow;
 
 const HISTORY_LIMIT: usize = 10;
 
+impl ChangeReport {
+    pub(super) fn needs_attention(&self, response: &Response) -> bool {
+        // A lighting command is immediately visible. Acknowledge it in the
+        // header without treating the requested level as a hardware reading.
+        match response.outcome() {
+            Outcome::AcceptedWithoutReadback => {
+                !self.message.is_empty()
+                    || self.entries.row_count() != 1
+                    || !self.entries.row_data(0).is_some_and(|line| {
+                        line.status == "command_sent"
+                            && line.error.is_empty()
+                            && view::capability_page(&line.target.kind) == "light"
+                    })
+            }
+            Outcome::Verified => !response.success || self.status == "changed_review",
+            _ => true,
+        }
+    }
+}
+
 // History holds the original address, never an operation. Only make a
 // link when the same control is still present in the live directory.
 pub(super) fn destinations(ui: &Flyout, state: &Snapshot, pages: &[&str]) {
@@ -225,21 +245,34 @@ fn line(row: &Value, outcome: Outcome, snapshot: Option<&Snapshot>) -> Option<Ch
     })
 }
 
-// Optimized can change the switching policy while leaving the active route
-// untouched. Read the resulting policy from this receipt's snapshot only.
-fn policy_change(action: &Action, reply: &Response) -> Option<(&'static str, &'static str)> {
+// The service stops Optimized before attempting a manual switch. Its policy
+// can therefore change even when the driver fails to change the route.
+fn policy_change(
+    action: &Action,
+    reply: &Response,
+    entry: &ChangeLine,
+) -> Option<(&'static str, &'static str)> {
     let (Action::Set { change }, [row]) = (action, reply.data.as_array()?.as_slice()) else {
         return None;
     };
     if change.kind != "gpu_switch"
-        || !reply.success
-        || reply.outcome() != Outcome::Verified
-        || row["reboot"] == true
+        || change.device.as_deref()? != row["device"].as_str()?
         || row["desired"] != change.value
-        || row["target"] != row["actual"]
     {
         return None;
     }
+    let verified = reply.success
+        && reply.outcome() == Outcome::Verified
+        && entry.status == "verified"
+        && entry.error.is_empty()
+        && row["reboot"] != true
+        && row["target"] == row["actual"];
+    let failed = !reply.success
+        && matches!(
+            reply.outcome(),
+            Outcome::Failed | Outcome::Uncertain | Outcome::Blocked
+        )
+        && matches!(row["status"].as_str(), Some("failed" | "unverified"));
     let policy = reply
         .snapshot
         .as_ref()?
@@ -252,8 +285,10 @@ fn policy_change(action: &Action, reply: &Response) -> Option<(&'static str, &'s
         change.value.as_str()?,
         row["target"].as_str()?,
     ) {
-        ("manual", "auto", "auto", "eco" | "hybrid") => Some(("manual", "auto")),
-        ("auto", "manual", mode, route @ ("eco" | "hybrid" | "discrete")) if mode == route => {
+        ("manual", "auto", "auto", "eco" | "hybrid") if verified => Some(("manual", "auto")),
+        ("auto", "manual", mode, route @ ("eco" | "hybrid" | "discrete"))
+            if mode == route && (verified || failed) =>
+        {
             Some(("auto", "manual"))
         }
         _ => None,
@@ -271,9 +306,7 @@ pub(super) fn report(action: &Action, response: &Response) -> ChangeReport {
         .collect();
     if let [entry] = entries.as_mut_slice()
         && entry.graphics
-        && entry.status == "verified"
-        && entry.error.is_empty()
-        && let Some((previous, current)) = policy_change(action, response)
+        && let Some((previous, current)) = policy_change(action, response, entry)
     {
         entry.previous_policy = previous.into();
         entry.policy = current.into();
@@ -457,6 +490,62 @@ mod tests {
     }
 
     #[test]
+    fn failed_manual_switch_keeps_the_verified_policy_change_and_the_actual_route() {
+        let action = Action::Set {
+            change: crate::core::Change {
+                kind: "gpu_switch".into(),
+                device: Some("system".into()),
+                value: json!("eco"),
+            },
+        };
+        let mut reply = Response::new(12, "GPU mode readback mismatch");
+        reply.data = json!([{
+            "kind":"gpu_switch","device":"system","status":"unverified","error":reply.message,
+            "previous":"hybrid","policy":"auto","desired":"eco","target":"eco","actual":"hybrid"
+        }]);
+        reply.snapshot = Some(Snapshot {
+            capabilities: vec![Capability {
+                kind: "gpu_policy".into(),
+                current: json!("manual"),
+                readable: true,
+                verified: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let receipt = report(&action, &reply);
+        assert!(receipt.needs_attention(&reply));
+        let item = receipt.entries.row_data(0).unwrap();
+        assert_eq!(item.previous_policy, "auto");
+        assert_eq!(item.policy, "manual");
+        assert_eq!(item.requested, "eco");
+        assert_eq!(item.reported, "hybrid");
+        assert_eq!(item.status, "unverified");
+        assert_eq!(item.error, reply.message);
+
+        let policy = |reply: &Response| report(&action, reply).entries.row_data(0).unwrap().policy;
+        for (key, value) in [
+            ("device", json!("other")),
+            ("target", json!("hybrid")),
+            ("desired", json!("hybrid")),
+            ("gpu_firmware", json!(true)),
+            ("status", json!("preview")),
+            ("policy", json!("manual")),
+        ] {
+            let mut invalid = reply.clone();
+            invalid.data[0][key] = value;
+            assert!(policy(&invalid).is_empty(), "{key}");
+        }
+        reply.code = 5;
+        reply.data[0]["status"] = json!("failed");
+        assert_eq!(policy(&reply), "manual");
+        reply.snapshot.as_mut().unwrap().capabilities[0].verified = false;
+        assert!(policy(&reply).is_empty());
+        reply.snapshot = None;
+        assert!(policy(&reply).is_empty());
+    }
+
+    #[test]
     fn a_command_cannot_claim_to_have_read_its_target() {
         let report = result(
             Outcome::AcceptedWithoutReadback,
@@ -524,12 +613,20 @@ mod tests {
         };
         let receipt = report(&action, &reply);
         assert!(receipt.message.is_empty());
+        assert!(!receipt.needs_attention(&reply));
         let item = receipt.entries.row_data(0).unwrap();
         assert!(item.device.is_empty());
         assert_eq!(item.requested, "backlight_mid");
         assert_eq!(item.status, "command_sent");
         reply.message = "Specific driver notice".into();
         assert_eq!(report(&action, &reply).message, reply.message);
+        assert!(report(&action, &reply).needs_attention(&reply));
+        reply.message.clear();
+        reply.data[0]["error"] = json!("Write failed");
+        assert!(report(&action, &reply).needs_attention(&reply));
+        reply.data[0]["error"] = Value::Null;
+        reply.outcome = None;
+        assert!(report(&action, &reply).needs_attention(&reply));
     }
 
     #[test]

@@ -181,6 +181,7 @@ export component LevelPicker inherits VerticalLayout {
     callback edit(string, int);
     callback choose(int);
     callback settle(int, bool);
+    in property <bool> focus-value;
     out property <bool> rail-focused: rail.has-key-focus;
     function pick(index: int, settled: bool) {
         if root.reviewing { root.settle(index, settled); }
@@ -221,7 +222,13 @@ export component LevelPicker inherits VerticalLayout {
                 // step or drag without rewriting the buffer on every key.
                 private property <string> draft: root.typed != "" || root.selection < 0 || root.selection >= root.levels.length
                     ? root.typed : root.levels[root.selection];
-                init => { self.text = self.draft; }
+                init => {
+                    self.text = self.draft;
+                    if root.focus-value {
+                        self.focus();
+                        self.select-all();
+                    }
+                }
                 changed draft => { if self.text != self.draft { self.text = self.draft; } }
                 private property <int> activate: root.autofocus;
                 changed activate => { if self.activate > 1 && !decrease.enabled { self.focus(); } }
@@ -239,8 +246,8 @@ export component LevelPicker inherits VerticalLayout {
             if root.unit != "": Caption { text: root.unit; width: self.preferred-width; }
         }
         if root.reviewing: Label {
-            text: root.previous + "  →  " + root.reading;
-            color: root.changed-value ? Theme.focus : Theme.text;
+            text: root.changed-value ? root.previous + "  →  " + root.reading : root.previous;
+            color: root.changed-value ? Theme.text : Theme.subtle;
             font-size: root.selection < 0 ? 13px : 18px;
             font-weight: 600;
             horizontal-alignment: center;
@@ -258,6 +265,13 @@ export component LevelPicker inherits VerticalLayout {
     rail := LevelRail {
         accessible-id: root.reviewing ? "review-level-picker" : "level-picker";
         accessible-label: root.label + " · " + root.reading;
+        // The draft may be between hardware steps or only partly typed.
+        private property <int> saved-selection;
+        private property <string> saved-text;
+        drag-started => {
+            self.saved-selection = root.selection;
+            self.saved-text = root.typed;
+        }
         values: root.values;
         position: root.selection >= 0 && root.selection < root.values.length ? root.values[root.selection]
             : root.typed.is-float() ? root.typed.to-float() : root.reported;
@@ -265,22 +279,27 @@ export component LevelPicker inherits VerticalLayout {
         adjust(index) => { root.pick(index, !self.dragging); }
         released => { if root.reviewing { root.settle(root.selection, true); } }
         accept-level => { if root.changed-value { root.preview(); } }
-        abandon => { root.pick(root.initial, true); }
+        abandon => {
+            if root.reviewing { root.settle(self.saved-selection, true); }
+            else { root.edit(self.saved-text, self.saved-selection); }
+        }
     }
     HorizontalLayout {
         Caption { text: root.levels.length > 0 ? root.levels[0] + root.unit : ""; }
         Caption { text: root.levels.length > 0 ? root.levels[root.levels.length - 1] + root.unit : ""; horizontal-alignment: right; }
     }
-    init => { if !root.reviewing { rail.focus(); } }
-    // Start on the keyboard-adjustable rail. When Tab wraps from the footer,
-    // visit the first enabled control, including the input at minimum.
+    init => { if !root.reviewing && !root.focus-value { rail.focus(); } }
+    // The tray percentage opens the input. Other entry points start on
+    // the rail. Tab from the footer returns to the first enabled control.
     changed autofocus => {
+        if root.autofocus == 1 && root.focus-value { return; }
         if root.reviewing || root.autofocus == 1 { rail.focus(); }
         else if decrease.enabled { decrease.focus(); }
     }
 }
 
 export component Editor inherits FocusScope {
+    in property <bool> focus-value;
     in property <string> name;
     in property <string> error;
     in property <string> issue;
@@ -373,6 +392,7 @@ export component Editor inherits FocusScope {
                 if root.discrete: LevelPicker {
                     label: Words.title(root.name);
                     values: root.fields.level-values;
+                    focus-value: root.focus-value;
                     reported: root.fields.reported-level;
                     previous: root.fields.reported-label;
                     levels: root.options;

@@ -1,78 +1,35 @@
 import { Brightness, LevelChange } from "levels.slint";
 import { AutomationBar } from "automation.slint";
-import { ColorPalette } from "lighting.slint";
-import { HomeItem, Theme, Action, Button, Words, Label, NumberLabel, Caption, Metric, Row, Choice, GraphicsState } from "components.slint";
+import { ColorPalette, RgbCodec } from "lighting.slint";
+import { HomeItem, Theme, Action, SwitchTrack, Button, Words, Label, Caption, Row, Choice, GraphicsState } from "components.slint";
 import { Mark, Arrow, Quick, ModeBar, QuickState } from "flyout.slint";
 
-// Stay reachable while a long list of hardware controls scrolls.
-export component Readouts inherits Action {
-    in property <[Metric]> metrics;
-    accessible-id: "quick-monitor";
-    hint: Words.title("monitoring");
-    background: Theme.background;
-    HorizontalLayout {
-        padding-left: 2px;
-        padding-right: 7px;
-        cross-axis-alignment: center;
-        for metric[i] in root.metrics: item := Rectangle {
-            preferred-width: 0px;
-            horizontal-stretch: 1;
-            private property <color> ink: metric.warmth > 0.5
-                ? Theme.error.mix(Theme.warning, 2 * metric.warmth - 1)
-                : Theme.warning.mix(Theme.text, 2 * metric.warmth);
-            if i > 0: Rectangle { x: 0px; width: 1px; height: 15px; background: Theme.border; }
-            HorizontalLayout {
-                cross-axis-alignment: center;
-                alignment: center;
-                spacing: 4px;
-                Image {
-                    source: Quick.icon(metric.icon);
-                    colorize: metric.warmth > 0 ? item.ink : Theme.subtle;
-                    width: 16px;
-                    height: 16px;
-                }
-                if metric.icon != "cooling": Caption { text: metric.title; font-size: 11px; }
-                NumberLabel {
-                    text: metric.value + (metric.unit == "°C" ? metric.unit : "");
-                    font-weight: 600;
-                    font-size: metric.value.character-count > 4 ? 11px : 13px;
-                    color: item.ink;
-                }
-                if metric.unit == "RPM": Caption { text: metric.unit; font-size: 10px; }
-            }
-        }
-        Arrow {}
-    }
-}
-
 component Presets inherits Rectangle {
-    in property <string> device;
-    in property <bool> prominent;
     in property <string> name;
+    in property <string> device;
     in property <[Choice]> choices;
     in property <bool> busy;
-    private property <int> focus-target: -1;
+    in property <bool> restart;
+    private property <bool> thermal: name == "thermal_profile";
+    private property <bool> gpu: name == "gpu";
+    in-out property <int> focus-target: -1;
     callback submit(string);
-    pure function title(key: string) -> string {
-        if root.name == "gpu" {
-            if key == "eco" { return @tr("iGPU"); }
-            if key == "auto" { return @tr("Auto"); }
-        }
-        return Words.title(key);
-    }
-    height: 32px;
+
+    height: 36px;
     border-radius: 10px;
     background: Theme.background;
     HorizontalLayout {
         padding: 2px;
         spacing: 2px;
         for choice[i] in root.choices: item := Action {
-            private property <string> text: root.title(choice.label);
+            private property <string> text: root.gpu && choice.label == "eco" ? @tr("iGPU")
+                : root.gpu && choice.label == "auto" ? @tr("Auto") : Words.title(choice.label);
+            private property <bool> reboot: root.gpu && !choice.selected && (root.restart || choice.label == "discrete");
             group-index: i;
             group-size: root.choices.length;
             focus-target <=> root.focus-target;
             accessible-id: "quick-" + root.name + "-" + (root.device == "" ? "" : root.device + "-")
-                + (root.name == "gpu" ? choice.label : "" + i);
+                + (root.gpu ? choice.label : "" + i);
             accessible-role: radio-button;
             accessible-checkable: true;
             accessible-checked: choice.selected;
@@ -81,28 +38,31 @@ component Presets inherits Rectangle {
             border-radius: 7px;
             selected: choice.selected;
             marked: true;
-            prominent: root.prominent;
+            action-token: choice.selected ? "" : choice.token;
             enabled: !root.busy && choice.token != "";
             opacity: choice.token == "" ? 0.55 : 1;
-            hint: root.name == "gpu" ? Quick.gpu(choice.label) + " · " + Quick.subtitle(choice.label) : item.text;
-            accessible-label: Words.title(root.name == "gpu" ? "gpu_switch" : root.name)
+            hint: root.gpu ? Quick.gpu(choice.label) + " · " + Quick.subtitle(choice.label)
+                + (item.reboot ? " · " + @tr("Restart to switch") : "") : item.text;
+            accessible-label: Words.title(root.gpu ? "gpu_switch" : root.name)
                 + (root.device == "" ? "" : " · " + Words.title(root.device)) + " · " + item.hint;
             Tooltip { text: @markdown("\{item.hint}"); }
-            clicked => { if !choice.selected { root.submit(choice.token); } }
+            init => { if !root.thermal && self.enabled && choice.selected { self.focus(); } }
+            clicked => { if self.action-token != "" { root.submit(self.action-token); } }
             HorizontalLayout {
                 alignment: center;
                 cross-axis-alignment: center;
-                spacing: 7px;
-                if root.name == "thermal_profile" || (root.name == "gpu" && root.choices.length <= 2): Mark {
+                spacing: 5px;
+                if root.thermal && root.choices.length <= 3: Mark {
                     kind: choice.label;
-                    ink: item.selected ? (item.prominent ? Theme.brand : Theme.text) : Theme.subtle;
+                    width: 17px;
+                    height: 17px;
+                    ink: item.selected ? Theme.text : Theme.subtle;
                 }
                 Label {
                     text: item.text;
                     color: item.selected ? Theme.text : Theme.subtle;
                     font-weight: item.selected ? 650 : 500;
-                    font-size: root.name == "thermal_profile" ? 13px
-                        : root.choices.length >= 3 && root.name != "gpu" && item.text.character-count > 5 ? 11px : 12.5px;
+                    font-size: root.thermal ? 13px : item.text.character-count > 7 && root.choices.length > 2 ? 11px : 12.5px;
                     horizontal-alignment: center;
                 }
             }
@@ -110,197 +70,228 @@ component Presets inherits Rectangle {
     }
 }
 
-component GraphicsControl inherits VerticalLayout {
-    in property <GraphicsState> data;
-    in property <bool> prominent;
-    in property <bool> busy;
-    callback details();
-    callback submit(string);
-    private property <bool> editable: data.choices.length > 0 && data.choices.length <= 4;
-    private property <bool> restart: data.thinkpad || data.current == "discrete";
-    private property <string> active: Quick.gpu(data.current);
-    private property <string> status: data.pending != "" ? Words.title(data.status) + " · " + Quick.gpu(data.pending)
-        : data.authorize ? Words.title("enable_controls")
-        : data.hint == "gpu_connect_ac" ? Words.title("gpu_connect_ac")
-        : data.current == "unknown" ? Words.title(data.status)
-        : data.status != "available" ? active + " · " + Words.title(data.status) : active;
-    spacing: 2px;
-    Action {
-        height: root.editable ? 33px : 49px;
-        accessible-id: "quick-details-gpu";
-        enabled: !root.busy;
-        hint: Words.title("gpu_switch") + " · " + root.status;
-        clicked => { root.details(); }
-        HorizontalLayout {
-            padding-left: 3px;
-            padding-right: 4px;
-            cross-axis-alignment: center;
-            spacing: 8px;
-            Mark { kind: "gpu"; ink: Theme.subtle; }
-            Label { text: Words.title("gpu_switch"); font-weight: 550; width: self.preferred-width; }
-            Arrow {}
-            Rectangle { horizontal-stretch: 1; }
-            if !root.editable: Caption {
-                text: root.status;
-                max-width: root.width * 0.49;
-                wrap: word-wrap;
-                horizontal-alignment: right;
-                color: root.data.status == "available" ? Theme.subtle : Theme.status-ink(root.data.status);
-            }
-            if root.editable && root.data.policy == "auto": Caption { text: root.active; }
-            if root.editable && (root.restart || root.data.offers-discrete) && root.data.policy != "auto": Image {
-                source: @image-url("assets/icons/refresh-cw.svg");
-                colorize: Theme.subtle;
-                width: 13px;
-                height: 13px;
-            }
-            if root.editable && root.restart: Caption {
-                text: @tr("Restart to switch");
-                color: Theme.warning;
-            }
-            if root.editable && !root.restart && root.data.offers-discrete: Caption {
-                text: @tr("dGPU requires restart");
-                color: Theme.subtle;
-            }
-        }
-    }
-    if root.editable: Presets {
-        height: root.prominent ? 45px : 35px;
-        prominent: root.prominent;
-        name: "gpu";
-        choices: root.data.choices;
-        busy: root.busy;
-        submit(token) => { root.submit(token); }
-    }
-}
-
+// The summary and its choices occupy the same row. Opening a selector
+// cannot move a bottom-anchored window or displace a neighboring control.
 component Shortcut inherits Rectangle {
-    in property <Row> channel;
-    in property <bool> windows-plan;
+    in property <HomeItem> item;
+    in property <QuickState> data;
     in property <bool> busy;
-    in property <bool> last;
-    in property <bool> show-device;
-    in property <bool> spacious;
+    in-out property <string> picker;
+    in-out property <LevelChange> level-draft;
     callback submit(string);
     callback details();
-    private property <string> kind: channel.name;
-    private property <int> count: channel.choices.length;
-    private property <bool> cooling: kind == "fan_curve" || kind == "pump_mode";
-    private property <bool> stacked: (kind == "rgb_effect" || kind == "thermal_profile") && count > 1 && count <= 4;
-    private property <bool> colors: kind == "rgb_color" && count > 0;
-    private property <bool> slider: kind == "display_brightness" && count > 1;
-    private property <bool> presets: count > 1 && count <= (kind == "keyboard_backlight" ? 5 : 4) && !slider && !cooling && !colors
-        && kind != "performance_profile";
-    private property <bool> single: cooling && count == 1 && !channel.choices[0].selected;
-    private property <bool> details-only: !(presets || slider || single || colors);
-    private property <string> title: cooling ? Words.title(channel.detail)
-        : windows-plan ? Words.title("windows.power_scheme") : Words.quick-title(kind);
-    private property <string> current: channel.literal-value ? channel.value : Words.title(channel.value);
-    in-out property <LevelChange> level-draft;
-    private property <string> note: stacked && channel.notice != "" ? Words.title(channel.notice)
-        : channel.status == "compatibility" ? ""
-        : channel.status != "available" ? Words.title(channel.status)
-        : channel.value == "command" ? ""
-        : cooling ? current : !details-only && !stacked && !slider && !channel.has-preset ? current : "";
-    // Keep a single control column, allowing for longer English labels.
-    private property <length> space: min(207px, root.width * (@tr("en") == "zh" ? 0.63 : 0.55));
-    height: stacked ? 81px : cooling ? 69px : spacious ? 51px : 45px;
 
-    Action {
+    private property <bool> gpu: item.kind == "gpu_switch";
+    private property <bool> power: item.kind == "performance_profile";
+    private property <string> kind: gpu ? "gpu" : item.kind;
+    private property <Row> channel: power ? data.mode : gpu ? {} : data.shortcuts[item.index];
+    private property <GraphicsState> graphics: data.graphics;
+    private property <[Choice]> choices: gpu ? graphics.choices : channel.choices;
+    private property <int> count: choices.length;
+    private property <bool> cooling: kind == "fan_curve" || kind == "pump_mode";
+    private property <bool> single: cooling && count == 1 && !choices[0].selected;
+    private property <bool> toggle: channel.toggle-token != "";
+    private property <bool> slider: kind == "display_brightness" && count > 1;
+    private property <bool> thermal: kind == "thermal_profile" && count > 1 && count <= 4;
+    private property <bool> colors: kind == "rgb_color" && count > 0;
+    private property <bool> selectable: colors || (!power && !slider && !toggle && !thermal && !cooling
+        && count >= (gpu ? 1 : 2) && count <= (kind == "keyboard_backlight" ? 5 : 4));
+    private property <bool> editing: selectable && picker == item.key;
+    private property <int> focus-target: -1;
+    private property <string> device: item.multiple && !cooling ? channel.detail : "";
+    private property <string> id: kind + (item.multiple || cooling ? "-" + channel.detail : "");
+    private property <string> title: cooling ? Words.title(channel.detail)
+        : kind == "keyboard_backlight" || kind == "battery_charge_threshold" ? Words.title(kind)
+        : power && data.windows-plan ? Words.title("windows.power_scheme") : Words.quick-title(item.kind);
+    private property <string> status: gpu ? graphics.status : channel.status;
+    private property <string> value: gpu ? self.graphics-value()
+        : channel.literal-value ? channel.value : Words.title(channel.value);
+    private property <color> swatch: kind == "rgb_color" ? RgbCodec.decode(channel.value) : transparent;
+    private property <string> notice: channel.notice != "" ? Words.title(channel.notice)
+        : gpu && selectable && (graphics.thinkpad || graphics.current == "discrete") ? @tr("Restart to switch")
+        : gpu && graphics.offers-discrete ? @tr("dGPU requires restart") : "";
+    private property <bool> warning: status != "" && status != "available" && status != "read_only";
+    private property <string> detail: cooling ? value : (device == "" ? "" : Words.title(device))
+        + (device != "" && notice != "" ? " · " : "") + notice;
+    private property <string> hint: title + (detail == "" ? "" : " · " + detail)
+        + (value == "" || cooling ? "" : " · " + value) + (status == "available" || status == "" ? "" : " · " + Words.title(status));
+    pure function graphics-value() -> string {
+        if graphics.pending != "" { return Words.title(graphics.status) + " · " + Quick.gpu(graphics.pending); }
+        if graphics.authorize { return Words.title("enable_controls"); }
+        if graphics.hint == "gpu_connect_ac" { return Words.title("gpu_connect_ac"); }
+        if graphics.policy == "auto" {
+            return @tr("Auto") + (graphics.current == "unknown" ? "" : " · " + Words.title(graphics.current));
+        }
+        if graphics.current == "unknown" { return Words.title(graphics.status == "available" ? "unknown" : graphics.status); }
+        return Words.title(graphics.current);
+    }
+    changed editing => {
+        if !root.editing && root.picker == "" && !root.busy && root.level-draft.kind == "" { summary.focus(); }
+    }
+    function close-picker() { root.picker = ""; }
+    function choose(token: string) {
+        root.close-picker();
+        root.submit(token);
+    }
+
+    height: thermal ? 76px : detail != "" && !gpu ? 50px : 42px;
+    summary := Action {
+        visible: !root.editing;
         x: 0px;
         y: 0px;
-        height: root.stacked ? 38px : root.height - 1px;
-        width: root.details-only || root.stacked ? root.width : root.width - (root.single ? 107px : root.space + 4px);
-        accessible-id: "quick-details-" + root.kind + (root.show-device || root.cooling ? "-" + root.channel.detail : "");
+        height: root.thermal ? 36px : root.height;
+        width: root.slider ? (root.device == "" ? 36px : 115px) : root.width - (root.single ? 105px : root.toggle ? 56px : 0px);
+        accessible-id: (root.selectable ? "quick-open-" : "quick-details-") + root.id;
+        action-token: root.item.key;
+        hint: root.toggle ? @tr("Details") + " · " + root.hint : root.hint;
         enabled: !root.busy;
-        hint: root.title + (root.show-device ? " · " + Words.title(root.channel.detail) : "") + " " + root.current
-            + (root.channel.notice == "" ? "" : " · " + Words.title(root.channel.notice));
         Tooltip { text: @markdown("\{parent.hint}"); }
-        clicked => { root.details(); }
+        clicked => {
+            if root.selectable { root.picker = root.item.key; }
+            else { root.details(); }
+        }
         HorizontalLayout {
-            padding-left: 3px;
-            padding-right: 3px;
+            padding-left: 6px;
+            padding-right: 5px;
             cross-axis-alignment: center;
-            spacing: 6px;
-            Mark { kind: root.kind; width: 20px; height: 20px; ink: Theme.subtle; }
-            VerticalLayout {
+            spacing: 10px;
+            if !root.thermal: Mark { kind: root.kind; width: 18px; height: 18px; ink: Theme.subtle; }
+            if !root.slider || root.device != "": VerticalLayout {
                 height: self.preferred-height;
                 horizontal-stretch: 1;
+                min-width: 0px;
                 spacing: 2px;
-                HorizontalLayout {
-                    spacing: 2px;
-                    cross-axis-alignment: center;
-                    Label { text: root.title; font-weight: 550; max-width: self.preferred-width; }
-                    if !root.details-only && !root.stacked && !root.cooling: Arrow {}
-                    Rectangle { horizontal-stretch: 1; }
+                Label {
+                    text: root.slider ? Words.title(root.device) : root.title;
+                    font-size: 13.5px;
+                    font-weight: 500;
                 }
-                if root.show-device || root.note != "": Caption {
-                    text: (root.show-device ? Words.title(root.channel.detail) : "")
-                        + (root.show-device && root.note != "" ? " · " : "") + root.note;
-                    font-size: 11px;
-                }
+                if !root.slider && !root.gpu && root.detail != "": Caption { text: root.detail; font-size: 11px; }
             }
-            if root.channel.status == "compatibility": Caption {
-                text: Words.title(root.channel.status);
-                color: Theme.warning;
+            if root.swatch.alpha > 0: Rectangle {
+                width: 15px;
+                height: 15px;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: root.swatch;
             }
-            if root.cooling && root.channel.reading != "": NumberLabel {
-                text: root.channel.reading;
-                font-size: 12px;
-                color: Theme.subtle;
+            if !root.slider && !root.toggle && !root.cooling && root.value != "" && !root.thermal: Caption {
+                text: root.value;
+                color: root.warning ? Theme.status-ink(root.status) : Theme.subtle;
+                horizontal-alignment: right;
+                max-width: summary.width * 0.5;
             }
-            if root.details-only || (root.stacked && !root.channel.has-preset && root.channel.value != "command"): Caption { text: root.current; }
-            if root.details-only || root.stacked: Arrow {}
+            if !root.gpu && root.warning: Caption {
+                text: Words.title(root.status);
+                color: Theme.status-ink(root.status);
+            }
+            if root.cooling && root.channel.reading != "": Caption { text: root.channel.reading; }
+            if !root.slider && !root.toggle && !root.single: Arrow {}
         }
     }
+    if root.toggle: Action {
+        x: parent.width - self.width;
+        width: 52px;
+        height: 36px;
+        accessible-id: "quick-toggle-" + root.id;
+        accessible-role: switch;
+        accessible-checkable: true;
+        accessible-checked: root.channel.value == "enabled";
+        action-token: root.channel.toggle-token;
+        hint: Words.title(self.accessible-checked ? "disable" : "enable") + " · " + root.title
+            + (root.device == "" ? "" : " · " + Words.title(root.device));
+        accessible-label: root.title + (root.device == "" ? "" : " · " + Words.title(root.device));
+        enabled: !root.busy;
+        opacity: self.enabled ? 1 : 0.55;
+        clicked => { root.choose(self.action-token); }
+        Tooltip { text: @markdown("\{parent.hint}"); }
+        SwitchTrack { checked: parent.accessible-checked; }
+    }
     if root.slider: Brightness {
-        x: root.width - root.space;
-        width: root.space;
-        height: 34px;
+        x: summary.width + 5px;
+        width: parent.width - self.x;
+        height: 36px;
         busy: root.busy;
         channel: root.channel;
-        device: root.show-device ? root.channel.detail : "";
+        device: root.device;
         level-draft <=> root.level-draft;
         submit(token) => { root.submit(token); }
     }
-    if root.colors: ColorPalette {
-        x: root.width - root.space;
-        width: root.space;
-        height: 36px;
-        alignment: space-around;
-        choices: root.channel.choices;
-        quick: true;
-        title: root.title;
-        device: root.show-device ? root.channel.detail : "";
-        busy: root.busy;
-        submit(token) => { root.submit(token); }
-    }
-    if root.presets: Presets {
-        device: root.show-device ? root.channel.detail : "";
-        y: root.stacked ? 38px : (root.height - self.height) / 2;
-        x: root.width - self.width;
-        width: root.stacked ? root.width : root.space;
-        height: root.stacked ? 36px : 32px;
+    if root.thermal: Presets {
+        y: 37px;
+        width: parent.width;
         name: root.kind;
-        choices: root.channel.choices;
+        choices: root.choices;
         busy: root.busy;
         submit(token) => { root.submit(token); }
     }
     if root.single: Button {
         x: parent.width - self.width;
-        height: 34px;
-        width: 100px;
-        accessible-id: "quick-" + root.kind + "-" + root.channel.detail;
-        label: root.channel.choices[0].literal ? root.channel.choices[0].label : Words.title(root.channel.choices[0].label);
-        enabled: !root.busy && root.channel.choices[0].token != "";
-        clicked => { root.submit(root.channel.choices[0].token); }
+        height: 32px;
+        width: 98px;
+        accessible-id: "quick-" + root.id;
+        label: root.choices[0].literal ? root.choices[0].label : Words.title(root.choices[0].label);
+        action-token: root.choices[0].token;
+        enabled: !root.busy && self.action-token != "";
+        clicked => { root.choose(self.action-token); }
     }
-    if !root.last: Rectangle {
-        x: 31px;
-        y: parent.height - 1px;
-        width: parent.width - 34px;
-        height: 1px;
-        background: Theme.border;
+    if root.editing: HorizontalLayout {
+        spacing: 4px;
+        cross-axis-alignment: center;
+        Action {
+            width: 32px;
+            height: 34px;
+            accessible-id: "quick-back-" + root.id;
+            group-size: root.count;
+            focus-target <=> root.focus-target;
+            // A reported selection takes focus when its button is created.
+            // Without readback, Enter must never send the first command.
+            init => { self.focus(); }
+            hint: @tr("Back") + " · Esc";
+            clicked => { root.close-picker(); }
+            Tooltip { text: @markdown("\{parent.hint}"); }
+            Mark { kind: "back"; width: 18px; height: 18px; ink: Theme.subtle; }
+        }
+        if root.colors: ColorPalette {
+            height: 36px;
+            horizontal-stretch: 1;
+            alignment: space-around;
+            choices: root.choices;
+            quick: true;
+            focus-target <=> root.focus-target;
+            title: root.title;
+            device: root.device;
+            busy: root.busy;
+            submit(token) => { root.choose(token); }
+        }
+        if !root.colors: Presets {
+            horizontal-stretch: 1;
+            name: root.kind;
+            focus-target <=> root.focus-target;
+            device: root.device;
+            choices: root.choices;
+            restart: root.gpu && (root.graphics.thinkpad || root.graphics.current == "discrete");
+            busy: root.busy;
+            submit(token) => { root.choose(token); }
+        }
+        Action {
+            accessible-id: "quick-details-" + root.id;
+            group-index: root.count;
+            group-size: root.count;
+            focus-target <=> root.focus-target;
+            width: 32px;
+            height: 34px;
+            hint: @tr("Details") + " · " + root.hint;
+            Tooltip { text: @markdown("\{parent.hint}"); }
+            clicked => { root.picker = ""; root.details(); }
+            HorizontalLayout {
+                cross-axis-alignment: center;
+                alignment: center;
+                spacing: 3px;
+                for i in 3: Rectangle { width: 3px; height: 3px; border-radius: 2px; background: Theme.subtle; }
+            }
+        }
     }
 }
 
@@ -312,15 +303,18 @@ export component Home inherits VerticalLayout {
     callback submit(string);
     in property <[HomeItem]> items;
     in-out property <LevelChange> level-draft;
+    in-out property <string> picker;
     private property <bool> automation: data.automation.status != "";
-    if root.automation && (root.items.length == 0 || root.items[0].kind != "performance_profile"): AutomationBar {
+    private property <bool> mode-first: items.length > 0 && items[0].kind == "performance_profile";
+    private property <bool> modes: data.mode.has-preset && data.mode.choices.length <= 6;
+    spacing: 2px;
+    if root.automation && !root.mode-first: AutomationBar {
         data: root.data.automation;
         busy: root.busy;
         inspect(name) => { root.locate("rule", name); }
         navigate(name) => { root.navigate(name); }
         submit(token) => { root.submit(token); }
     }
-    private property <bool> modes: data.mode.has-preset && data.mode.choices.length <= 6;
     for item[i] in root.items: VerticalLayout {
         if item.kind == "performance_profile" && root.modes && root.data.windows-plan: Caption {
             text: Words.title("windows.power_scheme");
@@ -333,60 +327,25 @@ export component Home inherits VerticalLayout {
             busy: root.busy;
             submit(token) => { root.submit(token); }
         }
-        if item.kind == "performance_profile" && !root.modes: Shortcut {
-            channel: root.data.mode;
-            windows-plan: root.data.windows-plan;
+        if item.kind != "performance_profile" || !root.modes: Shortcut {
+            item: root.items[i];
+            data: root.data;
             busy: root.busy;
-            details => { root.navigate("performance"); }
+            picker <=> root.picker;
+            level-draft <=> root.level-draft;
+            submit(token) => { root.submit(token); }
+            details => {
+                if item.kind == "gpu_switch" { root.navigate("gpu"); }
+                else if item.kind == "performance_profile" { root.navigate("performance"); }
+                else { root.locate(item.kind, item.device); }
+            }
         }
-        if i == 0 && item.kind == "performance_profile" && root.automation: AutomationBar {
+        if i == 0 && root.mode-first && root.automation: AutomationBar {
             data: root.data.automation;
             busy: root.busy;
             inspect(name) => { root.locate("rule", name); }
             navigate(name) => { root.navigate(name); }
             submit(token) => { root.submit(token); }
-        }
-        if item.kind == "performance_profile" && root.modes && !(i == 0 && root.automation): Rectangle {
-            height: root.data.mode.choices.length > 4 ? 2px : 7px;
-        }
-        if item.kind == "gpu_switch": GraphicsControl {
-            data: root.data.graphics;
-            prominent: i == 0;
-            busy: root.busy;
-            submit(token) => { root.submit(token); }
-            details => { root.navigate("gpu"); }
-        }
-        if item.kind == "gpu_switch" && root.data.graphics.choices.length > 1: Rectangle { height: 5px; }
-        if item.kind != "performance_profile" && item.kind != "gpu_switch": Shortcut {
-            channel: root.data.shortcuts[item.index];
-            last: i == root.items.length - 1;
-            spacious: !root.automation && root.items.length <= 6;
-            level-draft <=> root.level-draft;
-            busy: root.busy;
-            show-device: item.multiple && item.kind != "fan_curve" && item.kind != "pump_mode";
-            submit(token) => { root.submit(token); }
-            details => { root.locate(item.kind, item.device); }
-        }
-    }
-    if root.data.usage.length > 0: VerticalLayout {
-        padding: 6px;
-        for metric in root.data.usage: HorizontalLayout {
-            height: 34px;
-            spacing: 10px;
-            cross-axis-alignment: center;
-            Caption { text: Words.title(metric.title); width: 56px; }
-            Rectangle {
-                height: 5px;
-                border-radius: 3px;
-                background: Theme.border;
-                Rectangle {
-                    x: 0px;
-                    width: parent.width * metric.percent / 100;
-                    border-radius: 3px;
-                    background: Theme.control;
-                }
-            }
-            NumberLabel { text: metric.value + "%"; width: 55px; horizontal-alignment: right; }
         }
     }
 }

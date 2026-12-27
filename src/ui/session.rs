@@ -32,6 +32,14 @@ fn edited_target(mut target: Target, action: &Action) -> Option<Target> {
 }
 
 impl App {
+    fn action_error(&self, ui: &Flyout, message: &str) {
+        if self.editing.borrow().is_some() {
+            ui.set_validation_error(message.into());
+        } else {
+            ui.set_error(message.into());
+        }
+    }
+
     fn disconnect(&self, ui: &Flyout, message: &str) {
         if ui.get_online()
             && ui.get_device_page()
@@ -68,6 +76,7 @@ impl App {
         ui.set_timestamp("".into());
         ui.set_home_items(Default::default());
         ui.set_home_visible(Default::default());
+        ui.set_picker(Default::default());
         ui.set_control_targets(Default::default());
         ui.set_guidance(Default::default());
         ui.set_data(Default::default());
@@ -127,12 +136,7 @@ impl App {
         } else if invalid {
             self.invalidate_review();
             self.queued.take();
-            let message = "Settings changed after preview. Review the current values.";
-            if self.editing.borrow().is_some() {
-                ui.set_validation_error(message.into());
-            } else {
-                ui.set_error(message.into());
-            }
+            self.action_error(ui, review::STALE);
         }
         transition
     }
@@ -141,13 +145,15 @@ impl App {
         let Some(ui) = self.ui.upgrade() else { return };
         let poll = matches!(request.action, Action::Status);
         let sample = poll || matches!(request.action, Action::Probe);
+        let disconnected =
+            response.snapshot.is_none() && (sample || matches!(response.code, 5 | 8 | 9 | 12));
         if !self.updater.replacing.get() {
             ui.set_activity(Activity::Idle);
         }
         let transition = if let Some(s) = response.snapshot.as_ref() {
             self.observe_session(&ui, s, sample)
         } else {
-            if sample || matches!(response.code, 5 | 8 | 9 | 12) {
+            if disconnected {
                 self.disconnect(&ui, &response.message);
             }
             Transition::Stable
@@ -158,8 +164,10 @@ impl App {
         if transition != Transition::Stable && super::flyout::cancel_on_hide(&request)
             || transition == Transition::Machine && request.confirmed
         {
-            ui.set_error("Settings changed after preview. Review the current values.".into());
-        } else if !poll && (!sample || response.success) {
+            self.action_error(&ui, review::STALE);
+        } else if !poll && (!disconnected || request.confirmed) {
+            // A failed read belongs to the offline view until reconnection.
+            // A submitted write still needs its own outcome.
             self.present(&ui, &request, &response);
         }
         // Reviews above must inspect the original reply. Inventory rows and
@@ -202,13 +210,17 @@ impl App {
         if request.dry_run && ui.get_levels().labels.row_count() > 0 {
             self.invalidate_review();
         }
+        if request.confirmed
+            && (response.success || response.outcome().is_pending())
+            && self.editing.borrow().is_some()
+        {
+            self.dismiss();
+        }
         // A receipt describes a finished attempt and cannot yield a new
         // confirmation, even when a service returned only a partial batch.
         if request.confirmed && !request.dry_run && request.action.controls_hardware() {
             let report = super::receipt::report(&request.action, response);
-            let attention = !response.success
-                || report.status == "changed_review"
-                || response.outcome().is_pending();
+            let attention = report.needs_attention(response);
             if attention {
                 self.invalidate_review();
                 ui.set_message("".into());
@@ -233,7 +245,7 @@ impl App {
         let gpu_change = matches!(&request.action, Action::Set { change } | Action::FirmwareGraphics { change } if change.kind == "gpu_switch");
         if !response.success {
             ui.set_message("".into());
-            ui.set_error(response.message.as_str().into());
+            self.action_error(ui, &response.message);
         }
         if let Action::ProfileShow { name } = &request.action
             && response.success
@@ -260,8 +272,11 @@ impl App {
                 return;
             }
             let pending = review::show(ui, request, response);
-            if let Some(confirm) = &pending {
-                ui.set_levels(super::tuning::preview(ui, confirm, response).unwrap_or_default());
+            if let Some(confirm) = &pending
+                && let Some(levels) = super::tuning::preview(ui, confirm, response)
+            {
+                ui.set_confirmable(levels.checked != levels.current);
+                ui.set_levels(levels);
             }
             self.pending.replace(pending);
         } else if response.success {

@@ -41,8 +41,7 @@ mod linux {
     use std::time::Duration;
     use tokio::time::{sleep, timeout};
     use zbus::{
-        Connection, Proxy, fdo::DBusProxy, names::BusName, proxy::MethodFlags,
-        zvariant::OwnedObjectPath,
+        Connection, OwnedObjectPath, Proxy, fdo::DBusProxy, names::BusName, proxy::MethodFlags,
     };
 
     const MANAGER: &str = "org.freedesktop.systemd1";
@@ -104,15 +103,21 @@ mod linux {
         }
     }
 
-    fn failure(name: &str) -> &'static str {
-        match name {
-            "org.freedesktop.systemd1.NoSuchUnit" => "service_missing",
-            "org.freedesktop.systemd1.UnitMasked" => "service_masked",
-            "org.freedesktop.DBus.Error.AccessDenied"
-            | "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired"
-            | "org.freedesktop.DBus.Error.AuthFailed" => "service_permission",
-            "org.freedesktop.DBus.Error.ServiceUnknown"
-            | "org.freedesktop.DBus.Error.NameHasNoOwner" => "service_bus",
+    fn failure(error: zbus::Error) -> &'static str {
+        use zbus::fdo::Error;
+        match error {
+            zbus::Error::FDO(error) => match *error {
+                Error::AccessDenied(_)
+                | Error::InteractiveAuthorizationRequired(_)
+                | Error::AuthFailed(_) => "service_permission",
+                Error::ServiceUnknown(_) | Error::NameHasNoOwner(_) => "service_bus",
+                _ => "service_failed",
+            },
+            zbus::Error::MethodError(name, ..) => match name.as_str() {
+                "org.freedesktop.systemd1.NoSuchUnit" => "service_missing",
+                "org.freedesktop.systemd1.UnitMasked" => "service_masked",
+                _ => "service_failed",
+            },
             _ => "service_failed",
         }
     }
@@ -135,14 +140,11 @@ mod linux {
         let _: OwnedObjectPath = manager
             .call_with_flags(
                 "StartUnit",
-                MethodFlags::AllowInteractiveAuth.into(),
+                MethodFlags::ALLOW_INTERACTIVE_AUTH,
                 &(UNIT, "fail"),
             )
             .await
-            .map_err(|err| match err {
-                zbus::Error::MethodError(name, _, _) => failure(name.as_str()),
-                _ => "service_failed",
-            })?
+            .map_err(failure)?
             .ok_or("service_failed")?;
         // StartUnit acknowledges a queued job. The packaged Type=dbus unit
         // becomes usable only once it owns its well-known bus name.
@@ -195,7 +197,7 @@ mod linux {
                     header
                         .primary()
                         .flags()
-                        .contains(Flags::AllowInteractiveAuth)
+                        .contains(Flags::ALLOW_INTERACTIVE_AUTH)
                 );
                 if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
                     return Err(zbus::fdo::Error::AccessDenied("Canceled".into()));
@@ -242,19 +244,12 @@ mod linux {
             assert!(address.starts_with("unix:"));
             let calls = Arc::new(AtomicUsize::new(0));
             let _server = Builder::address(address.as_str())
-                .unwrap()
                 .name(MANAGER)
-                .unwrap()
                 .serve_at(PATH, Manager(calls.clone()))
-                .unwrap()
                 .build()
                 .await
                 .unwrap();
-            let client = Builder::address(address.as_str())
-                .unwrap()
-                .build()
-                .await
-                .unwrap();
+            let client = Builder::address(address.as_str()).build().await.unwrap();
             assert_eq!(ensure_running(&client).await, Err("service_permission"));
             assert_eq!(ensure_running(&client).await, Ok(()));
             assert_eq!(ensure_running(&client).await, Ok(()));

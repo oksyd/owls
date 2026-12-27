@@ -1,6 +1,6 @@
 //! Fine tuning is still a preview. A changed thumb revokes the Apply button
 //! immediately. Only the device's fresh reply can authorize the new value.
-use super::{Action, App, Flyout, LevelReview, Request, Response, Words, model, view};
+use super::{Action, App, Flyout, LevelReview, Request, Response, Words, model, review, view};
 use crate::core::{Capability, Change, Snapshot, safety};
 use serde_json::Value;
 use slint::{ComponentHandle, Model, SharedString, TimerMode};
@@ -64,6 +64,11 @@ pub(super) fn preview(ui: &Flyout, confirm: &Request, reply: &Response) -> Optio
     let row = plain_row(reply)?;
     let (cap, values) = levels(reply.snapshot.as_ref()?, change)?;
     let checked = values.iter().position(|v| change.value == *v)? as i32;
+    let previous = row["previous"].as_i64()?;
+    let current = values
+        .iter()
+        .position(|&v| v == previous)
+        .map_or(-1, |i| i as i32);
     let title = |key: &str| ui.global::<Words>().invoke_title(key.into());
     let name = title(&change.kind);
     let device = change.device.as_deref()?;
@@ -73,7 +78,8 @@ pub(super) fn preview(ui: &Flyout, confirm: &Request, reply: &Response) -> Optio
         } else {
             format!("{name} · {}", title(device)).into()
         },
-        previous: label(ui, &cap, row["previous"].as_i64()?),
+        previous: label(ui, &cap, previous),
+        current,
         values: model(values.iter().map(|&v| v as f32)),
         labels: model(values.into_iter().map(|v| label(ui, &cap, v))),
         checked,
@@ -85,16 +91,16 @@ impl App {
     pub(super) fn tune(self: &Rc<Self>, index: i32, settled: bool) {
         let Some(ui) = self.ui.upgrade() else { return };
         let mut levels = ui.get_levels();
-        let Some(label) = levels.labels.row_data(index as usize) else {
-            return;
-        };
-        if ui.get_busy() || self.pending.borrow().is_none() {
+        if index as usize >= levels.values.row_count()
+            || ui.get_busy()
+            || self.pending.borrow().is_none()
+        {
             return;
         }
         self.recheck.stop();
         levels.selection = index;
         let reviewed = index == levels.checked;
-        let unchanged = label == levels.previous;
+        let unchanged = index == levels.current;
         ui.set_levels(levels);
         ui.set_confirmable(reviewed && !unchanged);
         if !settled || reviewed || unchanged {
@@ -135,7 +141,7 @@ impl App {
         }) else {
             drop(pending);
             self.invalidate_review();
-            ui.set_error("Settings changed after preview. Review the current values.".into());
+            ui.set_error(review::STALE.into());
             return;
         };
         let Some(value) = values.get(selected.selection as usize) else {

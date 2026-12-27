@@ -57,8 +57,8 @@ pub(super) fn thermal_denied(state: &mut Snapshot) {
     });
 }
 
-// On M16 boards keep missing controls discoverable, without inferring a
-// writable endpoint from the model or replacing a more specific failure.
+// Missing base controls can indicate a driver problem. RGB is optional,
+// so only the keyboard probe may advertise it.
 pub(super) fn explain_missing(state: &mut Snapshot) {
     if !crate::hal::rog::m16(&state.device.model, &state.motherboard.model) {
         return;
@@ -76,18 +76,11 @@ pub(super) fn explain_missing(state: &mut Snapshot) {
             "HID",
             "Cannot identify a single keyboard brightness interface. Check HID devices and rescan.",
         ),
-        (
-            "rgb_color",
-            "keyboard",
-            "HID",
-            "Cannot identify a single keyboard lighting interface. Check HID devices and rescan.",
-        ),
     ] {
         if state
             .capabilities
             .iter()
             .any(|c| c.kind == kind && c.device == device)
-            || (kind == "rgb_color" && !lighting::color_keyboard(&state.motherboard.model))
         {
             continue;
         }
@@ -349,14 +342,14 @@ mod tests {
             ..Default::default()
         });
         explain_missing(&mut state);
-        assert_eq!(state.capabilities.len(), 3);
+        assert_eq!(state.capabilities.len(), 2);
         assert_eq!(state.capabilities[0].status, Status::PermissionDenied);
-        for cap in &state.capabilities[1..] {
-            assert_eq!(cap.status, Status::Unavailable);
-            assert!(!cap.condition.is_empty());
-            assert!(cap.current.is_null() && !cap.verified && !cap.writable);
-            assert!(!crate::core::safety::asus_command(cap));
-        }
+        let cap = &state.capabilities[1];
+        assert_eq!(cap.kind, "thermal_profile");
+        assert_eq!(cap.status, Status::Unavailable);
+        assert!(!cap.condition.is_empty());
+        assert!(cap.current.is_null() && !cap.verified && !cap.writable);
+        assert!(!crate::core::safety::asus_command(cap));
     }
 
     #[test]

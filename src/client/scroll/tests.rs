@@ -194,21 +194,14 @@ async fn preview_conflicts_and_readback_on_a_private_user_bus() {
     assert!(address.starts_with("unix:"));
     let device = Device::default();
     let _service = Builder::address(address.as_str())
-        .unwrap()
         .name(NAME)
-        .unwrap()
         .serve_at(format!("{PATH}/event7"), device.clone())
-        .unwrap()
         .build()
         .await
         .unwrap();
     let desktop = KWin {
         kernel: Arc::new(kernel),
-        bus: Builder::address(address.as_str())
-            .unwrap()
-            .build()
-            .await
-            .unwrap(),
+        bus: Builder::address(address.as_str()).build().await.unwrap(),
     };
     let mut request = Request::new(Action::Set {
         change: Change {

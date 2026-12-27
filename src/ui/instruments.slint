@@ -1,5 +1,41 @@
 import { Theme, Words, Panel, Label, NumberLabel, Caption, Metric } from "components.slint";
 
+// The sensor table already includes temperature and RPM. Keep utilization
+// alongside the chart without pushing it down by a full row per component.
+export component MonitoringSummary inherits HorizontalLayout {
+    in property <[Metric]> readings;
+    accessible-role: groupbox;
+    accessible-label: @tr("Utilization");
+    accessible-id: "monitoring-usage";
+    spacing: 12px;
+    height: 28px;
+    for metric in root.readings: VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 5px;
+        HorizontalLayout {
+            spacing: 4px;
+            Caption { text: Words.title(metric.title); }
+            NumberLabel {
+                text: metric.value;
+                width: self.preferred-width;
+                font-size: 12px;
+                font-weight: 600;
+            }
+        }
+        Rectangle {
+            height: 3px;
+            border-radius: 1.5px;
+            background: Theme.border;
+            Rectangle {
+                x: 0px;
+                width: parent.width * metric.percent / 100;
+                background: Theme.control;
+                border-radius: parent.border-radius;
+            }
+        }
+    }
+}
+
 // A fan's RPM does not tell us its rated maximum. Draw a scale only for
 // headers that actually report the current PWM duty.
 component Tachometer inherits HorizontalLayout {

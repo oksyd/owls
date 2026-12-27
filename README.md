@@ -17,21 +17,23 @@ Click the owl icon in the system tray. Open **All tools → Diagnostics** to see
 
 ## Adjust your hardware
 
-- **Quick controls** — Click the star beside a setting to add it to the tray panel or remove it. Use **Edit quick controls** to change the order.
+Switch performance modes and adjust brightness directly in the tray. Drag the slider or click the percentage to enter an exact value. For settings with a switch, click the switch to review a change or the label to see details. Select **Graphics mode** to see its presets. Choose **…** for details or press **Esc** to close the presets.
+
+- **Quick controls** — Open **All tools → Quick controls** to choose what appears in the panel and tray menu. You can also star a setting in search results or on its device page.
 - **Graphics** — If an app blocks a GPU switch, open **GPU processes** to see which apps use each GPU. Pin the panel to keep the list open while you close those apps. Press **F5** to check again, then retry the switch when ready.
-- **Profiles** — Review which settings will change and which already match before applying a profile.
+- **Profiles** — Open **All tools → Profiles** to review which settings will change and which already match before applying a profile.
 - **Automation** — Switch profiles on power, battery, or temperature events. Disable individual rules without deleting them.
-- **Monitoring** — Check temperatures, fan speeds, and battery health.
+- **Monitoring** — Open **All tools → Monitoring** for temperatures, fan speeds, and resource usage. Check battery health under **Battery**.
 
-Press **Ctrl+K** to browse tools with the arrow keys, or type a setting, device name, or refresh rate to search. Press **Enter** to open the selection or **Ctrl+D** to toggle a search result’s star. Searching and starring leave your hardware settings unchanged.
+Start typing a setting, device name, or refresh rate in the quick panel to search. Press **Ctrl+K** to browse all tools with the arrow keys. Press **Enter** to open the selection or **Ctrl+D** to toggle a search result’s star. Searching and starring leave your hardware settings unchanged.
 
-In **Edit quick controls**, press **Ctrl+↑** or **Ctrl+↓** to move the focused control. Use **Ctrl+Z** to undo a layout change and **Ctrl+Shift+Z** to redo it. Leaving the editor clears the layout history.
+In **Quick controls**, press **Ctrl+↑** or **Ctrl+↓** to move the focused control. Use **Ctrl+Z** to undo a layout change and **Ctrl+Shift+Z** to redo it. Leaving the editor clears the layout history.
 
 Press **Ctrl+Enter** to preview a profile, an imported TOML file, or an automation rule. Saving requires a separate confirmation.
 
-**Alt+Left** goes back one page. **Alt+Home** returns to quick controls. If the hardware service disconnects, search still finds settings, updates, and recent changes. Press **F5** to retry without clearing your search.
+**Alt+Left** goes back one page. **Alt+Home** returns to quick controls. In the tray, either shortcut closes the open presets. If the hardware service disconnects, search still finds settings, updates, and recent changes. Press **F5** to retry without clearing your search.
 
-In the custom level editor, type an exact supported value or use the arrow keys to step between levels. Press **Esc** while dragging the brightness slider to cancel. When **Undo** appears, press **Ctrl+Z** to restore the previous level.
+In the custom level editor, type an exact supported value or use the arrow keys to step between levels. Press **Esc** during a drag to restore the value you had before dragging. In an editor, this keeps your draft open. When **Undo** appears, press **Ctrl+Z** to restore the previous level.
 
 Open **All tools → Last change** to compare the previous value, your request, and the device reading. Use **Recent changes** and the arrow keys to browse the last ten manual adjustments. Select a setting marked with a chevron to reopen its controls. Opening a setting leaves the hardware unchanged. History stays in memory until you quit or switch devices.
 

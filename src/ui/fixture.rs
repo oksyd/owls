@@ -128,6 +128,16 @@ pub fn rog_tray(state: &mut Snapshot, authorized: bool) {
     });
 }
 
+/// A white keyboard still offers all four brightness levels.
+pub fn rog_backlight(state: &mut Snapshot) {
+    rog_tray(state, true);
+    state.device.model = "ROG Zephyrus M16".into();
+    state.motherboard.model = "GU603HM".into();
+    state
+        .capabilities
+        .retain(|cap| !cap.kind.starts_with("rgb_"));
+}
+
 /// A matching M16 with a responsive ATK device but no thermal presence flag.
 pub fn rog_compatibility(state: &mut Snapshot) {
     rog_tray(state, true);

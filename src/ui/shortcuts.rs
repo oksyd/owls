@@ -1,7 +1,9 @@
 //! Home preferences only store stable control identities. Never persist a
 //! hardware value, menu index, or serialized request as a shortcut.
 use super::super::QuickControls;
-use super::{Capability, Flyout, HomeItem, Snapshot, device_key, model, refresh};
+use super::{
+    Access, Capability, Flyout, HomeItem, Snapshot, channel_access, device_key, model, refresh,
+};
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Model, ModelRc};
 use std::collections::HashMap;
@@ -72,6 +74,18 @@ pub(super) fn ordered(
         *counts.entry(channel(&cap.kind)).or_insert(0) += 1;
         items.push(item(&cap.kind, &cap.device, index));
     }
+    // Start with the everyday control for each display and keyboard.
+    // Keep standalone refresh and lighting controllers directly accessible.
+    let adjustable = |kind: &str, device: &str| {
+        channels.iter().any(|cap| {
+            cap.kind == kind
+                && cap.device == device
+                && matches!(
+                    channel_access(snapshot, cap, false),
+                    Access::Writable | Access::Command
+                )
+        })
+    };
     let preferences: HashMap<_, _> = order
         .iter()
         .enumerate()
@@ -83,7 +97,11 @@ pub(super) fn ordered(
             .get(channel(&item.kind))
             .is_some_and(|&count| count > 1);
         item.hidden = preferences.get(&item.key).map_or_else(
-            || OPTIONAL.contains(&item.kind.as_str()),
+            || match item.kind.as_str() {
+                "display_refresh_rate" => adjustable("display_brightness", &item.device),
+                "rgb_effect" | "rgb_color" => adjustable("keyboard_backlight", &item.device),
+                kind => OPTIONAL.contains(&kind),
+            },
             |&(_, hidden)| hidden,
         );
     }
@@ -92,8 +110,14 @@ pub(super) fn ordered(
             .get(&item.key)
             .map_or(usize::MAX, |&(position, _)| position);
         // Group hidden controls in the editor without changing saved slots.
-        // New ROG presets still lead other controls without a saved position.
-        (item.hidden, position, item.kind != "thermal_profile")
+        // Direct controls come first among items without a saved position.
+        let priority = match item.kind.as_str() {
+            "thermal_profile" => 0,
+            "performance_profile" => 1,
+            "display_brightness" => 2,
+            _ => 3,
+        };
+        (item.hidden, position, priority)
     });
     items
 }

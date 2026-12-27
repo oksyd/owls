@@ -28,6 +28,7 @@ pub(super) fn browse_without_typing(runtime: &SnapshotRuntime) -> TestResult {
     select(Key::DownArrow, "battery")?;
     select(Key::End, "settings")?;
     assert!(ui.get_scroll_offset() > 0.);
+    select(Key::LeftArrow, "shortcuts")?;
     select(Key::UpArrow, "share")?;
     select(Key::UpArrow, "monitoring")?;
     select(Key::Home, "performance")?;
@@ -74,6 +75,18 @@ pub(super) fn tool_search_routes_without_writing(runtime: &SnapshotRuntime) -> T
         view::render(&ui, &state, page, &history, 1);
         runtime.render(window).map(|_| ())
     };
+    // Typing on the idle tray moves focus immediately, even if the next
+    // character arrives before the directory's first visible frame.
+    for query in ["GPU", "240Hz"] {
+        render("overview")?;
+        runtime.type_text(window, query)?;
+        assert_eq!(ui.get_page(), "all");
+        assert_eq!(ui.get_tool_query(), query);
+        render("all")?;
+        assert!(ui.get_results().row_count() > 0);
+        runtime.press_key(window, Key::Escape)?;
+        assert!(ui.get_tool_query().is_empty());
+    }
     render("overview")?;
     runtime.shortcut(window, &[Key::Control], 'k')?;
     assert_eq!(ui.get_page(), "all");
@@ -87,10 +100,64 @@ pub(super) fn tool_search_routes_without_writing(runtime: &SnapshotRuntime) -> T
         let found = ui.invoke_match_tools(ui.get_tools(), query.into());
         assert_eq!(found.row_data(0).unwrap().kind, kind, "{query}");
     }
-    for query in ["dGPU", "iGPU"] {
+    for query in [
+        "gpu",
+        "graphics",
+        "graphics mode",
+        "dGPU",
+        "iGPU",
+        "Eco",
+        "Ultimate",
+    ] {
         let hits = ui.invoke_match_tools(ui.get_tools(), query.into());
-        assert_eq!(hits.row_data(0).unwrap().page, "gpu");
+        assert_eq!(
+            hits.iter().filter(|t| t.page == "gpu").count(),
+            1,
+            "{query}"
+        );
+        let first = hits.row_data(0).unwrap();
+        assert_eq!(first.shortcut.key, "gpu_switch/", "{query}");
+        assert_eq!(
+            first.detail,
+            ui.global::<Words>().invoke_graphics("hybrid".into())
+        );
     }
+    // The first result is the actual control. Starring it changes only the layout.
+    view::shortcuts::bind(&ui, view::shortcuts::install);
+    runtime.type_text(window, "gpu")?;
+    for hidden in [true, false] {
+        runtime.shortcut(window, &[Key::Control], 'd')?;
+        render("all")?;
+        assert_eq!(
+            ui.get_results().row_data(0).unwrap().shortcut.hidden,
+            hidden
+        );
+        assert_eq!(ui.get_page(), "all");
+    }
+    let choice = ui.get_tool_choice();
+    assert_eq!(choice.page, "gpu");
+    slint::select_bundled_translation("zh")?;
+    render("all")?;
+    let result = ui.get_results().row_data(0).unwrap();
+    assert_eq!(
+        result.title,
+        ui.global::<Words>().invoke_title("gpu_switch".into())
+    );
+    let graphics = ui.invoke_match_tools(ui.get_tools(), "graphics mode".into());
+    assert_eq!(graphics.row_data(0).unwrap().page, "gpu");
+    assert_eq!(
+        ui.invoke_find_tool(ui.get_results(), ui.get_tool_query(), choice),
+        0
+    );
+    slint::select_bundled_translation("en")?;
+    let mut fixed = state.clone();
+    fixed.capabilities.retain(|c| c.kind != "gpu_switch");
+    view::render(&ui, &fixed, "all", &history, 1);
+    let plain = ui.get_results().row_data(0).unwrap();
+    assert_eq!(plain.title, "Graphics");
+    assert!(plain.shortcut.key.is_empty() && plain.detail.is_empty());
+    render("all")?;
+    runtime.press_key(window, Key::Escape)?;
     runtime.type_text(window, "display")?;
     let frame = runtime.render(window)?;
     let field = runtime.find_by_id(window, "tool-search")?.bounds();
@@ -157,8 +224,17 @@ pub(super) fn tool_search_routes_without_writing(runtime: &SnapshotRuntime) -> T
     render("overview")?;
     assert!(ui.get_tool_query().is_empty());
     slint::select_bundled_translation("zh")?;
-    render("all")?;
     let words = ui.global::<Words>();
+    let query = words.invoke_title("display_brightness".into());
+    runtime.type_text(window, &query)?;
+    assert_eq!(ui.get_tool_query(), query);
+    assert_eq!(ui.get_page(), "all");
+    render("all")?;
+    assert_eq!(
+        ui.get_results().row_data(0).unwrap().kind,
+        "display_brightness"
+    );
+    runtime.press_key(window, Key::Escape)?;
     for (term, kind) in [
         (
             words.invoke_quick_title("display_brightness".into()),
@@ -218,6 +294,9 @@ pub(super) fn tool_search_routes_without_writing(runtime: &SnapshotRuntime) -> T
         });
     }
     view::render(&ui, &state, "all", &history, 1);
+    let hits = ui.invoke_match_tools(ui.get_tools(), "gpu".into());
+    assert_eq!(hits.row_data(0).unwrap().page, "gpu");
+    assert!(hits.iter().any(|tool| tool.device == "gpu-fan"));
     runtime.shortcut(window, &[Key::Control], 'k')?;
     runtime.type_text(window, "fan curve")?;
     let hits = ui.get_results();
@@ -228,8 +307,12 @@ pub(super) fn tool_search_routes_without_writing(runtime: &SnapshotRuntime) -> T
     // Even the first, implicitly selected result has a stable identity.
     assert_eq!(ui.get_tool_choice().device, "cpu-fan");
     let original = state.clone();
+    runtime.press(&runtime.find_by_id(window, "tool-result-0")?)?;
     state.capabilities.reverse();
     view::render(&ui, &state, "all", &history, 1);
+    runtime.render(window)?;
+    runtime.release(&runtime.find_by_id(window, "tool-result-0")?)?;
+    assert_eq!(ui.get_page(), "all");
     assert_eq!(
         ui.invoke_find_tool(ui.get_results(), ui.get_tool_query(), ui.get_tool_choice()),
         1
@@ -358,6 +441,20 @@ pub(super) fn language_controls_switch_in_place(runtime: &SnapshotRuntime) -> Te
     let ui = view::new_flyout()?;
     ui.set_page("settings".into());
     ui.set_language("system".into());
+    let window = ui.window();
+    runtime.set_size(window, (360, 498), 1.0)?;
+    let weak = ui.as_weak();
+    ui.on_configure(move |key, value| {
+        assert_eq!(key, "theme");
+        weak.unwrap().set_theme(value);
+    });
+    for theme in ["light", "dark", "system"] {
+        runtime.render(window)?;
+        runtime.click(&runtime.find_by_id(window, &format!("theme-{theme}"))?)?;
+        assert_eq!(ui.get_theme(), theme);
+        assert_eq!(ui.get_page(), "settings");
+    }
+
     let weak = ui.as_weak();
     ui.on_configure(move |key, language| {
         assert_eq!(key, "language");
@@ -370,8 +467,6 @@ pub(super) fn language_controls_switch_in_place(runtime: &SnapshotRuntime) -> Te
         slint::select_bundled_translation(locale).unwrap();
         weak.unwrap().set_language(language);
     });
-    let window = ui.window();
-    runtime.set_size(window, (360, 498), 1.0)?;
     for (language, heading) in [("zh", "设置"), ("en", "Settings"), ("system", "设置")] {
         runtime.render(window)?;
         runtime.click(&runtime.find_by_id(window, &format!("language-{language}"))?)?;
@@ -409,6 +504,10 @@ pub(super) fn share_controls_use_one_local_preview(runtime: &SnapshotRuntime) ->
     let actions = Rc::new(RefCell::new(Vec::new()));
     let log = actions.clone();
     ui.on_share_action(move |name| log.borrow_mut().push(name.to_string()));
+    let log = actions.clone();
+    ui.on_rescan(move || log.borrow_mut().push("rescan".into()));
+    let log = actions.clone();
+    ui.on_back(move || log.borrow_mut().push("back".into()));
     let window = ui.window();
     runtime.set_size(window, (360, 498), 1.0)?;
     view::render(&ui, &state, "share", &history, 1);
@@ -484,6 +583,10 @@ pub(super) fn share_controls_use_one_local_preview(runtime: &SnapshotRuntime) ->
     assert!(actions.take().iter().all(|name| name == "refresh"));
     click("share-done")?;
     runtime.render(window)?;
+    // Notes survive a rescan and navigation without locking the preview.
+    runtime.press_key(window, Key::F5)?;
+    runtime.shortcut(window, &[Key::Alt], Key::LeftArrow)?;
+    assert_eq!(actions.take(), ["rescan", "back"]);
     shortcut('c')?;
     shortcut('s')?;
     assert_eq!(actions.take(), ["image", "save"]);

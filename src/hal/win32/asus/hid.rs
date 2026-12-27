@@ -164,7 +164,7 @@ fn inspect(handle: HANDLE, path: &[u16], report: Report) -> Option<Keyboard> {
         ..Default::default()
     };
     // SAFETY: live handle and initialized output with Size set.
-    if !unsafe { HidD_GetAttributes(handle, &mut attributes) }
+    if unsafe { HidD_GetAttributes(handle, &mut attributes) } == 0
         || attributes.VendorID != 0x0b05
         || !PRODUCTS.contains(&attributes.ProductID)
     {
@@ -172,7 +172,7 @@ fn inspect(handle: HANDLE, path: &[u16], report: Report) -> Option<Keyboard> {
     }
     let mut data = PHIDP_PREPARSED_DATA::default();
     // SAFETY: HID allocates the returned data on success.
-    if !unsafe { HidD_GetPreparsedData(handle, &mut data) } {
+    if unsafe { HidD_GetPreparsedData(handle, &mut data) } == 0 {
         return None;
     }
     let endpoint = descriptor(data, report);
@@ -258,7 +258,7 @@ impl Endpoint {
         match self {
             Self::Feature(_) => {
                 // SAFETY: padded to the feature length of this revalidated handle.
-                if !unsafe { HidD_SetFeature(file, bytes.as_ptr().cast(), length.into()) } {
+                if unsafe { HidD_SetFeature(file, bytes.as_ptr().cast(), length.into()) } == 0 {
                     return Err(Error::Rejected);
                 }
             }

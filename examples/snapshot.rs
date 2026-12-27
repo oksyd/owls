@@ -146,6 +146,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|preview| preview.0)
             .chain([
                 "tray",
+                "tray-gpu-options",
+                "tray-level-editor",
+                "tray-backlight-options",
                 "tray-hidden",
                 "tray-busy",
                 "tray-applied",
@@ -153,6 +156,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "tray-rog-battery",
                 "rog-performance",
                 "rog-light",
+                "rog-backlight",
                 "tray-authorize",
                 "tray-local",
                 "tray-offline",
@@ -225,36 +229,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
             ));
         let theme = options.theme.as_deref().unwrap_or(theme);
-        let page =
-            match name {
-                "search" | "tools-offline" | "search-offline" => "all",
-                "tray" | "tray-rog" | "tray-rog-battery" | "tray-local" | "tray-undo"
-                | "tray-authorize" | "tray-offline" | "tray-hot" | "review" | "tray-auto"
-                | "tray-keyboard" | "graphics-review" | "tray-hidden" | "tray-busy"
-                | "tray-applied" | "tray-rule-error" | "tray-drag" | "tray-other"
-                | "tray-empty" => "overview",
-                "tray-gpu" | "tray-gpu-enable" | "tray-gpu-local" | "tray-gpu-unknown"
-                | "tray-gpu-ac" | "graphics-blocked" | "gpu-processes" => "gpu",
-                "tray-display" | "level-editor" => "display",
-                "tray-power" | "power-editor" => "performance",
-                "rog-performance" => "performance",
-                "rog-light" => "light",
-                "rule-editor" | "rule-error" => "automation",
-                "monitoring-battery" => "monitoring",
-                "profiles-local" | "profiles-denied" | "profile-editor" | "profile-limits"
-                | "profile-recovery" | "discard" => "profiles",
-                "settings-error" => "settings",
-                "quit" | "brightness-review" | "profile-review" | "last-change"
-                | "recent-changes" => "overview",
-                "charge-editor" | "charge-recovery" => "battery",
-                "color-editor" => "light",
-                "tray-update" => "overview",
-                "share-memory" | "share-mixed" | "share-empty" | "share-options" | "share-text"
-                | "share-essentials" => "share",
-                "restart" | "updates" | "updates-managed" | "updates-manual" | "updates-error"
-                | "updates-progress" | "updates-proxy" | "updates-repair" => "updates",
-                page => page,
-            };
+        let page = match name {
+            "search" | "tools-offline" | "search-offline" => "all",
+            "tray" | "tray-rog" | "tray-rog-battery" | "tray-local" | "tray-undo"
+            | "tray-authorize" | "tray-offline" | "tray-hot" | "review" | "tray-auto"
+            | "tray-keyboard" | "graphics-review" | "tray-hidden" | "tray-busy"
+            | "tray-applied" | "tray-rule-error" | "tray-drag" | "tray-other" | "tray-empty" => {
+                "overview"
+            }
+            "tray-gpu" | "tray-gpu-enable" | "tray-gpu-local" | "tray-gpu-unknown"
+            | "tray-gpu-ac" | "graphics-blocked" | "gpu-processes" => "gpu",
+            "tray-display" | "level-editor" => "display",
+            "tray-power" | "power-editor" => "performance",
+            "rog-performance" => "performance",
+            "rog-light" | "rog-backlight" => "light",
+            "rule-editor" | "rule-error" => "automation",
+            "monitoring-battery" => "monitoring",
+            "profiles-local" | "profiles-denied" | "profile-editor" | "profile-limits"
+            | "profile-recovery" | "discard" => "profiles",
+            "settings-error" => "settings",
+            "quit" | "brightness-review" | "profile-review" | "last-change" | "recent-changes" => {
+                "overview"
+            }
+            "charge-editor" | "charge-recovery" => "battery",
+            "color-editor" => "light",
+            "tray-update" | "tray-gpu-options" | "tray-backlight-options" | "tray-level-editor" => {
+                "overview"
+            }
+            "share-memory" | "share-mixed" | "share-empty" | "share-options" | "share-text"
+            | "share-essentials" => "share",
+            "restart" | "updates" | "updates-managed" | "updates-manual" | "updates-error"
+            | "updates-progress" | "updates-proxy" | "updates-repair" => "updates",
+            page => page,
+        };
         let (mut snapshot, mut history) = fixture::sample()?;
         if options.strix || name == "color-editor" {
             fixture::strix(&mut snapshot);
@@ -422,6 +429,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !options.thinkpad && !options.strix {
             match name {
                 "rog-light" => fixture::rog_tray(&mut snapshot, true),
+                "rog-backlight" | "tray-backlight-options" => fixture::rog_backlight(&mut snapshot),
                 "tray-rog" | "rog-performance" => fixture::rog_compatibility(&mut snapshot),
                 "tray-rog-battery" => {
                     fixture::rog_compatibility(&mut snapshot);
@@ -496,8 +504,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             view::render(&ui, &snapshot, page, &history, 1);
         }
-        if name == "search" {
-            ui.set_tool_query("display".into());
+        match name {
+            "search" => ui.set_tool_query("display".into()),
+            "tray-gpu-options" => ui.set_picker("gpu_switch/".into()),
+            "tray-backlight-options" => ui.set_picker("keyboard_backlight/keyboard".into()),
+            _ => {}
         }
         if matches!(name, "shortcuts" | "tray-hidden") {
             let visible = ui.get_home_visible();
@@ -515,6 +526,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if name == "tray-busy" {
             ui.set_activity(Activity::Preview);
+        }
+        if name == "rog-backlight" && !options.thinkpad && !options.strix {
+            let action = core::Action::Set {
+                change: core::Change {
+                    kind: "keyboard_backlight".into(),
+                    device: Some("keyboard".into()),
+                    value: 2.into(),
+                },
+            };
+            let mut response =
+                core::Response::new(12, "Request accepted. Hardware readback unavailable.");
+            response.outcome = Some(core::Outcome::AcceptedWithoutReadback);
+            response.data = serde_json::json!([{
+                "kind":"keyboard_backlight", "device":"keyboard", "status":"unverified",
+                "desired":2, "command":true
+            }]);
+            response.snapshot = Some(snapshot.clone());
+            let report = receipt::report(&action, &response);
+            assert!(!report.needs_attention(&response));
+            ui.set_message(report.status.clone());
+            receipt::record(&ui, report);
         }
         if name == "tray-applied" {
             let cap = snapshot
@@ -692,6 +724,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 draft.action(&ui.get_edit_fields(), &snapshot)?;
             }
             Some(draft)
+        } else if name == "tray-level-editor" {
+            let brightness = ui
+                .get_data()
+                .shortcuts
+                .iter()
+                .find(|row| row.name == "display_brightness")
+                .ok_or("Brightness unavailable on the simulated device")?;
+            Some(editor::Draft::open(
+                &ui,
+                &snapshot,
+                serde_json::from_str(&brightness.edit_token)?,
+            )?)
         } else if name == "color-editor" {
             let draft = open_color_editor(&ui, &snapshot)?;
             let mut fields = ui.get_edit_fields();
@@ -924,6 +968,7 @@ fn brightness_review(ui: &Flyout) {
         previous: "75%".into(),
         values: view::model((1..=100).map(|n| n as f32)),
         labels: view::model((1..=100).map(|n| format!("{n}%").into())),
+        current: 74,
         checked: 39,
         selection: 39,
     });

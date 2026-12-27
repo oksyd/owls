@@ -1,29 +1,14 @@
 import { Palette } from "std-widgets.slint";
 
-// Settings renders both appearances side by side, even in system mode.
-export struct SwatchColors {
-    surface: color, background: color, active: color, subtle: color, brand: color,
-}
-
 export global Theme {
     in-out property <string> mode: "system";
     in-out property <string> numerals: "DejaVu Sans Mono";
     out property <bool> dark: mode == "dark" || (mode == "system" && Palette.background.red < 128);
-    public pure function swatch(night: bool) -> SwatchColors {
-        return {
-            surface: night ? #272729 : #FAFAFB,
-            background: night ? #1B1B1D : #E9E9EC,
-            active: night ? #46464A : #FFFFFF,
-            subtle: night ? #BABAC0 : #55555D,
-            brand: night ? #E6C58E : #805B22,
-        };
-    }
-    private property <SwatchColors> colors: swatch(dark);
-    out property <color> surface: colors.surface;
-    out property <color> background: colors.background;
-    out property <color> active: colors.active;
-    out property <color> subtle: colors.subtle;
-    out property <color> brand: colors.brand;
+    out property <color> surface: dark ? #272729 : #FAFAFB;
+    out property <color> background: dark ? #1B1B1D : #E9E9EC;
+    out property <color> active: dark ? #46464A : #FFFFFF;
+    out property <color> subtle: dark ? #BABAC0 : #55555D;
+    out property <color> brand: dark ? #E6C58E : #805B22;
     out property <color> raised: dark ? #363638 : #F1F1F3;
     out property <color> border: dark ? #414144 : #DEDEE2;
     out property <color> active-edge: dark ? #616166 : #C9C9CE;
@@ -62,13 +47,12 @@ export struct Section { title: string, rows: [[string]] }
 export struct Row {
     shortcut: HomeItem,
     name: string, detail: string, value: string, status: string,
-    action-device: string, notice: string,
+    action-device: string, notice: string, edit-token: string, toggle-token: string,
     literal-name: bool, literal-value: bool,
     choices: [Choice], has-preset: bool, selector: string, reading: string, level: float, values: [float], direct: bool,
 }
 export struct Metric {
     icon: string, title: string, value: string, unit: string, hint: string, percent: float,
-    warmth: float,
 }
 export struct Reading { id: string, name: string, detail: string, low: string, high: string, average: string, value: string, selected: int }
 export struct Graph {
@@ -293,7 +277,7 @@ export global Words {
         if (key == "Not charging") { return @tr("Not charging"); }
         if (key == "static") { return @tr("Static"); }
         if (key == "breathing") { return @tr("Breathing"); }
-        if (key == "white_breathing") { return @tr("White breathing"); }
+        if (key == "white_breathing") { return @tr("White pulse"); }
         if (key == "wave") { return @tr("Wave"); }
         if (key == "rainbow") { return @tr("Rainbow"); }
         if (key == "off") { return @tr("Off"); }
@@ -333,7 +317,7 @@ export global Words {
         if (key == "rule_armed") { return @tr("This rule can run as soon as you save it."); }
         if (key == "rule_profile_unavailable") { return @tr("Choose an available profile or disable this rule."); }
         if (key == "software_readback") { return @tr("OpenRGB readback"); }
-        if (key == "command_sent") { return @tr("Sent without readback"); }
+        if (key == "command_sent") { return @tr("Sent"); }
         if (key == "changed_review") { return @tr("Check results"); }
         if (key == "proxy_first") { return @tr("Save or revert the proxy in App updates before reopening Owls."); }
         if (key == "rule_service_update") { return @tr("Update the Owls service to edit rules."); }
@@ -390,17 +374,15 @@ export global Words {
         if (key == "gpu_power_limit") { return @tr("GPU power limit"); }
         if (key == "thermal_profile") { return @tr("ROG performance mode"); }
         if (key == "turbo_ac") { return @tr("Turbo requires AC power"); }
-        if (key == "keyboard_static") { return @tr("Choosing a color switches the keyboard to the Static effect."); }
         if (key == "compatibility") { return @tr("Compatibility mode"); }
         if (key == "No ROG performance interface detected. Close other control apps and rescan.") { return @tr("No ROG performance interface detected. Close other control apps and rescan."); }
         if (key == "Cannot identify a single keyboard brightness interface. Check HID devices and rescan.") { return @tr("Cannot identify a single keyboard brightness interface. Check HID devices and rescan."); }
-        if (key == "Cannot identify a single keyboard lighting interface. Check HID devices and rescan.") { return @tr("Cannot identify a single keyboard lighting interface. Check HID devices and rescan."); }
         if (key == "adjustable") { return @tr("Adjustable"); }
         if (key == "no_controls") { return @tr("No adjustable controls detected."); }
         if (key == "command") { return @tr("No readback"); }
         if (key == "windows_full_tip") { return @tr("Keep Owls running as administrator to restore thresholds after a full charge or four hours."); }
         if (key == "input_bios_tip") { return @tr("BIOS setting. Restart required."); }
-        if (key == "command_tip") { return @tr("The device cannot report the result. Check the hardware after applying."); }
+        if (key == "command_tip") { return @tr("Check the result on your device."); }
         if (key == "thermal_tip") { return @tr("Changing this preset may replace custom fan curves."); }
         if (key == "fan_custom_tip") { return @tr("Apply all stored ASUS fan curves. Restoring automatic cooling preserves the curves."); }
         if (key == "step") { return @tr("Step"); }
@@ -553,7 +535,7 @@ export global Words {
         if (key == "Unsupported Aura lighting setting") { return @tr("Unsupported Aura lighting setting"); }
         if (key == "direct") { return @tr("Direct"); }
         if (key == "flashing") { return @tr("Flashing"); }
-        if (key == "spectrum_cycle") { return @tr("Spectrum cycle"); }
+        if (key == "spectrum_cycle") { return @tr("Color cycle"); }
         if (key == "chase") { return @tr("Chase"); }
         if (key == "chase_fade") { return @tr("Chase fade"); }
         return Words.localize(key, @tr("en") == "zh");
@@ -603,6 +585,7 @@ export component LevelRail inherits Rectangle {
     pure function nearest(value: float) -> int {
         return root.values.length == 0 ? round(value) : LevelScale.nearest(root.values, value);
     }
+    callback drag-started();
     callback adjust(int);
     // The button can stay down after Escape or a lost grab. Only a fresh
     // press can start another drag or authorize its release.
@@ -695,6 +678,7 @@ export component LevelRail inherits Rectangle {
             if e.kind == PointerEventKind.cancel { root.cancel-drag(); return; }
             if e.button != PointerEventButton.left { return; }
             if e.kind == PointerEventKind.down {
+                root.drag-started();
                 root.dragging = true;
                 root.move-thumb();
             }
@@ -734,7 +718,25 @@ export component Panel inherits Rectangle {
     border-color: Theme.border;
 }
 
+export component SwitchTrack inherits Rectangle {
+    in property <bool> checked;
+    width: 39px;
+    height: 22px;
+    border-radius: 11px;
+    background: checked ? Theme.control : Theme.border;
+    Rectangle {
+        x: root.checked ? 20px : 3px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: root.checked ? Theme.surface : Theme.subtle;
+        animate x { duration: 120ms; easing: ease-in-out; }
+    }
+}
+
 export component Action inherits Rectangle {
+    // A live update between press and release can change the intended command.
+    in property <string> action-token;
     out property <bool> focused: focus.has-focus;
     // A group shares only a transient focus request. Its selected value
     // always comes from the provider, never from moving the focus ring.
@@ -795,7 +797,14 @@ export component Action inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
+        private property <string> pressed-token;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                self.pressed-token = root.action-token;
+            }
+        }
         clicked => {
+            if self.pressed-token != root.action-token { return; }
             if root.group-index >= 0 { focus.focus(); }
             root.clicked();
         }
@@ -804,11 +813,12 @@ export component Action inherits Rectangle {
         width: 0px;
         enabled: root.enabled;
         key-pressed(e) => {
-            if (e.text == Key.Space || e.text == Key.Return) {
+            if e.modifiers.control || e.modifiers.alt || e.modifiers.meta || e.modifiers.shift { return reject; }
+            if e.text == Key.Space || e.text == Key.Return {
                 if !e.repeat { root.clicked(); }
                 return accept;
             }
-            if root.group-size < 2 || e.modifiers.control || e.modifiers.alt || e.modifiers.meta { return reject; }
+            if root.group-size < 2 { return reject; }
             if e.text == Key.Home { root.focus-target = 0; }
             else if e.text == Key.End { root.focus-target = root.group-size - 1; }
             else if e.text == Key.LeftArrow { root.focus-target = max(0, root.group-index - 1); }
@@ -834,24 +844,10 @@ export global QuickControls {
     }
 }
 
-// The star edits only the layout. Keep its hit area separate from the action
-// that opens a control or sends a request to the hardware owner.
-export component ShortcutStar inherits Action {
-    in property <HomeItem> item;
-    in property <string> title;
-    in property <bool> searchable;
-    private property <bool> shown: !item.hidden;
-    width: 29px;
-    height: 27px;
-    border-radius: 7px;
-    accessible-id: "quick-star-" + (item.device == item.device-label ? item.key : item.kind + "/" + item.device-label);
-    accessible-checkable: true;
-    accessible-checked: shown;
-    hint: (shown ? @tr("Remove from quick controls") : @tr("Add to quick controls"))
-        + " · " + title + (item.multiple ? " · " + Words.title(item.device-label) : "")
-        + (searchable ? " · Ctrl+D" : "");
-    Tooltip { text: @markdown("\{root.hint}"); }
-    clicked => { QuickControls.toggle(root.item); }
+export component StarMark inherits Rectangle {
+    in property <bool> shown;
+    width: 17px;
+    height: 17px;
     Path {
         width: 16px;
         height: 16px;
@@ -863,6 +859,28 @@ export component ShortcutStar inherits Action {
         fill: root.shown ? Theme.brand : transparent;
         commands: "M12 2L15 8.5L22 9.4L16.9 14.3L18.2 21.5L12 18L5.8 21.5L7.1 14.3L2 9.4L9 8.5Z";
     }
+}
+
+// The star edits only the layout. Keep its hit area separate from the action
+// that opens a control or sends a request to the hardware owner.
+export component ShortcutStar inherits Action {
+    in property <HomeItem> item;
+    in property <string> title;
+    in property <bool> searchable;
+    private property <bool> shown: !item.hidden;
+    width: 29px;
+    height: 27px;
+    border-radius: 7px;
+    accessible-id: "quick-star-" + (item.device == item.device-label ? item.key : item.kind + "/" + item.device-label);
+    action-token: (item.hidden ? "show/" : "hide/") + item.key;
+    accessible-checkable: true;
+    accessible-checked: shown;
+    hint: (shown ? @tr("Remove from quick controls") : @tr("Add to quick controls"))
+        + " · " + title + (item.multiple ? " · " + Words.title(item.device-label) : "")
+        + (searchable ? " · Ctrl+D" : "");
+    Tooltip { text: @markdown("\{root.hint}"); }
+    clicked => { QuickControls.toggle(root.item); }
+    StarMark { shown: root.shown; }
 }
 
 export component Button inherits Action {

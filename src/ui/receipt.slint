@@ -57,7 +57,7 @@ export component ResultSheet inherits VerticalLayout {
     private property <int> offset;
     out property <bool> latest: offset == 0;
     private property <ChangeReport> report: offset < reports.length ? reports[offset] : {};
-    out property <string> profile-name: report.builtin ? Words.title(report.profile) : report.profile;
+    private property <string> profile-name: report.builtin ? Words.title(report.profile) : report.profile;
     in property <bool> inspect;
     private property <bool> can-filter: report.issues.length > 0 && report.issues.length < report.entries.length;
     private property <bool> filtered;
@@ -121,7 +121,7 @@ export component ResultSheet inherits VerticalLayout {
         if status == "verified" { return Theme.success; }
         if status == "failed" || status == "restore_failed" { return Theme.error; }
         if status == "unchanged" || status == "skipped" { return Theme.subtle; }
-        if status == "driver_readback" || status == "software_readback" || status == "restored" { return Theme.info; }
+        if status == "driver_readback" || status == "software_readback" || status == "command_sent" || status == "restored" { return Theme.info; }
         return Theme.warning;
     }
     HorizontalLayout {
@@ -176,6 +176,8 @@ export component ResultSheet inherits VerticalLayout {
             if root.report.profile != "": Label { text: root.profile-name; wrap: char-wrap; }
             if root.report.message != "": Label { text: Words.title(root.report.message); wrap: word-wrap; }
             for line[i] in root.lines: entry := VerticalLayout {
+                // Only a verified switch can collapse the requested and reported modes.
+                private property <bool> summarize-route: line.policy != "" && line.status == "verified";
                 spacing: 6px;
                 Rectangle { background: Theme.border; height: 1px; }
                 heading := Action {
@@ -225,14 +227,14 @@ export component ResultSheet inherits VerticalLayout {
                     reading: Words.graphics(line.previous-policy) + " → " + Words.graphics(line.policy);
                     literal: true;
                 }
-                if line.previous != "" && (line.policy == "" || line.previous != line.reported): ResultValue {
+                if line.previous != "" && (!entry.summarize-route || line.previous != line.reported): ResultValue {
                     accessible-id: "result-before-" + i;
                     label: @tr("Before");
                     reading: line.previous;
                     graphics: line.graphics;
                     literal: line.previous-literal;
                 }
-                if line.policy == "": ResultValue {
+                if !entry.summarize-route: ResultValue {
                     accessible-id: "result-requested-" + i;
                     label: @tr("Requested");
                     reading: line.requested;
@@ -241,14 +243,10 @@ export component ResultSheet inherits VerticalLayout {
                 }
                 if line.status != "skipped" && line.status != "command_sent": ResultValue {
                     accessible-id: "result-reported-" + i;
-                    label: line.policy == "" ? @tr("Reported") : Words.title("gpu_active");
+                    label: entry.summarize-route ? Words.title("gpu_active") : @tr("Reported");
                     reading: line.reported;
                     graphics: line.graphics;
                     literal: line.reported-literal;
-                }
-                if line.status == "command_sent": Caption {
-                    text: @tr("Check the result on your device.");
-                    wrap: word-wrap;
                 }
                 if line.kind == "rgb_color" && line.effect != "": ResultValue {
                     label: Words.title("rgb_effect");

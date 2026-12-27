@@ -8,6 +8,8 @@ use crate::core::{Change, profile::Profile, safety};
 use serde_json::Value;
 use slint::ComponentHandle;
 
+pub(super) const STALE: &str = "Settings changed after preview. Review the current values.";
+
 fn matches_profile(state: &Snapshot, name: &str, response: &Response) -> bool {
     let Some(rows) = response.data.as_array() else {
         return false;
@@ -45,7 +47,6 @@ pub(super) fn verify(
     request: &Request,
     response: &Response,
 ) -> Result<Option<Profile>, &'static str> {
-    const STALE: &str = "Settings changed after preview. Review the current values.";
     let Some(state) = &response.snapshot else {
         return Err(STALE);
     };

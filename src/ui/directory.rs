@@ -51,7 +51,7 @@ fn page_tools(ui: &Flyout, pages: &[&str], online: bool) -> Vec<Tool> {
     }
     // Updates and About live under Settings online, and are also direct
     // destinations while the service is unavailable.
-    let nested = online.then_some(["updates", "about", "shortcuts"]);
+    let nested = online.then_some(["updates", "about"]);
     for page in pages.iter().copied().chain(nested.into_iter().flatten()) {
         let aliases = match page {
             "share" => format!("png specs memory {}", title("memory")),
@@ -144,7 +144,7 @@ fn add_hardware(ui: &Flyout, snapshot: &Snapshot, pages: &[&str], tools: &mut Ve
         );
         match cap.kind.as_str() {
             "display_brightness" | "display_refresh_rate" => terms.push_str(" screen"),
-            "gpu_switch" => terms.push_str(" igpu dgpu"),
+            "gpu_switch" => terms.push_str(" graphics mode igpu dgpu"),
             "keyboard_backlight" => {
                 terms.push_str(&format!(" keyboard light {}", title("keyboard_light")))
             }
@@ -153,7 +153,7 @@ fn add_hardware(ui: &Flyout, snapshot: &Snapshot, pages: &[&str], tools: &mut Ve
         let access = guidance::inspect(snapshot, cap, ui.get_can_elevate_controls());
         tool.warning = matches!(access, Access::Blocked(_));
         tool.detail = match access {
-            Access::Command => title("command"),
+            Access::Command => SharedString::default(),
             Access::Blocked(_) | Access::ReadOnly => title(&view::control_status(cap, access)),
             Access::Writable if !cap.readable || cap.current.is_null() => title("available"),
             Access::Writable if cap.kind == "gpu_switch" => {
@@ -193,7 +193,15 @@ fn add_hardware(ui: &Flyout, snapshot: &Snapshot, pages: &[&str], tools: &mut Ve
             terms.push_str(&format!(" {choice} {label}"));
         }
         tool.terms = terms.into();
-        tools.push(tool);
+        // Graphics mode opens the page itself. Keep its slot and include
+        // its state, modes and star on the same keyboard-selectable result.
+        if cap.kind == "gpu_switch"
+            && let Some(entry) = tools.iter_mut().find(|entry| entry.page == tool.page)
+        {
+            *entry = tool;
+        } else {
+            tools.push(tool);
+        }
     }
 }
 
@@ -289,7 +297,7 @@ pub(super) fn browse(
     rows[r].row_data(c.min(rows[r].row_count() - 1)).unwrap()
 }
 
-// Preserve a keyboard selection across polls and list reordering. If a
+// A route survives changes to its localized title and list position. If a
 // device disappears, Enter must not open the row that took its place.
 pub(super) fn find(results: ModelRc<Tool>, query: SharedString, choice: ToolChoice) -> i32 {
     if choice.page.is_empty() || choice.query != query {
@@ -298,10 +306,7 @@ pub(super) fn find(results: ModelRc<Tool>, query: SharedString, choice: ToolChoi
     results
         .iter()
         .position(|tool| {
-            tool.page == choice.page
-                && tool.kind == choice.kind
-                && tool.device == choice.device
-                && (!tool.kind.is_empty() || tool.title == choice.title)
+            tool.page == choice.page && tool.kind == choice.kind && tool.device == choice.device
         })
         .map_or(-1, |i| i as i32)
 }
@@ -319,7 +324,8 @@ pub(super) fn matches(tools: ModelRc<Tool>, query: SharedString) -> ModelRc<Tool
     let mut found = Vec::new();
     for tool in tools.iter() {
         let name = normalize(&tool.title);
-        let rank = if name == query {
+        // An exact page key such as "gpu" outranks a label like "GPU fan".
+        let rank = if name == query || (tool.kind.is_empty() && tool.page == query) {
             0
         } else if name.starts_with(query) {
             1
@@ -357,16 +363,9 @@ fn sections(pages: &[&str]) -> Vec<Section> {
     [("device", device), ("rules", rules), ("system", system)]
         .into_iter()
         .filter(|(_, items)| !items.is_empty())
-        .map(|(title, items): (_, Vec<SharedString>)| {
-            // Monitoring shares the section heading. Each remaining row
-            // contains up to two controls and never spans sections.
-            let header = usize::from(items[0] == "monitoring");
-            let (link, pages) = items.split_at(header);
-            let rows = link.chunks(1).chain(pages.chunks(2));
-            Section {
-                title: title.into(),
-                rows: model(rows.map(|row| model(row.iter().cloned()))),
-            }
+        .map(|(title, items): (_, Vec<SharedString>)| Section {
+            title: title.into(),
+            rows: model(items.chunks(2).map(|row| model(row.iter().cloned()))),
         })
         .collect()
 }

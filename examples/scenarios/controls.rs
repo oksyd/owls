@@ -212,13 +212,36 @@ pub(super) fn rog_commands_explain_their_constraints(runtime: &SnapshotRuntime) 
     assert_eq!(find("quick-thermal_profile-1")?.bounds().x, balanced.x);
     render(&state, "light")?;
     let palette = ui.get_lights().row_data(0).unwrap();
-    assert!(
-        palette
-            .data
-            .detail
-            .contains(label("keyboard_static").as_str())
-    );
+    assert!(palette.data.detail.is_empty() && palette.data.status.is_empty());
     assert!(find("setting-rgb_color-keyboard-0")?.is_enabled());
+    fixture::rog_backlight(&mut state);
+    render(&state, "light")?;
+    assert_eq!(ui.get_lights().row_count(), 0);
+    assert_eq!(ui.get_rows().row_count(), 1);
+    let backlight = ui.get_rows().row_data(0).unwrap();
+    assert_eq!(backlight.name, "keyboard_backlight");
+    assert!(backlight.detail.is_empty() && backlight.status.is_empty());
+    assert_eq!(backlight.choices.row_count(), 4);
+    assert!(backlight.choices.iter().all(|choice| !choice.selected));
+    assert!(find("setting-rgb_color-keyboard-0").is_err());
+    render(&state, "overview")?;
+    assert!(
+        ui.get_data()
+            .shortcuts
+            .iter()
+            .all(|row| !row.name.starts_with("rgb_"))
+    );
+    render(&state, "all")?;
+    assert!(
+        ui.get_tools()
+            .iter()
+            .all(|tool| !tool.kind.starts_with("rgb_"))
+    );
+    assert!(
+        ui.get_tools()
+            .iter()
+            .any(|tool| tool.kind == "keyboard_backlight" && tool.detail.is_empty())
+    );
     Ok(())
 }
 
@@ -324,6 +347,17 @@ pub(super) fn custom_colors_require_a_preview(runtime: &SnapshotRuntime) -> Test
     runtime.type_text(window, "#ff00")?;
     assert!(!find("editor-preview")?.is_enabled());
     assert!(draft.action(&ui.get_edit_fields(), &state).is_err());
+    ui.on_back(|| panic!("Cancelling a channel drag must keep the color editor open"));
+    runtime.render(window)?;
+    let green = find("rgb-G")?;
+    runtime.press(&green)?;
+    assert_ne!(ui.get_edit_fields().value, "#ff00");
+    runtime.press_key(window, Key::Escape)?;
+    runtime.release(&green)?;
+    runtime.render(window)?;
+    assert_eq!(ui.get_edit_fields().value, "#ff00");
+    runtime.click(&find("control-value")?)?;
+    runtime.press_key(window, Key::End)?;
     runtime.type_text(window, "8a")?;
     assert!(find("editor-preview")?.is_enabled());
     assert!(matches!(draft.action(&ui.get_edit_fields(), &state)?,
@@ -371,6 +405,14 @@ pub(super) fn precise_levels_require_a_preview(runtime: &SnapshotRuntime) -> Tes
     runtime.click(&find("level-up")?)?;
     assert_eq!(ui.get_edit_fields().selection, 12);
     runtime.click(&find("level-down")?)?;
+    assert_eq!(ui.get_edit_fields().selection, 11);
+    ui.on_back(|| panic!("Cancelling a drag must keep the level editor open"));
+    let rail = find("level-picker")?;
+    runtime.press(&rail)?;
+    assert_ne!(ui.get_edit_fields().selection, 11);
+    runtime.press_key(window, Key::Escape)?;
+    runtime.hover(&rail)?;
+    runtime.release(&rail)?;
     assert_eq!(ui.get_edit_fields().selection, 11);
     runtime.click(&find("level-picker")?)?;
     assert_eq!(requests.get(), 0);
@@ -435,6 +477,15 @@ pub(super) fn precise_levels_require_a_preview(runtime: &SnapshotRuntime) -> Tes
     runtime.press_key(window, Key::End)?;
     runtime.type_text(window, "0")?;
     assert_eq!(ui.get_edit_fields().value, "410");
+    assert!(!find("editor-preview")?.is_enabled());
+    let rail = find("level-picker")?;
+    runtime.press(&rail)?;
+    assert!(ui.get_edit_fields().selection >= 0);
+    runtime.press_key(window, Key::Escape)?;
+    runtime.release(&rail)?;
+    runtime.render(window)?;
+    assert_eq!(ui.get_edit_fields().value, "410");
+    assert_eq!(ui.get_edit_fields().selection, -1);
     assert!(!find("editor-preview")?.is_enabled());
     type_value("88")?;
     assert_eq!(ui.get_edit_fields().selection, 2);

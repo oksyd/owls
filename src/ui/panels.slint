@@ -299,8 +299,9 @@ component Actions inherits Rectangle {
         selected: action.selected;
         accessible-checkable: root.entry.selector != "";
         accessible-checked: self.selected;
+        action-token: action.selected ? "" : action.token;
         enabled: !root.busy && action.token != "";
-        clicked => { if !action.selected { root.submit(action.token); } }
+        clicked => { if self.action-token != "" { root.submit(self.action-token); } }
     }
 }
 
@@ -460,7 +461,7 @@ component StepButton inherits Button {
 
 export struct LevelReview {
     values: [float],
-    title: string, previous: string, labels: [string], checked: int, selection: int,
+    title: string, previous: string, labels: [string], current: int, checked: int, selection: int,
 }
 
 export struct GraphicsReview {
@@ -583,11 +584,14 @@ export component Preview inherits FocusScope {
     }
     // The same sheet can acquire a different action without closing, e.g.
     // Retry can become Quit. Never carry an armed button into a new review.
+    private property <int> review-revision;
     function reset-review() {
+        root.review-revision += 1;
         review.content-y = 0px;
         if root.visible && (accept-button.focused || cancel-button.focused) { root.focus(); }
     }
     changed details => { root.reset-review(); }
+    changed inspect => { root.reset-review(); }
     changed plan => { root.reset-review(); }
     changed confirmation => { root.reset-review(); }
     changed decision => { root.reset-review(); }
@@ -666,7 +670,7 @@ export component Preview inherits FocusScope {
                     label: root.levels.title;
                     levels: root.levels.labels;
                     values: root.levels.values;
-                    initial: root.levels.checked;
+                    initial: root.levels.current;
                     previous: root.levels.previous;
                     selection: root.levels.selection;
                     settle(index, ready) => { root.tune(index, ready); }
@@ -693,14 +697,17 @@ export component Preview inherits FocusScope {
             spacing: root.actionable ? 8px : 0px;
             cancel-button := StepButton {
                 accessible-id: "review-cancel";
+                action-token: root.review-revision;
                 solid: root.prefer-cancel;
                 label: root.discarding ? @tr("Keep editing") : root.quitting ? @tr("Keep running") : root.can-edit ? @tr("Back to editor") : root.actionable && !root.inspect ? @tr("Cancel") : @tr("Close");
                 clicked => { root.cancel(); }
             }
             accept-button := StepButton {
                 accessible-id: "review-confirm";
+                action-token: root.review-revision;
                 label: root.inspect ? Words.title("gpu_processes") : root.route ? @tr("Confirm switch")
-                    : root.tuning ? (root.busy ? @tr("Waiting…") : Words.title("apply"))
+                    : root.tuning ? (root.levels.selection == root.levels.current ? Words.title("unchanged")
+                        : root.busy ? @tr("Checking change…") : Words.title("apply"))
                     : root.discarding ? @tr("Discard")
                     : root.decision == Decision.update ? @tr("Update and restart")
                     : root.decision == Decision.elevate ? @tr("Reopen as admin")

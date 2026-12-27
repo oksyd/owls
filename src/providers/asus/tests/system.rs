@@ -215,6 +215,32 @@ fn gpu_tuning_rechecks_runtime_and_never_enables_base_tgp_writes() {
 }
 
 #[test]
+fn white_keyboard_ignores_generic_rgb_commands_but_keeps_brightness() {
+    use std::os::unix::fs::PermissionsExt;
+    let tree = Tree::notebook();
+    tree.put("sys/class/dmi/id/board_name", "GU603HM");
+    let led = "sys/class/leds/asus::kbd_backlight";
+    tree.link(&format!("{led}/device"), WMI);
+    tree.put(&format!("{led}/brightness"), "2");
+    tree.put(&format!("{led}/max_brightness"), "3");
+    tree.put(&format!("{led}/kbd_rgb_mode"), "");
+    tree.put(
+        &format!("{led}/kbd_rgb_mode_index"),
+        "cmd mode red green blue speed",
+    );
+    let path = tree.root().join(format!("{led}/kbd_rgb_mode"));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
+    let snapshot = tree.provider(true).probe().unwrap();
+    assert_eq!(cap(&snapshot, "keyboard_backlight").current, 2);
+    assert!(
+        !snapshot
+            .capabilities
+            .iter()
+            .any(|c| c.device == "keyboard" && c.kind.starts_with("rgb_"))
+    );
+}
+
+#[test]
 fn keyboard_rgb_uses_the_advertised_channel_order_and_respects_triggers() {
     let tree = Tree::notebook();
     let led = "sys/class/leds/asus::kbd_backlight";

@@ -44,6 +44,16 @@ pub(crate) fn rog_product_code(model: &str, board: &str) -> bool {
             .is_some_and(|part| part.eq_ignore_ascii_case(&board))
 }
 
+/// An Aura report alone cannot distinguish white and RGB keyboards on
+/// the 2021 M16. Other product lines use their own controller checks.
+pub(crate) fn m16_keyboard_rgb(board: &str) -> Option<bool> {
+    match board.trim().to_ascii_uppercase().get(..6)? {
+        "GU603H" => Some(false),
+        "GU603Z" | "GU604V" => Some(true),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Identity {
     pub vendor: Option<String>,
@@ -119,6 +129,19 @@ pub struct Memory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limit_ambiguous_2021_m16_keyboards_to_brightness() {
+        for board in ["GU603HE", " gu603hm ", "GU603HR"] {
+            assert_eq!(m16_keyboard_rgb(board), Some(false));
+        }
+        for board in ["GU603ZM", "GU604VI"] {
+            assert_eq!(m16_keyboard_rgb(board), Some(true));
+        }
+        for board in ["", "GU603", "GU603VV"] {
+            assert_eq!(m16_keyboard_rgb(board), None);
+        }
+    }
 
     #[test]
     fn cpu_samples_use_deltas_and_handle_reset() {

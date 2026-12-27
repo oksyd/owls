@@ -1,13 +1,13 @@
 import { BatteryPanel, BatteryState } from "battery.slint";
 import { LightingPanel, RgbCodec } from "lighting.slint";
 export { RgbCodec }
-import { BoardPanel, BoardState, ChipPanel, CoolingPanel } from "instruments.slint";
+import { BoardPanel, BoardState, ChipPanel, CoolingPanel, MonitoringSummary } from "instruments.slint";
 import { AutomationSummary } from "automation.slint";
 export { AutomationSummary }
-import { Home, Readouts } from "home.slint";
+import { Home } from "home.slint";
 import { LevelFeedback, LevelChange } from "levels.slint";
 import { GraphicsModes, QuickState } from "flyout.slint";
-import { Header, Footer, Activity } from "navigation.slint";
+import { PanelBar, Activity } from "navigation.slint";
 import { Directory, ToolSearch, Tool, ToolChoice } from "directory.slint";
 import { Diagnostics, DiagnosticGroup, Recovery } from "diagnostics.slint";
 export { Activity, Tool, ToolChoice, DiagnosticGroup }
@@ -147,8 +147,10 @@ component Sheet inherits Rectangle {
         x: root.inset;
         width: root.width - 2 * root.inset;
         height: min(root.height - 2 * root.inset, root.content-height);
-        y: root.height - (root.visible && !root.opening ? self.height + root.inset : 0px);
-        animate y { duration: root.transitions && root.visible && !root.opening ? 180ms : 0ms; easing: ease-out; }
+        // Keep the first input inside the clipped window while it takes focus.
+        y: root.height - self.height - root.inset + (root.opening ? 12px : 0px);
+        opacity: root.opening ? 0.25 : 1;
+        animate y, opacity { duration: root.transitions && root.visible && !root.opening ? 145ms : 0ms; easing: ease-out; }
         background: Theme.dark ? Theme.raised : Theme.surface;
         border-radius: 17px;
         border-width: 1px;
@@ -270,7 +272,7 @@ export component Flyout inherits Window {
     changed share-size => { if root.page == "share" { root.share-action("refresh"); } }
     callback share-action(string);
     in property <[string]> pages;
-    in property <bool> has-profiles;
+    in-out property <string> picker;
     in property <ProfilePage> profile-page;
     in property <[Section]> sections;
     in property <string> page: "overview";
@@ -383,45 +385,51 @@ export component Flyout inherits Window {
     // The cached result is still available when hardware is offline.
     out property <bool> lock-shortcuts: !online || lock-navigation;
     out property <bool> lock-navigation: modal || busy || exporting || level-draft.kind != ""
-        || (page == "share" && (share-editing || share-options.vendor != "" || share-options.die != ""))
+        || (page == "share" && share-editing)
         || (page == "updates" && (unsaved-proxy || update-state == "checking" || update-state == "downloading"
             || update-state == "preparing" || update-state == "installing"));
     changed lock-navigation => { root.shortcuts-locked(root.lock-navigation); }
     private property <string> note: !online ? (directory ? @tr("Local tools only") : "") : local ? @tr("Local mode") : simulated ? @tr("Simulation") : degraded ? Words.title("degraded") : "";
     private property <color> note-ink: local || simulated ? Theme.info : Theme.warning;
-    private property <length> heading: home ? 51px : 60px;
+    private property <length> heading: home ? 16px : directory ? 54px : 60px;
     in property <[Tool]> tools;
     in-out property <string> tool-query;
     in-out property <ToolChoice> tool-choice;
     pure callback browse-tools([Section], bool, string, string) -> string;
     pure callback find-tool([Tool], string, ToolChoice) -> int;
     pure callback match-tools([Tool], string) -> [Tool];
+    pure callback starts-query(string) -> bool;
     private property <bool> directory: page == "all";
     private property <bool> searching: directory && tool-query != "";
     out property <[Tool]> results: searching ? root.match-tools(tools, tool-query) : [];
     private property <length> result-height: expanded ? 55px : 48px;
     private property <length> top: heading + (notice.visible ? notice.height + 6px : 0px) + (directory ? 42px : 0px);
-    private property <bool> feedback: home && online && !busy && (level-draft.kind != "" || undo-change.kind != "");
-    private property <bool> show-readouts: home && online && data.metrics.length > 0;
-    private property <bool> drag-footer: feedback && level-draft.dragging && !show-readouts;
-    private property <length> bottom: !home ? 16px : show-readouts || (feedback && !drag-footer) ? 92px : 56px;
+    private property <bool> can-undo-level: home && online && !busy && level-draft.kind == "" && undo-change.kind != "";
+    private property <length> bottom: home ? 52px : 16px;
     in property <length> available-width: 520px;
     in property <length> available-height: 642px;
     out property <length> panel-width: min(available-width, expanded ? 520px : 360px);
     out property <length> panel-height: min(available-height, desired-height);
-    private property <bool> compact: (home || page-unavailable || (offline && !directory)) && !modal && !connecting;
+    private property <length> full-height: expanded ? 594px : 498px;
+    private property <bool> editing-brightness: home && editor == "display_brightness";
+    private property <length> editor-height: editor == "rgb_color" ? 337px : 272px;
+    private property <bool> compact: (home || page == "light" || page == "settings" || page == "about"
+        || page-unavailable || (offline && !directory))
+        && (!modal || (reviewing && editor == "") || editing-brightness) && !connecting;
     // Commit the layout after Slint has updated the conditional children.
     // Otherwise the first online frame can resize the native window using
     // the connection placeholder and the new footer at the same time.
     private property <length> measured-height: compact
-        ? top + body.preferred-height + bottom + 10px : 498px;
+        ? top + body.preferred-height + bottom + 10px : full-height;
     private property <length> compact-height: 498px;
     changed measured-height => { root.compact-height = root.measured-height; }
-    private property <length> desired-height: expanded ? 594px
-        // Keep the search field stationary while results come and go.
-        : offline && directory && !modal ? 336px
-        : !compact || compact-height >= 456px ? 498px
-        : max(online ? 218px : 248px, compact-height);
+    private property <length> review-height: max(190px, review.preferred-height + 6px);
+    // Keep search stationary as results change. Short confirmations fit
+    // over the underlying controls without moving the panel.
+    private property <length> desired-height: offline && directory && !modal ? 336px
+        : !compact ? full-height : min(full-height, max(compact-height,
+            editing-brightness ? editor-height + 8px : 0px,
+            reviewing ? review-height + (review.route ? 28px : 8px) : 0px));
     width: panel-width;
     height: panel-height;
 
@@ -433,11 +441,16 @@ export component Flyout inherits Window {
         triggered => { root.entering = false; root.opening = false; }
     }
     public function reset-home() {
+        root.picker = "";
         root.tool-query = "";
         root.tool-choice = {};
         root.resume-offset = 0px;
         scroll.content-y = 0px;
         root.level-draft = {};
+    }
+    function go-back() {
+        if !root.modal && root.picker != "" { root.picker = ""; }
+        else { root.back(); }
     }
     function open-tool(tool: Tool) {
         if root.busy || root.modal || tool.page == "" || (!root.directory && root.page != "diagnostics") { return; }
@@ -457,6 +470,7 @@ export component Flyout inherits Window {
         root.resume-offset = 0px;
     }
     changed page => {
+        root.picker = "";
         if root.page != "shortcuts" { root.home-undo = []; root.home-redo = []; }
         root.level-draft = {};
         root.technical = false;
@@ -468,6 +482,7 @@ export component Flyout inherits Window {
         root.entering = root.transitions;
     }
     changed modal => {
+        if root.modal { root.picker = ""; }
         // Receive Escape even when the tray opens a sheet before its
         // buttons have entered the visible part of the window.
         if !root.modal && root.directory { search-box.focus(); }
@@ -475,15 +490,27 @@ export component Flyout inherits Window {
         root.opening = root.modal && root.transitions;
     }
     changed active-sheet => { if root.active-sheet != SheetKind.none { focus.focus(); } }
-    changed busy => { if !root.busy && root.directory && !root.modal { search-box.focus(); } }
+    changed busy => {
+        if root.busy { root.picker = ""; }
+        else if root.directory && !root.modal { search-box.focus(); }
+    }
+    changed level-draft => { if root.level-draft.kind != "" { root.picker = ""; } }
     changed theme => {
         Palette.color-scheme = root.theme == "dark" ? ColorScheme.dark : root.theme == "light" ? ColorScheme.light : ColorScheme.unknown;
     }
     forward-focus: focus;
     focus := FocusScope {
         key-pressed(event) => {
-            if event.text == Key.Escape && !root.modal {
-                if !event.repeat { root.back(); }
+            // A dragging rail consumes Escape before its sheet can close.
+            if event.text == Key.Escape {
+                if !event.repeat { root.go-back(); }
+                return accept;
+            }
+            if root.home && root.picker == "" && !root.lock-navigation && !event.repeat
+                && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta
+                && root.starts-query(event.text) {
+                root.navigate("all");
+                if root.directory { search-box.begin(event.text); }
                 return accept;
             }
             // Bubble these keys so the focused slider or text input gets
@@ -497,7 +524,7 @@ export component Flyout inherits Window {
             }
             if event.modifiers.alt || event.modifiers.meta || event.modifiers.shift { return reject; }
             if event.modifiers.control {
-                if root.feedback && !root.modal && root.level-draft.kind == ""
+                if root.can-undo-level && !root.modal
                     && (event.text == "z" || event.text == "Z") {
                     if !event.repeat { root.undo-level(); }
                     return accept;
@@ -523,14 +550,13 @@ export component Flyout inherits Window {
                     return accept;
                 }
             }
-            if !root.home && !root.lock-navigation && event.modifiers.alt
+            if (!root.home || root.picker != "") && !root.lock-navigation && event.modifiers.alt
                 && !event.modifiers.control && !event.modifiers.meta && !event.modifiers.shift {
-                if event.text == Key.LeftArrow {
-                    if !event.repeat { root.back(); }
-                    return accept;
-                }
-                if event.text == Key.Home {
-                    if !event.repeat { root.navigate("overview"); }
+                if event.text == Key.LeftArrow || event.text == Key.Home {
+                    if !event.repeat {
+                        if event.text == Key.Home && !root.home { root.navigate("overview"); }
+                        else { root.go-back(); }
+                    }
                     return accept;
                 }
             }
@@ -557,10 +583,6 @@ export component Flyout inherits Window {
                 search-box.clear();
                 return accept;
             }
-            if event.text == Key.Escape && root.modal {
-                if !event.repeat { root.back(); }
-                return accept;
-            }
             if root.active-sheet != SheetKind.none && (event.text == Key.Tab || event.text == Key.Backtab) {
                 let reverse = event.text == Key.Backtab || event.modifiers.shift;
                 if root.reviewing { review.cycle-focus(reverse); }
@@ -583,22 +605,26 @@ export component Flyout inherits Window {
             drop-shadow-color: Theme.dark ? #00000066 : #0000002E;
             clip: true;
             Rectangle {
-                Header {
+                if !root.home || root.level-draft.kind == "": PanelBar {
                     x: 0px;
-                    y: 0px;
-                    height: root.home ? 48px : 51px;
+                    y: root.home ? frame.height - self.height : 0px;
+                    height: root.home ? 46px : 51px;
+                    tray: root.tray;
+                    update-available: root.update-state == "available" || root.update-state == "managed";
                     width: frame.width;
                     data: root.data;
                     page: root.page;
                     online: root.available;
+                    undo-change: root.can-undo-level ? root.undo-change : {};
+                    remaining: self.undo-change.kind == "" || root.undo-timeout <= 0ms ? 0
+                        : clamp(1 - (animation-tick() - root.undo-start) / root.undo-timeout, 0, 1);
+                    undo => { root.undo-level(); }
                     message: root.message;
                     note: root.note;
                     note-ink: root.note-ink;
                     activity: root.activity;
                     cancellable: root.cancellable;
-                    has-result: root.last-change.status != "" && root.message == root.last-change.status;
-                    result-title: result.profile-name != "" ? result.profile-name
-                        : root.last-change.entries.length == 1 ? Words.title(root.last-change.entries[0].kind) : "";
+                    result: root.last-change;
                     show-result => { root.result-view = ResultView.history; }
                     pinned <=> root.pinned;
                     expanded <=> root.expanded;
@@ -607,7 +633,7 @@ export component Flyout inherits Window {
                     dismiss => { root.dismiss(); }
                     rescan => { root.rescan(); }
                 }
-                if !root.home: Rectangle {
+                if !root.home && !root.directory: Rectangle {
                     x: 12px;
                     y: 50px;
                     width: root.width - 32px;
@@ -741,7 +767,6 @@ export component Flyout inherits Window {
                             unavailable: root.page-unavailable;
                             empty: root.empty-home;
                             hidden: root.home-items.length > 0;
-                            diagnostics: root.has-profiles;
                             pages: root.control-pages;
                             navigate(name) => { root.navigate(name); }
                             retry => { root.rescan(); }
@@ -751,6 +776,7 @@ export component Flyout inherits Window {
                         if root.online && root.home: Home {
                             locate(kind, device) => { root.locate(kind, device); }
                             items: root.home-visible;
+                            picker <=> root.picker;
                             level-draft <=> root.level-draft;
                             data: root.data;
                             busy: root.busy;
@@ -855,6 +881,9 @@ export component Flyout inherits Window {
                             reveal => { scroll.content-y = 0px; }
                             range(t) => { root.range(t); }
                         }
+                        if root.available && root.page == "monitoring" && root.instruments.length > 0: MonitoringSummary {
+                            readings: root.instruments;
+                        }
                         if root.available && root.page == "gpu" && root.data.graphics.status != "": GraphicsModes {
                             can-start-service: root.can-start-service;
                             retry => { root.rescan(); }
@@ -924,36 +953,20 @@ export component Flyout inherits Window {
                         }
                     }
                 }
-                if root.feedback: LevelFeedback {
+                if root.home: Rectangle {
                     x: 12px;
-                    y: frame.height - (root.drag-footer ? 41px : 87px);
-                    width: frame.width - 24px;
-                    height: 35px;
-                    draft: root.level-draft.kind != "";
-                    remaining: self.draft || root.undo-timeout <= 0ms ? 0
-                        : clamp(1 - (animation-tick() - root.undo-start) / root.undo-timeout, 0, 1);
-                    change: self.draft ? root.level-draft : root.undo-change;
-                    undo => { root.undo-level(); }
-                }
-                if root.show-readouts && !root.feedback: Readouts {
-                    x: 12px;
-                    y: frame.height - 87px;
-                    width: frame.width - 24px;
-                    height: 35px;
-                    metrics: root.data.metrics;
-                    enabled: !root.busy;
-                    clicked => { root.navigate("monitoring"); }
-                }
-                if root.home && !root.drag-footer: Footer {
-                    profiles: root.online && root.has-profiles;
-                    x: 0px;
                     y: frame.height - 46px;
-                    width: frame.width;
-                    height: 46px;
-                    online: root.online;
-                    busy: root.busy;
-                    update-available: root.update-state == "available" || root.update-state == "managed";
-                    navigate(name) => { root.navigate(name); }
+                    width: frame.width - 24px;
+                    height: 1px;
+                    background: Theme.border;
+                }
+                if root.home && root.level-draft.kind != "": LevelFeedback {
+                    x: 12px;
+                    y: frame.height - 41px;
+                    width: frame.width - 24px;
+                    height: 35px;
+                    draft: true;
+                    change: root.level-draft;
                 }
             }
             // Keep the form and its scroll position alive while a review
@@ -963,7 +976,7 @@ export component Flyout inherits Window {
                 transitions: root.transitions;
                 opening: root.opening;
                 content-height: root.editor == "import" || root.editor == "rule" || root.editor == "profile"
-                    ? frame.height : root.editor == "rgb_color" ? 337px : 272px;
+                    ? frame.height : root.editor-height;
                 if root.editor == "profile": ProfileEditor {
                     name <=> root.edit-fields.value;
                     original: root.editor-prompt;
@@ -985,6 +998,7 @@ export component Flyout inherits Window {
                 if root.editor != "" && root.editor != "profile": Editor {
                     name: root.editor;
                     prompt: root.editor-prompt;
+                    focus-value: root.editing-brightness;
                     fields <=> root.edit-fields;
                     options: root.edit-options;
                     issue: root.editor == "rule" ? root.check-rule(root.edit-fields)
@@ -1006,7 +1020,7 @@ export component Flyout inherits Window {
                 transitions: root.transitions;
                 opening: root.opening;
                 inset: root.reviewing && review.route ? 10px : 0px;
-                content-height: root.reviewing ? max(190px, review.preferred-height + 6px)
+                content-height: root.reviewing ? root.review-height
                     : root.inspecting ? clients.preferred-height + 6px : result.preferred-height + 6px;
                 outside => { root.answer(false); }
                 clients := ProcessSheet {

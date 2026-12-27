@@ -133,8 +133,6 @@ fn color_fields(cap: &Capability, fields: &mut EditFields) -> Option<&'static st
         Some("aura_inactive")
     } else if safety::aura(cap) {
         Some("aura_color")
-    } else if safety::asus_command(cap) {
-        Some("command_tip")
     } else {
         None
     }
