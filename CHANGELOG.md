@@ -1,9 +1,18 @@
+## [0.1.9] - 2026-12-27
+
+### 🚀 Features
+
+- Streamline tray controls and show verified hardware changes
 ## [0.1.8] - 2026-12-26
 
 ### 🚀 Features
 
 - Expand ROG performance and keyboard controls on Windows
 - Add searchable tray controls and hardware change previews
+
+### ⚙️ Miscellaneous Tasks
+
+- Release owls version 0.1.8
 ## [0.1.7] - 2026-12-26
 
 ### 🚀 Features
