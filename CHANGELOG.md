@@ -1,8 +1,18 @@
+## [0.1.10] - 2027-01-02
+
+### 🚀 Features
+
+- [**breaking**] Replace OpenRGB with native USB HID for ASUS Aura lighting
+- Add an option to run as administrator on Windows startup
 ## [0.1.9] - 2026-12-27
 
 ### 🚀 Features
 
 - Streamline tray controls and show verified hardware changes
+
+### ⚙️ Miscellaneous Tasks
+
+- Release owls version 0.1.9
 ## [0.1.8] - 2026-12-26
 
 ### 🚀 Features
