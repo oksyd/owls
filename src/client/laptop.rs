@@ -150,9 +150,10 @@ fn local_view(
 pub(super) async fn dispatch(request: Request, timeout: Duration, tray: bool) -> Response {
     let deadline = Instant::now() + timeout;
     let query = matches!(request.action, Action::Status | Action::Probe);
+    let rescan = matches!(request.action, Action::Probe);
     let mut result = route(request, query, tray, deadline).await;
     if query {
-        append_session(&mut result, deadline).await;
+        append_session(&mut result, deadline, rescan).await;
     }
     result
 }

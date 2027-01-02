@@ -199,18 +199,17 @@ fn line(row: &Value, outcome: Outcome, snapshot: Option<&Snapshot>) -> Option<Ch
         .filter(|_| kind == "display_refresh_rate");
     let command = row["command"] == true;
     let status = match row["status"].as_str() {
-        Some("unverified" | "verified" | "unchanged" | "driver_readback" | "software_readback")
+        Some("unverified" | "verified" | "unchanged" | "driver_readback")
             if row["outcome"] == "accepted_without_readback"
                 || outcome == Outcome::AcceptedWithoutReadback && command =>
         {
             "command_sent"
         }
-        Some("verified" | "unchanged" | "driver_readback" | "software_readback")
+        Some("verified" | "unchanged" | "driver_readback")
             if command || actual.is_null() && frequency.is_none() =>
         {
             "unverified"
         }
-        Some("verified") if row["software_readback"] == true => "software_readback",
         Some("verified") if row["driver_cached"] == true => "driver_readback",
         Some("preview") | None => "unverified",
         Some(s) => s,
@@ -234,11 +233,6 @@ fn line(row: &Value, outcome: Outcome, snapshot: Option<&Snapshot>) -> Option<Ch
         graphics: kind == "gpu_switch" && row["gpu_firmware"] != true,
         reported,
         reported_literal: setting.literal(actual),
-        effect: row["actual_effect"]
-            .as_str()
-            .filter(|_| !no_reading)
-            .unwrap_or_default()
-            .into(),
         status: status.into(),
         error: row["error"].as_str().unwrap_or_default().into(),
         ..setting.requested(&row["desired"])
@@ -342,7 +336,7 @@ pub(super) fn report(action: &Action, response: &Response) -> ChangeReport {
                 || entries.iter().any(|r| {
                     !matches!(
                         r.status.as_str(),
-                        "verified" | "unchanged" | "driver_readback" | "software_readback"
+                        "verified" | "unchanged" | "driver_readback"
                     )
                 }) =>
         {
@@ -350,9 +344,6 @@ pub(super) fn report(action: &Action, response: &Response) -> ChangeReport {
         }
         Outcome::Verified if entries.iter().any(|r| r.status == "driver_readback") => {
             "driver_readback"
-        }
-        Outcome::Verified if entries.iter().any(|r| r.status == "software_readback") => {
-            "software_readback"
         }
         Outcome::Verified if entries.iter().all(|r| r.status == "unchanged") => "unchanged",
         Outcome::Verified => "verified",
@@ -561,19 +552,18 @@ mod tests {
             Outcome::Verified,
             json!({
                 "kind":"rgb_color","status":"verified","command":true,
-                "desired":"#123456","actual":"#123456","actual_effect":"static"
+                "desired":"#123456","actual":"#123456"
             }),
         );
         assert_eq!(untrusted.status, "changed_review");
         let item = untrusted.entries.row_data(0).unwrap();
-        assert!(item.reported.is_empty() && item.effect.is_empty());
+        assert!(item.reported.is_empty());
         for status in [
             "preview",
             "verified",
             "unverified",
             "unchanged",
             "driver_readback",
-            "software_readback",
         ] {
             let reply = result(
                 Outcome::Verified,
@@ -653,7 +643,7 @@ mod tests {
     }
 
     #[test]
-    fn cached_and_software_observations_retain_their_source() {
+    fn cached_observations_retain_their_source() {
         let report = result(
             Outcome::Verified,
             json!({
@@ -662,14 +652,30 @@ mod tests {
         );
         assert_eq!(report.status, "driver_readback");
         assert_eq!(report.entries.row_data(0).unwrap().reported, "30 W");
-        let report = result(
-            Outcome::Verified,
-            json!({
-                "kind":"rgb_color","software_readback":true,"status":"software_readback",
-                "actual_effect":"static","actual":"#123456","desired":"#123456"
-            }),
-        );
-        assert_eq!(report.status, "software_readback");
-        assert_eq!(report.entries.row_data(0).unwrap().effect, "static");
+    }
+
+    #[test]
+    fn motherboard_lighting_shows_only_the_requested_effect_as_sent() {
+        let mut reply = Response::new(12, "Request accepted. Hardware readback unavailable.");
+        reply.outcome = Some(Outcome::AcceptedWithoutReadback);
+        reply.data = json!([{
+            "kind":"rgb_effect", "device":"motherboard", "desired":"flashing",
+            "previous":null, "command":true, "manual_only":true,
+            "status":"unverified", "outcome":"accepted_without_readback"
+        }]);
+        let action = Action::Set {
+            change: crate::core::Change {
+                kind: "rgb_effect".into(),
+                device: Some("motherboard".into()),
+                value: json!("flashing"),
+            },
+        };
+        let receipt = report(&action, &reply);
+        assert_eq!(receipt.status, "command_sent");
+        assert!(!receipt.needs_attention(&reply));
+        let line = receipt.entries.row_data(0).unwrap();
+        assert_eq!(line.target.device, "motherboard");
+        assert_eq!(line.requested, "flashing");
+        assert!(line.previous.is_empty() && line.reported.is_empty());
     }
 }

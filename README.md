@@ -21,6 +21,7 @@ Switch performance modes and adjust brightness directly in the tray. Drag the sl
 
 - **Quick controls** — Open **All tools → Quick controls** to choose what appears in the panel and tray menu. You can also star a setting in search results or on its device page.
 - **Graphics** — If an app blocks a GPU switch, open **GPU processes** to see which apps use each GPU. Pin the panel to keep the list open while you close those apps. Press **F5** to check again, then retry the switch when ready.
+- **Lighting** — On supported ROG Strix motherboards, Owls controls the onboard lights and RGB/ARGB headers together over USB HID. No Armoury Crate or separate lighting service is required.
 - **Profiles** — Open **All tools → Profiles** to review which settings will change and which already match before applying a profile.
 - **Automation** — Switch profiles on power, battery, or temperature events. Disable individual rules without deleting them.
 - **Monitoring** — Open **All tools → Monitoring** for temperatures, fan speeds, and resource usage. Check battery health under **Battery**.

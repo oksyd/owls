@@ -1066,7 +1066,12 @@ pub(super) fn home_controls_respect_device_and_state(runtime: &SnapshotRuntime) 
     click("quick-rgb_color-1")?;
     expect("rgb_color", "motherboard", json!("#E5B567"));
     click("quick-open-rgb_color")?;
-    choose("quick-rgb_color-0", Key::RightArrow, Key::Space)?;
+    // With no readback, focus starts on Back and every color is actionable.
+    runtime.press_key(window, Key::Home)?;
+    runtime.press_key(window, Key::RightArrow)?;
+    runtime.render(window)?;
+    assert!(changes.borrow().is_empty());
+    runtime.press_key(window, Key::Space)?;
     expect("rgb_color", "motherboard", json!("#E5B567"));
 
     // The precision editor must also step from an off-grid reading. It

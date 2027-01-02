@@ -86,8 +86,7 @@ export component ColorEditor inherits VerticalLayout {
     changed autofocus => { if root.autofocus > 0 { input.focus(); } }
 }
 
-// Selection comes from the provider. A stored Static color may be visible
-// even when the device is currently using another effect.
+// A command-only controller never marks a swatch as active.
 component ColorChoice inherits Button {
     in property <Choice> item;
     private property <bool> custom: item.label == "custom";

@@ -145,7 +145,7 @@ pub fn inspect(state: &Snapshot, cap: &Capability, can_elevate: bool) -> Access 
         Status::Available if control && cap.writable && !local => {}
         _ => return ReadOnly,
     }
-    let command = !state.simulated && safety::asus_command(cap);
+    let command = safety::command_channel(state, cap);
     if !cap.verified
         || cap.id.is_empty()
         || (!command && (!cap.readable || cap.current.is_null() || cap.persistence == "command"))

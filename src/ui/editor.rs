@@ -116,26 +116,12 @@ fn rgb_readings_distinguish_black_from_missing_or_invalid_input() {
     assert_eq!(hex_color(decode_color(" #00fa0b ").unwrap()), "#00FA0B");
 }
 
-pub(super) fn stored_color(cap: &Capability) -> bool {
-    safety::aura(cap) && cap.condition.starts_with("Stored Static")
-}
-
 fn color_fields(cap: &Capability, fields: &mut EditFields) -> Option<&'static str> {
-    // Reapplying a stored color selects Static when another effect is active.
-    let stored = stored_color(cap);
     if let Some(color) = cap.current.as_str().and_then(decode_color) {
         fields.value = hex_color(color).into();
-        if !stored {
-            fields.initial_color = color;
-        }
+        fields.initial_color = color;
     }
-    if stored {
-        Some("aura_inactive")
-    } else if safety::aura(cap) {
-        Some("aura_color")
-    } else {
-        None
-    }
+    safety::aura(cap).then_some("aura_color")
 }
 
 pub(super) enum Draft {

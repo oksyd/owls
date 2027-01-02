@@ -471,7 +471,7 @@ fn controls(s: &Snapshot, cap: &Capability) -> Vec<Choice> {
                 }
                 _ => control_text(&cap.kind, &change.value),
             };
-            let selected = cap.current == change.value && !super::editor::stored_color(cap);
+            let selected = cap.current == change.value;
             let literal = named_plan(cap, &change.value);
             let mut option = choice(&label, Action::Set { change }, selected);
             option.literal |= literal;
@@ -1030,18 +1030,13 @@ fn channel_detail(ui: &Flyout, s: &Snapshot, cap: &Capability, page: &str) -> St
     {
         range
     } else if page == "light" && safety::aura(cap) {
-        let key = if !cap.writable {
-            cap.condition.as_str()
+        if !cap.writable {
+            title(&cap.condition)
         } else if cap.kind == "rgb_color" {
-            if super::editor::stored_color(cap) {
-                "aura_inactive"
-            } else {
-                "aura_color"
-            }
+            title("aura_color")
         } else {
-            "aura_effect"
-        };
-        format!("OpenRGB   ·   {}", title(key))
+            title("aura_effect")
+        }
     } else if page == "diagnostics" {
         [
             device_label(ui, s, &cap.device).as_str(),

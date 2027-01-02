@@ -1,6 +1,7 @@
 //! Narrow native interfaces used by Owls providers. Neither user commands
 //! nor protocol paths are forwarded to the OS.
 
+pub(crate) mod aura;
 pub(crate) mod journal;
 #[cfg(target_os = "linux")]
 pub mod linux;

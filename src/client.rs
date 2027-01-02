@@ -71,11 +71,16 @@ async fn regular(request: Request, timeout: Duration) -> Response {
 async fn status(request: &Request, timeout: Duration) -> Response {
     let deadline = Instant::now() + timeout;
     let mut reply = machine(request, timeout).await;
-    append_session(&mut reply, deadline).await;
+    append_session(
+        &mut reply,
+        deadline,
+        matches!(request.action, Action::Probe),
+    )
+    .await;
     reply
 }
 
-async fn append_session(reply: &mut Response, deadline: Instant) {
+async fn append_session(reply: &mut Response, deadline: Instant, rescan: bool) {
     if reply.success
         && let Some(snapshot) = &mut reply.snapshot
     {
@@ -84,7 +89,12 @@ async fn append_session(reply: &mut Response, deadline: Instant) {
             scroll::append(snapshot, deadline.saturating_duration_since(Instant::now())).await;
         }
         refresh::append(snapshot, deadline.saturating_duration_since(Instant::now())).await;
-        aura::append(snapshot, deadline.saturating_duration_since(Instant::now())).await;
+        aura::append(
+            snapshot,
+            deadline.saturating_duration_since(Instant::now()),
+            rescan,
+        )
+        .await;
     }
 }
 

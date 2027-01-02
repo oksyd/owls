@@ -2056,12 +2056,13 @@ fn alternatives(ui: &Flyout) {
     assert!(board.shortcuts.row_data(0).unwrap().reading.is_empty());
     assert_eq!(board.device, "ROG STRIX B550-I");
     assert_eq!(board.graphics.choices.row_count(), 0);
-    assert!(
-        board
-            .shortcuts
-            .iter()
-            .any(|r| r.name == "rgb_effect" && r.choices.row_count() == 4)
-    );
+    let effects = board
+        .shortcuts
+        .iter()
+        .find(|r| r.name == "rgb_effect")
+        .unwrap();
+    assert_eq!(effects.choices.row_count(), 6);
+    assert!(effects.choices.iter().all(|choice| !choice.selected));
     assert!(
         board
             .shortcuts

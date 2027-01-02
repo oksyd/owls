@@ -7,7 +7,7 @@ export struct ChangeLine {
     kind: string, device: string, graphics: bool, status: string,
     previous-policy: string, policy: string,
     previous: string, previous-literal: bool, requested-literal: bool, reported-literal: bool,
-    requested: string, reported: string, effect: string, error: string,
+    requested: string, reported: string, error: string,
 }
 
 export struct ResultLinks { indices: [int], count: int }
@@ -121,7 +121,7 @@ export component ResultSheet inherits VerticalLayout {
         if status == "verified" { return Theme.success; }
         if status == "failed" || status == "restore_failed" { return Theme.error; }
         if status == "unchanged" || status == "skipped" { return Theme.subtle; }
-        if status == "driver_readback" || status == "software_readback" || status == "command_sent" || status == "restored" { return Theme.info; }
+        if status == "driver_readback" || status == "command_sent" || status == "restored" { return Theme.info; }
         return Theme.warning;
     }
     HorizontalLayout {
@@ -247,10 +247,6 @@ export component ResultSheet inherits VerticalLayout {
                     reading: line.reported;
                     graphics: line.graphics;
                     literal: line.reported-literal;
-                }
-                if line.kind == "rgb_color" && line.effect != "": ResultValue {
-                    label: Words.title("rgb_effect");
-                    reading: line.effect;
                 }
                 if line.error != "": Label {
                     wrap: word-wrap;

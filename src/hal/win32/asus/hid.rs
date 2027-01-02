@@ -76,7 +76,7 @@ pub struct Keyboard {
     endpoint: Endpoint,
 }
 
-fn paths() -> Option<Vec<u16>> {
+pub(crate) fn paths() -> Option<Vec<u16>> {
     let flags = CM_GET_DEVICE_INTERFACE_LIST_PRESENT;
     let mut len = 0;
     // SAFETY: the HID class GUID is returned by value. The size is in WCHARs.

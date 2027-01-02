@@ -490,7 +490,7 @@ pub fn laptop_controls(s: &mut Snapshot) {
     }
 }
 
-/// A desktop with three identified PWM headers and an opted-in Aura session.
+/// A desktop with three identified PWM headers and native Aura lighting.
 pub fn strix(s: &mut Snapshot) {
     s.device.vendor = "ASUS".into();
     s.device.kind = "desktop".into();
@@ -498,9 +498,13 @@ pub fn strix(s: &mut Snapshot) {
     s.motherboard.vendor = "ASUS".into();
     s.motherboard.model = "ROG STRIX B550-I GAMING".into();
     s.batteries.clear();
-    s.controllers = ["ASUS ROG STRIX", "nct6798", "OpenRGB"]
-        .map(str::to_owned)
-        .into();
+    s.controllers = [
+        "ASUS ROG STRIX",
+        "nct6798",
+        crate::core::safety::AURA_CONTROLLER,
+    ]
+    .map(str::to_owned)
+    .into();
     s.capabilities.clear();
     let cap = |device: &str, kind: &str, current, choices: &[&str]| Capability {
         id: format!("asus.strix.{device}.{kind}"),
@@ -572,18 +576,6 @@ pub fn strix(s: &mut Snapshot) {
             )
         });
     }
-    for mut control in [
-        cap(
-            "motherboard",
-            "rgb_effect",
-            json!("static"),
-            &["static", "breathing", "rainbow", "off"],
-        ),
-        cap("motherboard", "rgb_color", json!("#66C8BA"), &[]),
-    ] {
-        control.controller = "OpenRGB".into();
-        control.source = "OpenRGB SDK".into();
-        control.id = format!("asus.motherboard.{}", control.kind);
-        s.capabilities.push(control);
-    }
+    s.capabilities
+        .extend(crate::core::safety::aura_controls(s.timestamp));
 }

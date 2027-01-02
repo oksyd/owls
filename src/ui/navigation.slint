@@ -77,7 +77,7 @@ export component PanelBar inherits HorizontalLayout {
     private property <bool> home: page == "overview";
     private property <bool> show-battery: !transient && home && online && data.battery != "";
     private property <bool> completed: !busy && message != "";
-    private property <bool> informational: message == "driver_readback" || message == "software_readback" || message == "command_sent";
+    private property <bool> informational: message == "driver_readback" || message == "command_sent";
 
     spacing: 4px;
     padding-left: 7px;

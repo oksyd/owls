@@ -534,7 +534,6 @@ mod tests {
         for (field, value) in [
             ("override_minutes", json!(15)),
             ("driver_cached", json!(true)),
-            ("software_readback", json!(true)),
             ("command", json!(true)),
             ("confirmation", json!("Check first")),
             ("manual_only", json!(true)),

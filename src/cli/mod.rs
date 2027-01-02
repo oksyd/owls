@@ -41,7 +41,7 @@ fn confirm(response: &Response) -> Option<bool> {
 }
 
 // Desktop lighting and laptop keyboards use different transports. Resolve
-// only an unambiguous keyboard before choosing the OpenRGB client.
+// only an unambiguous keyboard before choosing the motherboard HID client.
 fn resolve_keyboard(action: &mut Action, state: &crate::core::Snapshot) {
     if let Action::Set { change } = action
         && matches!(change.kind.as_str(), "rgb_color" | "rgb_effect")

@@ -13,6 +13,16 @@ impl Operation {
     pub fn desired(&self) -> Value {
         self.control.value()
     }
+
+    pub(crate) fn command_confirmation(&self) -> &str {
+        if aura(&self.capability)
+            && let Control::Effect(effect) = &self.control
+            && matches!(effect.as_str(), "static" | "breathing" | "flashing")
+        {
+            return "Uses white on the motherboard and its lighting headers";
+        }
+        &self.capability.condition
+    }
 }
 
 pub fn native_graphics(cap: &Capability) -> bool {
@@ -261,11 +271,49 @@ pub fn strix_header(cap: &Capability) -> bool {
         }
 }
 
+const AURA_EFFECTS: [&str; 6] = [
+    "off",
+    "static",
+    "breathing",
+    "flashing",
+    "spectrum_cycle",
+    "rainbow",
+];
+pub(crate) const AURA_CONTROLLER: &str = "ASUS Aura";
+const AURA_COLOR: &str = "Sets a static color on the motherboard and its lighting headers";
+const AURA_EFFECT: &str = "Applies to the motherboard and its lighting headers";
+
+pub(crate) fn aura_controls(updated_at: u64) -> [Capability; 2] {
+    [("rgb_effect", AURA_EFFECT), ("rgb_color", AURA_COLOR)].map(|(kind, notice)| Capability {
+        id: format!("asus.motherboard.{kind}"),
+        device: "motherboard".into(),
+        kind: kind.into(),
+        source: "HID".into(),
+        controller: AURA_CONTROLLER.into(),
+        persistence: "command".into(),
+        updated_at,
+        writable: true,
+        verified: true,
+        status: Status::Available,
+        condition: notice.into(),
+        choices: if kind == "rgb_effect" {
+            AURA_EFFECTS.map(str::to_owned).into()
+        } else {
+            Vec::new()
+        },
+        ..Default::default()
+    })
+}
+
 pub fn aura(cap: &Capability) -> bool {
     cap.device == "motherboard"
-        && cap.controller == "OpenRGB"
-        && cap.source == "OpenRGB SDK"
-        && matches!(cap.kind.as_str(), "rgb_color" | "rgb_effect")
+        && cap.controller == AURA_CONTROLLER
+        && cap.source == "HID"
+        && matches!(
+            (cap.kind.as_str(), cap.id.as_str()),
+            ("rgb_color", "asus.motherboard.rgb_color")
+                | ("rgb_effect", "asus.motherboard.rgb_effect")
+        )
 }
 
 fn invalid() -> Failure {
@@ -298,6 +346,9 @@ pub fn asus_command(cap: &Capability) -> bool {
     if cap.persistence != "command" || cap.readable || !cap.current.is_null() || cap.restorable {
         return false;
     }
+    if aura(cap) {
+        return true;
+    }
     if cap.controller != "asus-sci" {
         return cap.controller == "asus-nb-wmi"
             && cap.source == "sysfs"
@@ -317,6 +368,10 @@ pub fn asus_command(cap: &Capability) -> bool {
         }
 }
 
+pub(super) fn command_channel(state: &Snapshot, cap: &Capability) -> bool {
+    asus_command(cap) && (!state.simulated || aura(cap))
+}
+
 pub(crate) fn matches_change_preview(state: &Snapshot, change: &Change, row: &Value) -> bool {
     let Ok(op) = prepare_set(state, change) else {
         return false;
@@ -330,7 +385,7 @@ pub(crate) fn matches_change_preview(state: &Snapshot, change: &Change, row: &Va
         && (!manual_only(&op) || row["manual_only"] == true)
         && (!asus_command(cap)
             || (row["command"] == true
-                && (cap.condition.is_empty() || row["confirmation"] == cap.condition)))
+                && (cap.condition.is_empty() || row["confirmation"] == op.command_confirmation())))
 }
 
 pub fn manual_only(op: &Operation) -> bool {
@@ -442,7 +497,7 @@ pub(crate) fn validate<'a>(
     if candidates.next().is_some() {
         return Err(Failure::new(2, "Ambiguous target. Specify --device"));
     }
-    let command = asus_command(cap) && !state.simulated;
+    let command = command_channel(state, cap);
     match cap.status {
         Status::Blocked | Status::Conflict
             if (cap.kind == "gpu_switch" || strix_header(cap)) && !cap.condition.is_empty() =>
@@ -642,7 +697,7 @@ pub(crate) fn validate<'a>(
             if rgb.len() != 6 || !rgb.bytes().all(|c| c.is_ascii_hexdigit()) {
                 return Err(invalid());
             }
-            if cap.device == "keyboard" {
+            if cap.device == "keyboard" || aura(cap) {
                 color.make_ascii_uppercase();
             }
         }
@@ -700,10 +755,18 @@ pub(crate) fn validate<'a>(
             }
         }
         Firmware(value) | Performance(value) | Effect(value) | FanCurve(value) => {
-            if !cap.choices.contains(value)
-                || (command && cap.kind == "rgb_effect" && !ROG_EFFECTS.contains(&value.as_str()))
-            {
+            if !cap.choices.contains(value) {
                 return Err(invalid());
+            }
+            if command && cap.kind == "rgb_effect" {
+                let effects: &[&str] = if aura(cap) {
+                    &AURA_EFFECTS
+                } else {
+                    &ROG_EFFECTS
+                };
+                if !effects.contains(&value.as_str()) {
+                    return Err(invalid());
+                }
             }
             if !state.simulated
                 && (cap.kind == "fan_curve"

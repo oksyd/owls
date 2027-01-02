@@ -1,43 +1,27 @@
-//! Optional user-session OpenRGB client. Never connect from a service,
-//! a simulated machine, or before verifying the physical baseboard.
+//! User-session motherboard lighting. Only a locally opened and identified
+//! HID collection may receive a lighting command. Services never proxy it.
 use super::{Action, Duration, Instant, Request, Response, ipc, machine};
-use crate::core::{Capability, Failure, Snapshot, Status, safety, strix};
-use board::Board;
-use sdk::Sdk;
+use crate::{
+    core::{Failure, Outcome, Snapshot, Status, safety, strix},
+    hal::aura::{self, Layout, Transport},
+};
 use serde_json::json;
 use std::{
     hash::{BuildHasher, RandomState},
-    net::{Ipv4Addr, SocketAddrV4},
-    sync::LazyLock,
-};
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    net::TcpStream,
-    time,
+    sync::{LazyLock, Mutex},
 };
 
-mod board;
-mod sdk;
 #[cfg(test)]
 mod tests;
 
-const COLOR: &str = "rgb_color";
-const EFFECT: &str = "rgb_effect";
 const DEVICE: &str = "motherboard";
-const SOURCE: &str = "OpenRGB SDK";
-const CONTROLLER: &str = "OpenRGB";
-const UNSUPPORTED: &str = "Requires one ASUS Aura USB motherboard with a fixed Aura Mainboard zone on a ROG STRIX desktop";
-const DISABLED: &str =
-    "Start a trusted local OpenRGB SDK server and set OWLS_OPENRGB=1 in your user session";
-const CHANGED: &str = "OpenRGB controller or lighting changed. Preview again";
-const SCOPE: &str =
-    "OpenRGB software state only. Changes affect all populated zones on this controller";
-const UNCERTAIN: &str = "OpenRGB may have applied the change. Check its state before retrying";
-const TIMEOUT: &str = "Local OpenRGB SDK query timed out";
+const UNSUPPORTED: &str = "No supported Aura motherboard controller detected";
+const CHANGED: &str = "Aura controller or lighting layout changed. Preview again";
+const TIMEOUT: &str = "Aura HID query timed out";
 
 pub(super) fn requested(req: &Request) -> bool {
     matches!(&req.action, Action::Set { change }
-        if matches!(change.kind.as_str(), COLOR | EFFECT)
+        if matches!(change.kind.as_str(), "rgb_color" | "rgb_effect")
         && change.device.as_deref().is_none_or(|id| id == DEVICE))
         && !ipc::session()
 }
@@ -45,16 +29,12 @@ pub(super) fn requested(req: &Request) -> bool {
 fn supported(state: &Snapshot) -> bool {
     !state.simulated
         && strix(state)
-        && !state
-            .capabilities
-            .iter()
-            .any(|cap| cap.device == DEVICE && matches!(cap.kind.as_str(), COLOR | EFFECT))
+        && !state.capabilities.iter().any(|cap| {
+            cap.device == DEVICE && matches!(cap.kind.as_str(), "rgb_color" | "rgb_effect")
+        })
 }
 
-fn enabled() -> bool {
-    if ipc::session() || std::env::var_os("OWLS_OPENRGB").as_deref() != Some("1".as_ref()) {
-        return false;
-    }
+fn user_session() -> bool {
     #[cfg(target_os = "linux")]
     {
         use rustix::process::{getegid, geteuid, getgid, getuid};
@@ -66,146 +46,122 @@ fn enabled() -> bool {
     }
 }
 
-async fn connect() -> Result<TcpStream, Failure> {
-    let endpoint = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 6742);
-    let socket = TcpStream::connect(endpoint)
-        .await
-        .map_err(sdk::disconnected)?;
-    socket.set_nodelay(true).map_err(sdk::disconnected)?;
-    Ok(socket)
-}
-
-fn attach(state: &mut Snapshot, board: Result<&Board, &str>) {
-    for kind in [COLOR, EFFECT] {
-        let mut cap = Capability {
-            id: format!("asus.motherboard.{kind}"),
-            device: DEVICE.into(),
-            kind: kind.into(),
-            source: SOURCE.into(),
-            controller: CONTROLLER.into(),
-            persistence: "session".into(),
-            updated_at: state.timestamp,
-            ..Default::default()
-        };
-        match board {
-            Ok(board) => {
-                cap.readable = true;
-                cap.writable = true;
-                cap.verified = true;
-                cap.status = Status::Available;
-                if kind == COLOR {
-                    cap.current = json!(board.color());
-                    cap.condition = format!(
-                        "{}. Setting a color selects Static. {SCOPE}",
-                        board.color_label()
-                    );
-                } else {
-                    cap.current = json!(board.effect());
-                    cap.choices = board.choices();
-                    cap.condition = SCOPE.into();
-                }
-            }
-            Err(reason) => {
-                cap.status = Status::Unavailable;
-                cap.condition = reason.into();
-            }
+fn attach(state: &mut Snapshot, error: Option<&Failure>) {
+    for mut cap in safety::aura_controls(state.timestamp) {
+        if let Some(error) = error {
+            cap.writable = false;
+            cap.verified = false;
+            cap.choices.clear();
+            cap.status = match error.code {
+                3 => Status::Unsupported,
+                4 => Status::PermissionDenied,
+                6 => Status::Conflict,
+                _ => Status::Error,
+            };
+            cap.condition = error.message.clone();
         }
         state.capabilities.push(cap);
     }
-    if board.is_ok() && !state.controllers.iter().any(|name| name == CONTROLLER) {
-        state.controllers.push(CONTROLLER.into());
+    if error.is_none()
+        && !state
+            .controllers
+            .iter()
+            .any(|name| name == safety::AURA_CONTROLLER)
+    {
+        state.controllers.push(safety::AURA_CONTROLLER.into());
     }
 }
 
-pub(super) async fn append(state: &mut Snapshot, remaining: Duration) {
-    if !supported(state) {
+// Do not send firmware queries on every telemetry poll. This cache is for
+// discovery only. Both preview and confirmation inspect a fresh handle.
+fn discover(deadline: Instant, rescan: bool) -> Result<bool, Failure> {
+    static KNOWN: Mutex<Option<String>> = Mutex::new(None);
+    let Some((id, mut device)) = aura::open()? else {
+        KNOWN.lock().unwrap().take();
+        return Ok(false);
+    };
+    let mut known = KNOWN.lock().unwrap();
+    if rescan || known.as_ref() != Some(&id) {
+        *known = None;
+        Layout::inspect(&mut device, deadline)?;
+        *known = Some(id);
+    }
+    Ok(true)
+}
+
+pub(super) async fn append(state: &mut Snapshot, remaining: Duration, rescan: bool) {
+    if !supported(state) || ipc::session() || !user_session() {
         return;
     }
-    if !enabled() {
-        return attach(state, Err(DISABLED));
-    }
     if remaining.is_zero() {
-        return attach(state, Err(TIMEOUT));
+        attach(state, Some(&Failure::new(9, TIMEOUT)));
+        return;
     }
-    let probe = async {
-        Sdk::open(connect().await?)
-            .await?
-            .inspect(&state.motherboard.model, None)
-            .await
-    };
-    match time::timeout(remaining.min(Duration::from_millis(500)), probe).await {
-        Ok(Ok(board)) => attach(state, Ok(&board)),
-        Ok(Err(err)) => attach(state, Err(&err.message)),
-        Err(_) => attach(state, Err(TIMEOUT)),
+    let budget = remaining.min(Duration::from_millis(800));
+    let deadline = Instant::now() + budget;
+    let read = tokio::task::spawn_blocking(move || discover(deadline, rescan));
+    match tokio::time::timeout(budget, read).await {
+        Ok(Ok(Ok(true))) => attach(state, None),
+        Ok(Ok(Ok(false))) => (),
+        Ok(Ok(Err(error))) => attach(state, Some(&error)),
+        _ => attach(state, Some(&Failure::new(9, TIMEOUT))),
     }
 }
 
 pub(super) async fn change(request: &Request, timeout: Duration) -> Response {
-    if !requested(request) || !enabled() {
-        return Response::new(3, DISABLED);
+    if !requested(request) || !user_session() {
+        return Response::new(3, "Motherboard lighting belongs to the user session");
     }
-    let started = Instant::now();
+    let deadline = Instant::now() + timeout;
     let mut initial = machine(&Request::new(Action::Status), timeout).await;
     if !initial.success {
         return initial;
     }
-    let Some(state) = initial.snapshot.take().filter(supported) else {
+    let Some(mut state) = initial.snapshot.take().filter(supported) else {
         return Response::new(3, UNSUPPORTED);
     };
-    transact(
-        request,
-        state,
-        timeout.saturating_sub(started.elapsed()),
-        connect(),
-    )
+    let request = request.clone();
+    // A blocking HID call must not outlive a failed confirmation and write
+    // later. Wait for the worker, which checks the deadline before each send.
+    tokio::task::spawn_blocking(move || {
+        let result = aura::open().and_then(|device| {
+            let (id, mut device) = device.ok_or_else(|| Failure::new(3, UNSUPPORTED))?;
+            execute(&request, &mut state, &id, &mut device, deadline)
+        });
+        let mut reply = result.unwrap_or_else(|error| {
+            if supported(&state) {
+                attach(&mut state, Some(&error));
+            }
+            Response::new(error.code, error.message)
+        });
+        reply.snapshot = Some(state);
+        reply
+    })
     .await
+    .unwrap_or_else(|_| Response::new(8, "Aura HID communication failed"))
 }
 
-async fn transact<S: AsyncRead + AsyncWrite + Unpin>(
+fn execute(
     request: &Request,
-    state: Snapshot,
-    remaining: Duration,
-    open: impl Future<Output = Result<S, Failure>>,
-) -> Response {
-    if remaining.is_zero() {
-        return Response::new(9, TIMEOUT);
-    }
-    let mut sent = false;
-    let operation = async {
-        let mut sdk = Sdk::open(open.await?).await?;
-        execute(request, state, &mut sdk, &mut sent).await
-    };
-    match time::timeout(remaining.min(Duration::from_secs(3)), operation).await {
-        Ok(Ok(response)) => response,
-        // An interrupted write or a lost readback may already have changed
-        // the software state. Never retry or roll back an uncertain binding.
-        _ if sent => Response::new(12, UNCERTAIN),
-        Ok(Err(err)) => Response::new(err.code, err.message),
-        Err(_) => Response::new(9, TIMEOUT),
-    }
-}
-
-async fn execute<S: AsyncRead + AsyncWrite + Unpin>(
-    request: &Request,
-    mut state: Snapshot,
-    sdk: &mut Sdk<S>,
-    sent: &mut bool,
+    state: &mut Snapshot,
+    identity: &str,
+    io: &mut impl Transport,
+    deadline: Instant,
 ) -> Result<Response, Failure> {
     let Action::Set { change } = &request.action else {
         return Err(Failure::new(2, UNSUPPORTED));
     };
-    let initial = sdk.inspect(&state.motherboard.model, None).await?;
-    attach(&mut state, Ok(&initial));
-    let op = safety::prepare(&state, change)?;
-    if op.capability.source != SOURCE || op.capability.device != DEVICE {
+    attach(state, None);
+    let op = safety::prepare(state, change)?;
+    if !safety::aura(&op.capability) {
         return Err(Failure::new(3, UNSUPPORTED));
     }
-    use crate::core::control::Control;
-    let (Control::Color(desired) | Control::Effect(desired)) = &op.control else {
-        return Err(Failure::new(2, "Invalid RGB value"));
-    };
-    let desired = desired.as_str();
-    let target = initial.target(&change.kind, desired)?;
+    let layout = Layout::inspect(io, deadline).inspect_err(|_| {
+        // Never return provisional controls as available after a failed probe.
+        state.capabilities.retain(|c| !safety::aura(c));
+        state.controllers.retain(|c| c != safety::AURA_CONTROLLER);
+    })?;
+    let desired = op.desired();
     static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
     let board = &state.motherboard;
     let revision = KEY.hash_one((
@@ -213,54 +169,34 @@ async fn execute<S: AsyncRead + AsyncWrite + Unpin>(
         &board.model,
         &board.revision,
         &board.bios,
-        &initial,
+        identity,
+        &layout,
         &change.kind,
-        desired,
+        &desired,
     ));
     if request.expected_revision.is_some_and(|v| v != revision) {
         return Err(Failure::new(6, CHANGED));
     }
-    let (actual, status) = if request.dry_run {
-        (&initial, "preview")
-    } else if target == initial {
-        (&initial, "unchanged")
-    } else {
-        if sdk.inspect(&board.model, Some(initial.id)).await? != initial {
-            return Err(Failure::new(6, CHANGED));
-        }
-        *sent = true;
-        sdk.update(&target).await?;
-        if sdk.inspect(&board.model, Some(initial.id)).await? != target {
-            return Err(Failure::new(12, UNCERTAIN));
-        }
-        state
-            .capabilities
-            .retain(|c| c.source != SOURCE || c.device != DEVICE);
-        attach(&mut state, Ok(&target));
-        (&target, "software_readback")
-    };
     state.revision = revision;
-    let mut reply = Response::new(
-        0,
-        if request.dry_run {
-            "Preview only"
-        } else {
-            SCOPE
-        },
-    );
-    let value = |b: &Board| {
-        if change.kind == COLOR {
-            json!(b.color())
-        } else {
-            json!(b.effect())
-        }
+    let applying =
+        !request.dry_run && request.confirmed && request.expected_revision == Some(revision);
+    let mut reply = if applying {
+        layout.apply(io, &op.control, deadline)?;
+        let mut reply = Response::new(12, "Request accepted. Hardware readback unavailable.");
+        reply.outcome = Some(Outcome::AcceptedWithoutReadback);
+        reply
+    } else if request.dry_run {
+        Response::new(0, "Preview only")
+    } else {
+        Response::new(
+            11,
+            "Confirmation required. Review with --dry-run and use an interactive terminal",
+        )
     };
     reply.data = json!([{
-        "kind": change.kind, "device": DEVICE, "status": status, "confirmation": op.capability.condition,
-        "previous": op.capability.current, "desired": value(&target), "actual": value(actual),
-        "previous_effect": initial.effect(), "desired_effect": target.effect(), "actual_effect": actual.effect(),
-        "software_readback": true
+        "kind": change.kind, "device": DEVICE, "status": if applying { "unverified" } else { "preview" },
+        "command": true, "manual_only": true, "confirmation": op.command_confirmation(),
+        "previous": null, "desired": desired, "actual": null,
     }]);
-    reply.snapshot = Some(state);
     Ok(reply)
 }

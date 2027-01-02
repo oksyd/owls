@@ -677,8 +677,9 @@ fn renders_and_navigates_one_localized_tray_panel() {
             .any(|r| r.name == "rgb_effect" && r.choices.row_count() > 1)
     );
     let lighting = ui.get_lights().row_data(0).unwrap();
-    assert!(lighting.known && lighting.data.choices.row_count() == 5);
-    assert_eq!(lighting.tone, slint::Color::from_rgb_u8(0x66, 0xc8, 0xba));
+    assert!(!lighting.known && lighting.data.value.is_empty());
+    assert_eq!(lighting.data.choices.row_count(), 5);
+    assert!(lighting.data.choices.iter().all(|choice| !choice.selected));
     let mut thinkpad = snap.clone();
     fixture::thinkpad(&mut thinkpad);
     view::render(&ui, &thinkpad, "battery", &history, 1);

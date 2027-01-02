@@ -135,7 +135,8 @@ fn preview(out: &mut dyn Write, item: &Value) -> io::Result<()> {
 fn setting_change(out: &mut dyn Write, item: &Value) -> io::Result<()> {
     let kind = label(&plain(&item["kind"])).replace('_', " ");
     write!(out, "  {}  {kind}   ", plain(&item["device"]))?;
-    if !item["previous"].is_null() {
+    let command = item["command"] == true;
+    if !command && !item["previous"].is_null() {
         write!(out, "{} → ", setting(item, "previous"))?;
     }
     write!(out, "{}", setting(item, "desired"))?;
@@ -156,30 +157,15 @@ fn setting_change(out: &mut dyn Write, item: &Value) -> io::Result<()> {
             text("actual", "实际")
         };
         write!(out, "   {title} {hz} Hz")?;
-    } else if !preview && item["status"] != "skipped" && !item["actual"].is_null() {
+    } else if !command && !preview && item["status"] != "skipped" && !item["actual"].is_null() {
         let source = if item["driver_cached"] == true {
             text("driver cache", "驱动缓存")
-        } else if item["software_readback"] == true {
-            "OpenRGB"
         } else {
             text("actual", "实际")
         };
         write!(out, "   {source} {}", setting(item, "actual"))?;
     }
     writeln!(out, "   {}", term(&item["status"]).replace('_', " "))?;
-    if item["software_readback"] == true && item["kind"] == "rgb_color" {
-        write!(
-            out,
-            "    {}  {} → {}",
-            label("rgb_effect").replace('_', " "),
-            term(&item["previous_effect"]),
-            term(&item["desired_effect"])
-        )?;
-        if !preview && item["actual_effect"].is_string() {
-            write!(out, "   OpenRGB {}", term(&item["actual_effect"]))?;
-        }
-        writeln!(out)?;
-    }
     for point in item["pwm_points"].as_array().into_iter().flatten() {
         writeln!(
             out,
@@ -205,7 +191,7 @@ pub(super) fn write(out: &mut dyn Write, item: &Value) -> io::Result<()> {
     if reviewing {
         preview(out, item)?;
     }
-    if (reviewing || item["pwm_points"].is_array() || item["software_readback"] == true)
+    if (reviewing || item["pwm_points"].is_array())
         && item["confirmation"].as_str().is_some_and(|v| !v.is_empty())
     {
         writeln!(out, "    {}", notice(&item["confirmation"]))?;
@@ -287,9 +273,8 @@ mod tests {
             json!({"kind":"fan_curve","device":"cpu-fan","previous":"auto","desired":"airflow",
                 "status":"restore_failed","actual":"silent","error":"Readback mismatch",
                 "pwm_points":[{"temperature_celsius":45,"previous":50,"desired":90}]}),
-            json!({"kind":"rgb_color","device":"motherboard","previous":"#334455","desired":"#112233",
-                "status":"unverified","actual":"#776655","software_readback":true,"previous_effect":"off",
-                "desired_effect":"static","actual_effect":"breathing","error":"RGB\nwas reset"}),
+            json!({"kind":"rgb_color","device":"motherboard","command":true,"desired":"#112233",
+                "status":"unverified","actual":"#776655","error":"RGB\nwrite interrupted"}),
         ] {
             write(&mut out, &item).unwrap();
         }
@@ -297,13 +282,34 @@ mod tests {
         for marker in [
             "45 °C    PWM 50 → 90",
             "silent",
-            "OpenRGB #776655",
-            "RGB was reset",
+            "#112233",
+            "RGB write interrupted",
         ] {
             assert!(shown.contains(marker), "{shown}");
         }
+        assert!(!shown.contains("#776655"));
         assert!(shown.contains("restore failed") || shown.contains("恢复失败"));
         assert!(shown.contains("Readback mismatch") || shown.contains("回读值不符"));
+    }
+
+    #[test]
+    fn motherboard_lighting_previews_the_scope_and_only_acknowledges_the_send() {
+        let mut row = json!({
+            "kind":"rgb_color", "device":"motherboard", "command":true, "manual_only":true,
+            "desired":"#112233", "status":"preview", "confirmation":"All lighting zones"
+        });
+        let mut out = Vec::new();
+        write(&mut out, &row).unwrap();
+        let preview = String::from_utf8(out).unwrap();
+        assert!(preview.contains("#112233") && preview.contains("All lighting zones"));
+
+        row["status"] = json!("unverified");
+        row["outcome"] = json!("accepted_without_readback");
+        let mut out = Vec::new();
+        write(&mut out, &row).unwrap();
+        let shown = String::from_utf8(out).unwrap();
+        assert!(shown.contains(text("accepted without readback", "命令已接受")));
+        assert!(!shown.contains("All lighting zones") && !shown.contains('→'));
     }
 
     #[test]

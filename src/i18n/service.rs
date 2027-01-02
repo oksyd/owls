@@ -347,32 +347,26 @@ fn fixed(source: &str) -> Option<&'static str> {
             "请在 KDE 设置中检查中键、滚动锁定和其他滚动方式"
         }
         "Motherboard lighting belongs to the user session" => "请在用户会话中调节主板灯效",
-        "Cannot reach the local OpenRGB SDK server on 127.0.0.1:6742" => {
-            "无法连接本地 OpenRGB SDK 服务器 127.0.0.1:6742"
-        }
-        "Invalid or oversized OpenRGB SDK response" => "OpenRGB SDK 响应无效或过大",
-        "Multiple OpenRGB motherboard controllers" => "检测到多个 OpenRGB 主板控制器",
-        "OpenRGB SDK protocol 3 or later is required" => "需要 OpenRGB SDK 协议 3 或更高版本",
-        "Local OpenRGB SDK query timed out" => "本地 OpenRGB SDK 查询超时",
-        "Unsupported Aura lighting setting" => "不支持此 Aura 灯效设置",
         "Invalid RGB value" => "RGB 值无效",
-        "Requires one ASUS Aura USB motherboard with a fixed Aura Mainboard zone on a ROG STRIX desktop" => {
-            "ROG STRIX 台式机上需有且仅有一块带固定 Aura Mainboard 分区的华硕 Aura USB 主板"
+        "Cannot open Aura HID. Check device permissions and close other lighting apps" => {
+            "无法访问 Aura。请检查设备权限并关闭其他灯光应用"
         }
-        "Start a trusted local OpenRGB SDK server and set OWLS_OPENRGB=1 in your user session" => {
-            "请启动可信的本地 OpenRGB SDK 服务器，并在用户会话中设置 OWLS_OPENRGB=1"
+        "Multiple Aura motherboard controllers detected" => "检测到多个 Aura 主板控制器",
+        "Aura HID communication failed" => "Aura 控制器通信失败",
+        "Aura HID query timed out" => "Aura 控制器查询超时",
+        "Unsupported Aura motherboard lighting layout" => "不支持此 Aura 主板灯区配置",
+        "No supported Aura motherboard controller detected" => "未检测到支持的 Aura 主板控制器",
+        "Aura controller or lighting layout changed. Preview again" => {
+            "Aura 控制器或灯区已变化，请重新预览"
         }
-        "OpenRGB controller or lighting changed. Preview again" => {
-            "OpenRGB 控制器或灯效已发生变化。请重新预览"
+        "Aura lighting may have changed. Check the lights before retrying" => {
+            "灯效可能已更改，请检查后再重试"
         }
-        "OpenRGB may have applied the change. Check its state before retrying" => {
-            "OpenRGB 可能已应用更改。请先检查状态再重试"
+        "Sets a static color on the motherboard and its lighting headers" => {
+            "主板和外接灯区将使用此颜色常亮"
         }
-        "OpenRGB software state only. Changes affect all populated zones on this controller" => {
-            "仅反映 OpenRGB 的软件状态。更改将影响此控制器上所有已连接灯珠的分区"
-        }
-        "Uniform mode color" => "当前模式的统一颜色",
-        "Stored Static color, currently inactive" => "已保存的静态颜色，当前未启用",
+        "Uses white on the motherboard and its lighting headers" => "主板和外接灯区将使用白光",
+        "Applies to the motherboard and its lighting headers" => "应用到主板和外接灯区",
         _ => return None,
     })
 }

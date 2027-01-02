@@ -59,7 +59,6 @@ fn profile_match(row: &Value) -> bool {
         && row["kind"] != "firmware"
         && row["reboot"] != true
         && row["command"] != true
-        && row["software_readback"] != true
         && !row["previous"].is_null()
         && row["previous"] == row["desired"]
 }
@@ -173,17 +172,7 @@ fn append_notes(row: &Value, label: &impl Fn(&str) -> SharedString, notes: &mut 
             .join("   ·   ");
         notes.push(format!("PWM    {list}"));
     }
-    if row["software_readback"] == true {
-        if row["kind"] == "rgb_color" {
-            let effect = |key: &str| label(&view::raw(&row[key]));
-            notes.push(format!(
-                "{}    →    {}",
-                effect("previous_effect"),
-                effect("desired_effect")
-            ));
-        }
-        notes.push(label("aura_confirmation").to_string());
-    } else if let Some(hint) = row["confirmation"].as_str().filter(|hint| !hint.is_empty()) {
+    if let Some(hint) = row["confirmation"].as_str().filter(|hint| !hint.is_empty()) {
         notes.push(label(hint).to_string());
     }
     if row["save_all_bios"] == true {
@@ -210,7 +199,6 @@ mod tests {
             ("previous", json!([45, 80])),
             ("command", json!(true)),
             ("reboot", json!(true)),
-            ("software_readback", json!(true)),
             ("kind", json!("firmware")),
         ] {
             let mut other = row.clone();
@@ -224,6 +212,20 @@ mod tests {
         assert!(!profile_match(&json!({
             "kind":"keyboard_backlight", "status":"preview", "previous":null, "desired":null
         })));
+    }
+
+    #[test]
+    fn motherboard_light_preview_keeps_the_scope_without_inventing_a_reading() {
+        let row = json!({
+            "kind":"rgb_color", "device":"motherboard", "status":"preview", "command":true,
+            "manual_only":true, "previous":null, "desired":"#123456", "confirmation":"All zones"
+        });
+        let entry = setting(&row, None, &|key| key.into());
+        assert!(entry.previous.is_empty());
+        assert_eq!(entry.requested, "#123456");
+        let mut notes = Vec::new();
+        append_notes(&row, &|key| key.into(), &mut notes);
+        assert_eq!(notes, ["All zones"]);
     }
 
     #[test]

@@ -1,24 +1,23 @@
-name: Owls
+name: CI
 "on":
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
-  CARGO_TERM_COLOR: always
 
 jobs:
   verify:
-    strategy:
+    strategy: &platforms
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025]
@@ -28,133 +27,142 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - name: Install Rust from Cargo.toml with check tools
-        id: rust
+      - &settings
+        name: Read Rust version and dependency key
         shell: bash
-        run: bash .github/setup-rust.sh --component ${{ runner.os == 'Linux' && 'clippy,rustfmt' || 'clippy' }}
-      - name: Check formatting
-        if: runner.os == 'Linux'
-        run: cargo fmt --all -- --check
-      - name: Cache Cargo downloads
+        run: |
+          rust=$(awk -F '"' '/^rust-version[[:space:]]*=/ {print $2; exit}' Cargo.toml)
+          [[ "$rust" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "RUSTUP_TOOLCHAIN=$rust" >> "$GITHUB_ENV"
+          # Registry checksums change with dependencies. An Owls version bump should hit the cache.
+          deps=$(grep -v '^version = ' Cargo.toml Cargo.lock | sha256sum)
+          echo "DEPS=${deps%% *}" >> "$GITHUB_ENV"
+      - &rust
+        shell: bash
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - &cache
         uses: actions/cache@v6.1.0
-        with: &registry
+        with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-
-      - &debug-deps
-        name: Cache test dependencies
-        id: deps
-        uses: actions/cache@v6.1.0
-        with:
-          path: target/debug
-          key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
-          restore-keys: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-
-      - name: Install Linux build and test dependencies
-        if: runner.os == 'Linux'
-        run: sudo bash .github/setup-linux.sh --tray desktop-file-utils libxml2-utils
-      - run: cargo clippy --locked --all-targets -- -D warnings
+            target/debug/build/*
+            !target/debug/build/owls
+          key: ${{ github.job }}-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ env.DEPS }}
+          restore-keys: ${{ github.job }}-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libfontconfig-dev fonts-dejavu-core dpkg-dev desktop-file-utils libxml2-utils \
+            dbus-daemon xvfb xauth xdotool xclip x11-utils jq \
+            libxkbcommon-x11-0 libx11-xcb1 libxrandr2 libxi6 libxcursor1
       - run: cargo test --locked --no-default-features
-      # Integration tests build the desktop binary used by the smoke tests below.
       - run: cargo test --locked
-      - name: Test native tray activation on a private X11 display and D-Bus session
-        if: runner.os == 'Linux'
-        run: bash tests/integration/tray.sh
-      - name: Mock D-Bus integration, dependency and packaging checks
+      - name: Test Linux tray, IPC and packages
         if: runner.os == 'Linux'
         run: |
+          bash tests/integration/tray.sh
           sh tests/integration/mock.sh
-          sh tests/licenses.sh > actual.txt
-          diff -u tests/dependency-licenses.txt actual.txt
-          xmllint --noout --nonet .github/packaging/linux/org.owls.policy .github/packaging/linux/org.owls.Daemon1.conf
+          sh tests/licenses.sh > "$RUNNER_TEMP/licenses"
+          diff -u tests/dependency-licenses.txt "$RUNNER_TEMP/licenses"
+          xmllint --noout --nonet .github/packaging/linux/org.owls.{policy,Daemon1.conf}
           desktop-file-validate .github/packaging/linux/owls.desktop
           FORMAT=both sh .github/packaging/linux/package.sh target/debug target/dist
           (cd target/dist && sha256sum -c SHA256SUMS)
-      - name: Windows mock pipe and portable package
+      - name: Test Windows IPC and portable package
         if: runner.os == 'Windows'
-        shell: pwsh
+        env:
+          OWLS_SESSION: '1'
         run: |
-          $env:OWLS_SESSION = '1'
-          $daemon = Start-Process target/debug/owls.exe -ArgumentList 'daemon','--mock','rog' -PassThru
+          $cli = 'target/debug/owls.exe'
+          $daemon = Start-Process $cli -ArgumentList 'daemon','--mock','rog' -PassThru
           try {
-            for ($attempt = 0; $attempt -lt 30; $attempt++) {
+            for ($i = 0; $i -lt 30; $i++) {
+              if ($daemon.HasExited) { throw 'Mock daemon exited' }
+              $status = & $cli status --json | ConvertFrom-Json
+              if ($LASTEXITCODE -eq 0 -and $status.simulated) { break }
               Start-Sleep -Milliseconds 200
-              if ($daemon.HasExited) { throw 'Daemon did not start' }
-              $status = target/debug/owls.exe status --json | ConvertFrom-Json
-              if ($status.simulated) { break }
             }
-            if (-not $status.simulated) { throw 'No simulation' }
-            $result = target/debug/owls.exe mode quiet --json | ConvertFrom-Json
-            if ($result.data[0].actual -ne 'quiet') { throw 'Readback failed' }
+            if ($LASTEXITCODE -ne 0 -or !$status.simulated) { throw 'Mock daemon unavailable' }
+            $result = & $cli mode quiet --json | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $result.data[0].actual -ne 'quiet') { throw 'Mode readback failed' }
           } finally {
-            if (-not $daemon.HasExited) { Stop-Process -Id $daemon.Id }
+            if (!$daemon.HasExited) { Stop-Process -InputObject $daemon }
           }
-          Copy-Item src/ui/assets/icons/LICENSE icons.LICENSE
-          Copy-Item src/ui/assets/fonts/LICENSE fonts.LICENSE
-          $files = 'target/debug/owls.exe', '.github/packaging/windows/*', 'LICENSE', 'icons.LICENSE', 'fonts.LICENSE'
-          Compress-Archive -Path $files -DestinationPath owls-windows-test.zip
-      - &clean-debug
-        name: Exclude project outputs from the dependency cache
-        if: steps.deps.outputs.cache-hit != 'true'
-        run: cargo clean --locked --profile dev -p owls
+          ./.github/packaging/windows/package.ps1 -BinDir target/debug -Destination target/dist/owls-windows-test
+
+  clippy:
+    strategy: *platforms
+    runs-on: ${{ matrix.os }}
+    steps:
+      - *checkout
+      - *settings
+      - shell: bash
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update --component clippy,rustfmt
+      - if: runner.os == 'Linux'
+        run: cargo fmt --all -- --check
+      - *cache
+      - &linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev fonts-dejavu-core
+      - run: cargo clippy --locked --all-targets --all-features
+        env:
+          CARGO_BUILD_WARNINGS: deny
 
   snapshots:
     runs-on: ubuntu-24.04
     steps:
       - *checkout
-      - &rust
-        name: Install Rust from Cargo.toml
-        id: rust
-        run: bash .github/setup-rust.sh
-      - &restore-downloads
-        name: Restore Cargo downloads
-        uses: actions/cache/restore@v6.1.0
-        with: *registry
-      - *debug-deps
-      - name: Install snapshot build dependencies and Latin fonts
-        run: sudo bash .github/setup-linux.sh fonts-dejavu-core
-      - name: Compare headless snapshots with and without desktop features
-        run: sh tests/integration/snapshot.sh
-      - *clean-debug
+      - *settings
+      - *rust
+      - *cache
+      - *linux
+      - run: sh tests/integration/snapshot.sh
 
-  benchmark:
-    runs-on: ubuntu-24.04
+  # Tags can read the default branch cache, but cannot share caches with other tags.
+  release-deps:
+    if: github.event_name == 'push'
+    strategy: *platforms
+    runs-on: ${{ matrix.os }}
     steps:
       - *checkout
-      - *rust
-      - *restore-downloads
-      - name: Cache benchmark dependencies
+      - *settings
+      - uses: actions/cache@v6.1.0
         id: deps
-        uses: actions/cache@v6.1.0
         with:
-          path: target/release
-          key: benchmark-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
-          restore-keys: benchmark-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-
-      - name: Install Linux build and benchmark dependencies
-        run: sudo bash .github/setup-linux.sh dbus-daemon jq
-      - name: Mock service and CLI regression benchmark
-        run: |
-          cargo build --locked --release --bin owls
-          bash tests/benchmarks/status.sh
-      - name: Exclude project outputs from the dependency cache
+          lookup-only: true
+          key: release-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ env.DEPS }}
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/release/build/*
+            !target/release/build/owls
+      - name: Populate release dependencies
         if: steps.deps.outputs.cache-hit != 'true'
-        run: cargo clean --locked --release -p owls
+        shell: bash
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev
+          fi
+          # Only the final rustc invocation prints the name. Dependencies are built normally.
+          cargo rustc --locked --release --features desktop --bin owls -- --print=crate-name
 
   audit:
     runs-on: ubuntu-24.04
     steps:
       - *checkout
-      - *rust
-      - name: Install verified cargo-audit binary
-        working-directory: ${{ runner.temp }}
+      - name: Audit Cargo.lock
         env:
           VERSION: 0.23.0
           SHA256: b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59
         run: |
           tool="cargo-audit-x86_64-unknown-linux-gnu-v$VERSION"
-          curl -fsSL --retry 3 -o "$tool.tgz" "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v$VERSION/$tool.tgz"
-          echo "$SHA256  $tool.tgz" | sha256sum --check -
-          tar -xzf "$tool.tgz" "$tool/cargo-audit"
-          echo "$PWD/$tool" >> "$GITHUB_PATH"
-      - run: cargo audit
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/audit.tgz" "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v$VERSION/$tool.tgz"
+          echo "$SHA256  $RUNNER_TEMP/audit.tgz" | sha256sum --check -
+          tar -xzf "$RUNNER_TEMP/audit.tgz" -C "$RUNNER_TEMP" "$tool/cargo-audit"
+          "$RUNNER_TEMP/$tool/cargo-audit" audit

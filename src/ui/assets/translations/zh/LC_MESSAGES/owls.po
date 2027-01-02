@@ -916,32 +916,11 @@ msgstr "转速巡航"
 msgid "Smart Fan IV"
 msgstr "Smart Fan IV"
 
-msgid "OpenRGB reports software state. This affects all configured zones."
-msgstr "OpenRGB 仅回读软件状态，更改会影响所有已配置的灯区。"
+msgid "Static color on all zones"
+msgstr "所有灯区保持常亮"
 
-msgid "Selects Static on all configured zones"
-msgstr "选色会将所有已配置灯区切换为静态"
-
-msgid "Applies to all configured zones"
-msgstr "应用到所有已配置灯区"
-
-msgid "Stored color is inactive. Select a color to use Static."
-msgstr "当前未使用此颜色，选色将切换为静态"
-
-msgid "Start a trusted local SDK server and set OWLS_OPENRGB=1"
-msgstr "请先启动可信的本机 SDK 服务并设置 OWLS_OPENRGB=1"
-
-msgid "Requires one ASUS Aura USB motherboard with an Aura Mainboard zone"
-msgstr "需要唯一的 ASUS Aura USB 主板及其 Aura Mainboard 灯区"
-
-msgid "OpenRGB query timed out"
-msgstr "OpenRGB 查询超时"
-
-msgid "OpenRGB state changed. Preview again."
-msgstr "灯光或控制器已变化，请重新预览"
-
-msgid "Check the OpenRGB state before retrying."
-msgstr "更改可能已生效，请检查 OpenRGB 状态后再重试"
+msgid "Motherboard and lighting headers"
+msgstr "主板和外接灯区"
 
 msgid "Requires Smart Fan IV, PWM and valid feedback"
 msgstr "需要 Smart Fan IV、PWM 模式及有效反馈"
@@ -996,21 +975,6 @@ msgstr "机箱风扇 4"
 
 msgid "Chassis fan 5"
 msgstr "机箱风扇 5"
-
-msgid "Invalid OpenRGB response"
-msgstr "OpenRGB 响应无效或过大"
-
-msgid "Cannot reach the local OpenRGB SDK server"
-msgstr "无法连接本机 OpenRGB SDK 服务"
-
-msgid "OpenRGB SDK protocol 3 or later is required"
-msgstr "需要 OpenRGB SDK 协议 3 或更高版本"
-
-msgid "Multiple motherboard controllers detected"
-msgstr "检测到多个主板灯光控制器"
-
-msgid "Unsupported Aura lighting setting"
-msgstr "不支持此 Aura 灯光设置"
 
 msgid "Direct"
 msgstr "直控"
@@ -1779,9 +1743,6 @@ msgstr "此规则保存后即可运行。"
 
 msgid "Choose an available profile or disable this rule."
 msgstr "请选择可用的方案，或停用此规则。"
-
-msgid "OpenRGB readback"
-msgstr "OpenRGB 回读"
 
 msgid "Sent"
 msgstr "已发送"

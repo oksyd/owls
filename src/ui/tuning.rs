@@ -38,7 +38,6 @@ pub(super) fn plain_row(reply: &Response) -> Option<&Value> {
         return None;
     };
     if row["driver_cached"] == true
-        || row["software_readback"] == true
         || row["command"] == true
         || row.get("confirmation").is_some()
         || row.get("override_minutes").is_some()

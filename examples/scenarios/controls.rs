@@ -268,9 +268,10 @@ pub(super) fn custom_colors_require_a_preview(runtime: &SnapshotRuntime) -> Test
         assert_eq!(change.device.as_deref(), Some("motherboard"));
         log.borrow_mut().push(change.value);
     });
-    let active = runtime.find_by_id(window, "setting-rgb_color-motherboard-0")?;
-    assert!(active.is_enabled());
-    runtime.click(&active)?;
+    let swatch = runtime.find_by_id(window, "setting-rgb_color-motherboard-0")?;
+    assert!(swatch.is_enabled());
+    runtime.click(&swatch)?;
+    assert_eq!(submitted.take(), [serde_json::json!("#66C8BA")]);
     runtime.press_key(window, Key::RightArrow)?;
     runtime.render(window)?;
     assert!(submitted.borrow().is_empty());
@@ -288,8 +289,12 @@ pub(super) fn custom_colors_require_a_preview(runtime: &SnapshotRuntime) -> Test
     ui.on_submit(|_| panic!("Color edits must stay local until preview"));
     runtime.render(window)?;
     let find = |id| runtime.find_by_id(window, id);
-    assert_eq!(ui.get_edit_fields().value, "#66C8BA");
+    assert!(ui.get_edit_fields().value.is_empty());
     assert!(!find("editor-preview")?.is_enabled());
+    runtime.click(&find("control-value")?)?;
+    runtime.type_text(window, "#66C8BA")?;
+    runtime.render(window)?;
+    assert!(find("editor-preview")?.is_enabled());
     for (id, key, expected) in [
         ("rgb-R", Key::Home, "#00C8BA"),
         ("rgb-G", Key::End, "#00FFBA"),
@@ -310,19 +315,11 @@ pub(super) fn custom_colors_require_a_preview(runtime: &SnapshotRuntime) -> Test
     runtime.render(window)?;
     assert_eq!(ui.get_edit_fields().value, "#00FF00");
 
-    // A stored Static color remains actionable while another effect is active.
     let index = state
         .capabilities
         .iter()
         .position(|c| c.kind == "rgb_color")
         .unwrap();
-    state.capabilities[index].condition = "Stored Static color, currently inactive".into();
-    view::render(&ui, &state, "light", &history, 1);
-    open_color_editor(&ui, &state)?;
-    runtime.render(window)?;
-    assert_eq!(ui.get_edit_fields().value, "#66C8BA");
-    assert!(find("editor-preview")?.is_enabled());
-
     // Write-only keyboards do not report a color. Never preselect black.
     ui.set_editor("".into());
     runtime.render(window)?;
