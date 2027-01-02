@@ -1780,6 +1780,9 @@ msgstr "还原"
 msgid "Launch at login"
 msgstr "登录时自动启动"
 
+msgid "Run as administrator at startup"
+msgstr "启动时以管理员身份运行"
+
 msgid "About Owls"
 msgstr "关于 Owls"
 

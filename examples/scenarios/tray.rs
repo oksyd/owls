@@ -507,14 +507,27 @@ pub(super) fn tray_preferences_and_compact_layout(runtime: &SnapshotRuntime) -> 
 
     ui.set_page("settings".into());
     runtime.set_size(window, (360, 498), 1.)?;
+    ui.set_admin_startup_available(false);
+    runtime.render(window)?;
+    assert!(find("run-as-admin").is_err());
+    ui.set_admin_startup_available(true);
+    assert!(!ui.get_run_as_admin());
     let weak = ui.as_weak();
     ui.on_configure(move |key, value| {
-        assert_eq!(key, "launch_at_login");
-        weak.unwrap().set_launch_at_login(value == "true");
+        let enabled = value.parse().unwrap();
+        match key.as_str() {
+            "launch_at_login" => weak.unwrap().set_launch_at_login(enabled),
+            "run_as_admin" => weak.unwrap().set_run_as_admin(enabled),
+            _ => panic!("Unexpected preference {key}"),
+        }
     });
     for expected in [true, false] {
         runtime.render(window)?;
         runtime.click(&find("launch-at-login")?)?;
+        assert_eq!(ui.get_launch_at_login(), expected);
+        assert_ne!(ui.get_run_as_admin(), expected);
+        runtime.click(&find("run-as-admin")?)?;
+        assert_eq!(ui.get_run_as_admin(), expected);
         assert_eq!(ui.get_launch_at_login(), expected);
         assert!(!ui.get_start_minimized());
     }

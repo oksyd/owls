@@ -110,6 +110,7 @@ impl App {
             view::shortcuts::install(&ui, &config.shortcuts);
             ui.set_theme(prefs.theme.as_str().into());
             ui.set_start_minimized(prefs.start_minimized);
+            ui.set_run_as_admin(prefs.run_as_admin);
             ui.set_language(prefs.language.as_str().into());
             ui.set_close_to_tray(prefs.close_to_tray);
             ui.set_app_version(env!("CARGO_PKG_VERSION").into());
@@ -267,8 +268,20 @@ pub(crate) fn run(force_show: bool) -> Result<(), Box<dyn std::error::Error>> {
     let Some(instance) = runtime.block_on(instance::acquire())? else {
         return Ok(());
     };
+    let config = settings::load();
+    // The updater needs this exact process to acknowledge startup. If UAC
+    // is declined, keep this instance and open the tray with normal access.
+    #[cfg(windows)]
+    if config.as_ref().is_ok_and(|s| s.ui.run_as_admin)
+        && !updates::replacement()
+        && windows::relaunch_for_controls(force_show).is_ok()
+    {
+        return Ok(());
+    }
     let prepare_hidden = placement::setup()?;
     let ui = view::new_flyout()?;
+    #[cfg(windows)]
+    ui.set_admin_startup_available(windows::local_desktop());
     let handle = runtime.handle().clone();
     if prepare_hidden {
         // Slint registers a tray item as soon as it is constructed. Make the
@@ -280,7 +293,7 @@ pub(crate) fn run(force_show: bool) -> Result<(), Box<dyn std::error::Error>> {
         slint::spawn_local(async move {
             let ready = panel.window().winit_window().await;
             let startup = match ready {
-                Ok(_) => start(&panel, handle, instance, force_show),
+                Ok(_) => start(&panel, handle, instance, config, force_show),
                 Err(err) => Err(err.into()),
             };
             if startup.is_err() {
@@ -292,7 +305,7 @@ pub(crate) fn run(force_show: bool) -> Result<(), Box<dyn std::error::Error>> {
         session.take().transpose()?;
     } else {
         // Native Wayland creates a window only after show() is called.
-        start(&ui, handle, instance, force_show)?;
+        start(&ui, handle, instance, config, force_show)?;
         slint::run_event_loop()?;
     }
     Ok(())
@@ -302,9 +315,10 @@ fn start(
     ui: &Flyout,
     handle: Handle,
     instance: instance::Instance,
+    config: settings::Result<Settings>,
     force_show: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let config = settings::load().unwrap_or_else(|error| {
+    let config = config.unwrap_or_else(|error| {
         eprintln!(
             "{}: {}",
             crate::i18n::text("Owls settings", "Owls 设置"),
@@ -371,6 +385,11 @@ fn bind(ui: &Flyout, app: &Rc<App>) {
             return;
         }
         let Some(ui) = a.ui.upgrade() else { return };
+        if key == "run_as_admin"
+            && (ui.get_page() != "settings" || !ui.get_admin_startup_available())
+        {
+            return;
+        }
         if key == "launch_at_login" {
             if ui.get_page() != "settings" || !ui.get_login_available() || a.updater.replacing.get()
             {

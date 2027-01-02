@@ -187,6 +187,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "recent-changes",
                 "diagnostics",
                 "quit",
+                "settings-windows",
                 "settings-error",
                 "profile-recovery",
                 "updates",
@@ -247,7 +248,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "monitoring-battery" => "monitoring",
             "profiles-local" | "profiles-denied" | "profile-editor" | "profile-limits"
             | "profile-recovery" | "discard" => "profiles",
-            "settings-error" => "settings",
+            "settings-windows" | "settings-error" => "settings",
             "quit" | "brightness-review" | "profile-review" | "last-change" | "recent-changes" => {
                 "overview"
             }
@@ -452,6 +453,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         slint::select_bundled_translation(language)?;
         ui.set_tray(true);
+        ui.set_admin_startup_available(name == "settings-windows");
         ui.set_close_to_tray(true);
         ui.set_language(language.into());
         ui.set_theme(theme.into());

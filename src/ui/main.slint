@@ -203,6 +203,8 @@ export component Flyout inherits Window {
     in property <bool> start-minimized;
     in property <bool> launch-at-login;
     in property <bool> login-available: true;
+    in property <bool> admin-startup-available;
+    in property <bool> run-as-admin;
     in property <GraphicsReview> graphics-review;
     in property <LevelChange> undo-change;
     in-out property <LevelChange> level-draft;
@@ -742,6 +744,8 @@ export component Flyout inherits Window {
                             version: root.app-version;
                             login-available: root.login-available;
                             launch-at-login: root.launch-at-login;
+                            admin-startup-available: root.admin-startup-available;
+                            run-as-admin: root.run-as-admin;
                             failed: root.settings-failed;
                             recover => {root.recover-settings();}
                             shortcuts: root.online && (root.home-items.length > 0 || root.home-order.length > 0);

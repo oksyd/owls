@@ -6,11 +6,13 @@ Owls ships as a single executable for 64-bit Windows 10 and 11. The desktop buil
 
 Extract the release ZIP and run `owls.exe` to open the tray panel near the taskbar. Run `owls.exe ui` to open the panel even if you have enabled **Start minimized**. The portable executable connects to the local Owls service if one is installed.
 
+Enable **Settings → Run as administrator at startup** to request administrator access each time the tray starts, including at login. This setting is off by default and takes effect after you quit and reopen Owls. Cancel the Windows prompt to run with standard access for that session. Portable updates can only be installed with standard access.
+
 Owls saves tray preferences in `%APPDATA%\Owls\config.toml`. A portable update uses `%LOCALAPPDATA%\Owls\Cache\updates` for the download and rollback copy. If the cache is on a different volume, Owls tries the system temporary directory on the same volume as the executable. If neither location works, use GitHub Releases. Only the executable is replaced in its original folder.
 
 ## Laptop controls
 
-Open **Reopen Owls as administrator** in the tray on the active Windows desktop. Both portable and installed builds can use this path with or without the monitoring service. Approving the Windows prompt leaves hardware settings unchanged. Review each change in the panel or use `owls.exe capabilities` in an elevated terminal.
+For one session, select **Reopen Owls as administrator** in the tray on the active Windows desktop. Both portable and installed builds can use this path with or without the monitoring service. Approving the Windows prompt leaves hardware settings unchanged. Review each change in the panel or use `owls.exe capabilities` in an elevated terminal.
 
 - ThinkPad charge limits require the Lenovo PM Device driver and one identifiable internal battery. Keep the elevated tray running to restore the previous thresholds after a full charge or four hours. If the tray exits, restoration waits until it runs again. BIOS settings require AC power, a supported unlocked firmware interface and a restart. TrackPoint and TouchPad BIOS settings control startup behavior.
 - On ROG laptops, supported ASUS System Control Interface commands include charge limits of 60%, 80% and 100%, thermal presets and model-specific AC power limits. Keyboard brightness and static RGB depend on the keyboard controller. Selecting a thermal preset can replace custom fan settings.

@@ -38,6 +38,7 @@ pub struct Preferences {
     pub theme: String,
     pub language: String,
     pub start_minimized: bool,
+    pub run_as_admin: bool,
     pub close_to_tray: bool,
 }
 
@@ -55,6 +56,7 @@ impl Default for Preferences {
             theme: "system".into(),
             language: "system".into(),
             start_minimized: false,
+            run_as_admin: false,
             close_to_tray: true,
         }
     }
@@ -121,7 +123,9 @@ pub fn update(path: &Path, key: &str, input: &str) -> Result<Settings> {
     let mut doc = decode(source.as_deref())?;
     let (section, item) = match key {
         "theme" | "language" => ("ui", toml::Value::from(input)),
-        "close_to_tray" | "start_minimized" => ("ui", input.parse::<bool>()?.into()),
+        "close_to_tray" | "start_minimized" | "run_as_admin" => {
+            ("ui", input.parse::<bool>()?.into())
+        }
         "check_updates" => ("privacy", input.parse::<bool>()?.into()),
         "http_proxy" => {
             super::updates::validate_proxy(input.trim())?;
@@ -181,6 +185,20 @@ mod tests {
             assert!(update(&path, "language", "invalid").is_err());
             assert_eq!(parse(document(&path)?)?.ui.language, language);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn administrator_startup_is_opt_in_and_independent_of_start_minimized() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        assert!(!update(&path, "start_minimized", "true")?.ui.run_as_admin);
+        update(&path, "run_as_admin", "true")?;
+        assert!(update(&path, "run_as_admin", "invalid").is_err());
+        let prefs = parse(document(&path)?)?.ui;
+        assert!(prefs.run_as_admin && prefs.start_minimized);
+        let prefs = update(&path, "run_as_admin", "false")?.ui;
+        assert!(!prefs.run_as_admin && prefs.start_minimized);
         Ok(())
     }
 

@@ -38,7 +38,7 @@ impl super::App {
             return;
         }
         let previous = self.flight.replace(super::Flight::Authorizing);
-        let result = relaunch_for_controls();
+        let result = relaunch_for_controls(true);
         self.flight.set(previous);
         match result {
             Ok(()) => {
@@ -49,41 +49,51 @@ impl super::App {
     }
 }
 
-/// Open a fresh panel after explicit UAC consent. The user must still select
-/// and review a hardware setting in the new process.
-fn relaunch_for_controls() -> std::io::Result<()> {
+pub(super) fn local_desktop() -> bool {
+    !crate::ipc::session() && graphical_session() && crate::hal::win32::graphics::local_console()
+}
+
+/// Relaunch only the tray. No pending hardware change crosses the UAC prompt.
+pub(super) fn relaunch_for_controls(force_show: bool) -> std::io::Result<()> {
     use crate::hal::win32;
     use windows::{
-        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
-        core::{HSTRING, w},
+        Win32::{
+            System::Com::{
+                COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+            },
+            UI::{
+                Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
+                WindowsAndMessaging::SW_SHOWNORMAL,
+            },
+        },
+        core::{HSTRING, PCWSTR, w},
     };
 
-    if crate::ipc::session()
-        || !graphical_session()
-        || !win32::graphics::local_console()
-        || win32::elevated()?
-    {
+    if !local_desktop() || win32::elevated()? {
         return Err(std::io::ErrorKind::PermissionDenied.into());
     }
     let exe = std::env::current_exe()?;
     let path = HSTRING::from(exe.as_path());
     let directory = HSTRING::from(exe.parent().ok_or(std::io::ErrorKind::InvalidInput)?);
-    // SAFETY: all strings remain alive for this call. The verb and arguments
-    // are fixed, independent of any action or hardware data in the panel.
-    let result = unsafe {
-        ShellExecuteW(
-            None,
-            w!("runas"),
-            &path,
-            w!("ui"),
-            &directory,
-            SW_SHOWNORMAL,
-        )
+    let mut launch = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        // During startup there is no message loop and the caller exits on success.
+        fMask: SEE_MASK_NOASYNC,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(path.as_ptr()),
+        lpDirectory: PCWSTR(directory.as_ptr()),
+        // No arguments at login so Start minimized still applies.
+        lpParameters: if force_show { w!("ui") } else { PCWSTR::null() },
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
     };
-    if result.0 as isize > 32 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
+    // SAFETY: all strings outlive the synchronous call. Balance each successful
+    // COM initialization on this thread, including an existing STA.
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).ok()?;
+        let result = ShellExecuteExW(&raw mut launch);
+        CoUninitialize();
+        result.map_err(Into::into)
     }
 }
 

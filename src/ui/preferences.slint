@@ -279,6 +279,8 @@ export component Settings inherits VerticalLayout {
     in property <bool> close-to-tray;
     in property <bool> launch-at-login;
     in property <bool> login-available;
+    in property <bool> admin-startup-available;
+    in property <bool> run-as-admin;
     in property <string> version;
     in property <bool> start-minimized;
     callback save(string, string);
@@ -334,6 +336,12 @@ export component Settings inherits VerticalLayout {
             clicked => { root.save("launch_at_login", root.launch-at-login ? "false" : "true"); }
         }
         if !root.login-available: Caption { text: Words.title("login_error"); wrap: word-wrap; }
+        if root.admin-startup-available: Preference {
+            accessible-id: "run-as-admin";
+            hint: @tr("Run as administrator at startup");
+            selected: root.run-as-admin;
+            clicked => { root.save("run_as_admin", root.run-as-admin ? "false" : "true"); }
+        }
         if root.tray: Preference {
             accessible-id: "start-minimized";
             hint: @tr("Start minimized");
